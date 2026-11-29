@@ -20,32 +20,36 @@ A double-entry ledger, append-only. A **journal entry** records one business eve
 
 ### 2.1 Accounts
 
-| Account                         | Type      | Meaning                                                                          |
-| ------------------------------- | --------- | -------------------------------------------------------------------------------- |
-| `provider_balance:<provider>`   | Asset     | Money sitting at the payment provider                                            |
-| `provider_pending:<provider>`   | Asset     | Confirmed by the provider but not yet available, if the provider separates these |
-| `operating_buffer:<provider>`   | Equity    | Our own money kept at the provider to cover its charges                          |
-| `deal_held:<holding_id>`        | Liability | Held for a deal; belongs to neither party yet                                    |
-| `seller_payable:<holding_id>`   | Liability | Released to the seller, not yet sent                                             |
-| `payout_in_transit:<payout_id>` | Liability | Transfer submitted, not yet confirmed                                            |
-| `refund_in_transit:<refund_id>` | Liability | Refund submitted, not yet confirmed                                              |
-| `unallocated_receipts`          | Liability | Money received that does not match a deal yet                                    |
-| `vat_payable`                   | Liability | VAT collected on our fee                                                         |
-| `fee_revenue`                   | Revenue   | Our escrow fee                                                                   |
-| `provider_charges`              | Expense   | What the provider charges us                                                     |
+| Account                         | Type      | Meaning                                                                                                                                                                                        |
+| ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider_balance:<provider>`   | Asset     | Money sitting at the payment provider                                                                                                                                                          |
+| `provider_pending:<provider>`   | Asset     | Confirmed by the provider but not yet available, if the provider separates these                                                                                                               |
+| `operating_buffer:<provider>`   | Equity    | Our own money kept at the provider to cover its charges                                                                                                                                        |
+| `deal_held:<holding_id>`        | Liability | Held for a deal; belongs to neither party yet                                                                                                                                                  |
+| `seller_payable:<holding_id>`   | Liability | Released to the seller, not yet sent                                                                                                                                                           |
+| `payout_in_transit:<payout_id>` | Liability | Transfer submitted, not yet confirmed                                                                                                                                                          |
+| `refund_in_transit:<refund_id>` | Liability | Refund submitted, not yet confirmed                                                                                                                                                            |
+| `unallocated_receipts`          | Liability | Money received that matches no payment at all                                                                                                                                                  |
+| `owed_back:<payment_id>`        | Liability | A payment collected but not used for its deal, owed back to whoever paid it. Its running balance may never go below zero, so the ledger refuses to give back more than that payment brought in |
+| `vat_payable`                   | Liability | VAT collected on our fee                                                                                                                                                                       |
+| `fee_revenue`                   | Revenue   | Our escrow fee                                                                                                                                                                                 |
+| `provider_charges`              | Expense   | What the provider charges us                                                                                                                                                                   |
 
 ### 2.2 Example entries (deal of 10,000.00; our fee 300.00 paid by the seller; VAT 45.00; provider charge 150.00)
 
-| Event                                             | Debit                                                   | Credit                                                                 |
-| ------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------- |
-| Funding confirmed                                 | `provider_balance` 9,850.00 · `provider_charges` 150.00 | `deal_held` 10,000.00                                                  |
-| Release decided                                   | `deal_held` 10,000.00                                   | `seller_payable` 9,655.00 · `fee_revenue` 300.00 · `vat_payable` 45.00 |
-| Payout submitted                                  | `seller_payable` 9,655.00                               | `payout_in_transit` 9,655.00                                           |
-| Payout confirmed                                  | `payout_in_transit` 9,655.00                            | `provider_balance` 9,655.00                                            |
-| Payout failed                                     | `payout_in_transit` 9,655.00                            | `seller_payable` 9,655.00                                              |
-| Refund decided and submitted (instead of release) | `deal_held` 10,000.00                                   | `refund_in_transit` 10,000.00                                          |
-| Refund confirmed                                  | `refund_in_transit` 10,000.00                           | `provider_balance` 10,000.00                                           |
-| Unmatched money arrives                           | `provider_balance`                                      | `unallocated_receipts`                                                 |
+| Event                                                                   | Debit                                                   | Credit                                                                 |
+| ----------------------------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Funding confirmed                                                       | `provider_balance` 9,850.00 · `provider_charges` 150.00 | `deal_held` 10,000.00                                                  |
+| Release decided                                                         | `deal_held` 10,000.00                                   | `seller_payable` 9,655.00 · `fee_revenue` 300.00 · `vat_payable` 45.00 |
+| Payout submitted                                                        | `seller_payable` 9,655.00                               | `payout_in_transit` 9,655.00                                           |
+| Payout confirmed                                                        | `payout_in_transit` 9,655.00                            | `provider_balance` 9,655.00                                            |
+| Payout failed                                                           | `payout_in_transit` 9,655.00                            | `seller_payable` 9,655.00                                              |
+| Refund decided and submitted (instead of release)                       | `deal_held` 10,000.00                                   | `refund_in_transit` 10,000.00                                          |
+| Refund confirmed                                                        | `refund_in_transit` 10,000.00                           | `provider_balance` 10,000.00                                           |
+| Payment collected but not usable (wrong amount, deal no longer waiting) | `provider_balance` 9,850.00 · `provider_charges` 150.00 | `owed_back` 10,000.00                                                  |
+| Return submitted                                                        | `owed_back` 10,000.00                                   | `refund_in_transit` 10,000.00                                          |
+| Return confirmed                                                        | `refund_in_transit` 10,000.00                           | `provider_balance` 10,000.00                                           |
+| Money arrives that matches no payment                                   | `provider_balance`                                      | `unallocated_receipts`                                                 |
 
 **Why the operating buffer exists.** In the example the provider keeps 150.00, so only 9,850.00 arrives while we owe 10,000.00. On a release our fee covers the gap. On a refund it does not, and Chapa does not return its charge on refunds **[Confirmed]**. So we keep our own money at the provider as a buffer, and the rule set decides who finally bears provider charges on a refund (for example a disclosed non-refundable processing charge). Whether such a charge is allowed is **[Counsel]**.
 
@@ -180,7 +184,7 @@ stateDiagram-v2
 | Exact amount                                 | Allocated to the holding                                                                                                             |
 | Underpaid                                    | Planned: holding becomes `PART_FUNDED` and the buyer is asked for the rest. Built so far: everything paid is sent back (section 4.3) |
 | Overpaid                                     | Planned: required amount allocated, the excess refunded. Built so far: everything paid is sent back (section 4.3)                    |
-| Paid after the deal expired or was cancelled | Goes to `unallocated_receipts`, then refunded automatically                                                                          |
+| Paid after the deal expired or was cancelled | Recorded as owed back for that payment (`owed_back`), then sent back automatically (section 4.3)                                     |
 | Paid twice                                   | Second payment refunded automatically                                                                                                |
 | Payer name does not match the buyer          | Allocated but the holding is frozen for review, if the provider reports the payer name                                               |
 
@@ -227,14 +231,14 @@ The code is `apps/api/src/deals/funding-flow.ts`.
 3. A worker asks the provider what happened to that payment. A scheduled poll asks about every open payment too, which is how a payment with a lost callback is found.
 4. In one transaction, under the deal's lock: the payment is marked collected, the ledger entry is written, the holding becomes `FUNDED`, and when every holding of the deal is funded the deal becomes `ACTIVE`.
 
-| What the provider says                                    | What happens                                                                                                 |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| Paid, exact amount, and the deal is waiting for money     | Funded. The deal becomes active                                                                              |
-| Paid, but a different amount                              | Not funded. The money is recorded as owed back (`unallocated_receipts`) and a message is queued for a person |
-| Paid, but the deal is no longer waiting (expired, closed) | Same: owed back, message queued                                                                              |
-| Failed or expired                                         | The payment is closed. The buyer can start another                                                           |
-| Still pending                                             | Nothing. It is asked again later                                                                             |
-| No answer                                                 | Nothing. It is asked again later                                                                             |
+| What the provider says                                    | What happens                                                                                                                                 |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Paid, exact amount, and the deal is waiting for money     | Funded. The deal becomes active                                                                                                              |
+| Paid, but a different amount                              | Not funded. The money is recorded as owed back for that payment (`owed_back`), sent back (section 4.3), and a message is queued for a person |
+| Paid, but the deal is no longer waiting (expired, closed) | Same: owed back, message queued                                                                                                              |
+| Failed or expired                                         | The payment is closed. The buyer can start another                                                                                           |
+| Still pending                                             | Nothing. It is asked again later                                                                                                             |
+| No answer                                                 | Nothing. It is asked again later                                                                                                             |
 
 Tests cover each row, plus ten workers settling one payment at the same moment (recorded once) and the same callback arriving three times (stored once).
 
@@ -274,7 +278,7 @@ Not built yet: requeueing a payout that a person has looked at; the handover cod
 
 The code is `apps/api/src/deals/refund-flow.ts`.
 
-1. When a collected payment cannot fund its deal (section 4.1), the same transaction records it as owed back (`unallocated_receipts`), creates a refund for **everything the buyer paid**, and queues it. It cannot be recorded without its return being queued. A person is also told, because money that could not be used can point to a mistake.
+1. When a collected payment cannot fund its deal (section 4.1), the same transaction records it as owed back in that payment's own account (`owed_back:<payment_id>`), creates a refund for **everything the buyer paid**, keeps a decision record (`unmatched_return`) of why and how much, and queues it. It cannot be recorded without its return being queued. A person is also told, because money that could not be used can point to a mistake.
 2. A refund follows the same steps as a payout (section 3.4). Its id is the reference given to the provider, and it names the payment it gives money back to, so the money returns the way it came. One payment has at most one such refund.
 3. A worker hands it to the provider. The ledger moves it from owed back to `refund_in_transit`. When the provider confirms it, by callback or by the poll, it leaves our balance.
 

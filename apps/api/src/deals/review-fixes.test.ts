@@ -334,7 +334,6 @@ describe("smaller findings", () => {
     const { payment, holdingId } = await awaitingPayment();
     sim.customerFails(payment.paymentId);
     expect(await settlePayment(context(), payment.paymentId)).toBe("failed");
-    const owedBefore = await balanceOf(db.app, accounts.unallocatedReceipts);
 
     const paid: CollectionStatus = {
       reference: payment.paymentId,
@@ -351,7 +350,7 @@ describe("smaller findings", () => {
       result: "unmatched",
       reason: "LATE_SUCCESS",
     });
-    expect((await balanceOf(db.app, accounts.unallocatedReceipts)) - owedBefore).toBe(100_000n);
+    expect(await balanceOf(db.app, accounts.owedBack(payment.paymentId))).toBe(100_000n);
     expect(await balanceOf(db.app, accounts.dealHeld(holdingId))).toBe(0n);
     expect(await settlePayment(late, payment.paymentId)).toBe("already_settled");
 

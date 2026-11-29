@@ -8,6 +8,7 @@ import {
   type DealLimitInputs,
   decideHandover,
   decideInspectionElapsed,
+  decideUnmatchedReturn,
   fundingDeadline,
   HOUR_MS,
   hoursAfter,
@@ -33,6 +34,20 @@ const deal = (change: Partial<DealLimitInputs> = {}): DealLimitInputs => ({
   seller: fresh("L1"),
   platformToday: birr(0n),
   ...change,
+});
+
+describe("money that could not be used goes back", () => {
+  it("gives back everything paid; the platform bears the provider's charge", () => {
+    const inputs = { paid: birr(999n), providerCharge: santim(1_499n), reason: "AMOUNT_MISMATCH" } as const;
+    expect(decideUnmatchedReturn(3, inputs)).toEqual({
+      kind: "unmatched_return",
+      ruleSetVersion: 3,
+      outcome: "allow",
+      reasons: [],
+      inputs,
+      toPayer: birr(999n),
+    });
+  });
 });
 
 describe("the platform's daily cap, checked exactly", () => {

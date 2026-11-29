@@ -260,7 +260,14 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
       entry = unmatchedPayment({ paymentId: payment.id, provider: ctx.provider.code, paid: outcome.paid, providerCharge: outcome.providerCharge });
       await setPayment(tx, ctx, payment.id, collected, { result: "unmatched", reason });
       // The money goes back in full, to the payment it came from. Queued in this transaction, so it is never forgotten.
-      await queueReturn(tx, ctx, { dealId: deal.id, paymentId: payment.id, amount: outcome.paid, reason });
+      await queueReturn(tx, ctx, {
+        dealId: deal.id,
+        ruleSetVersion: deal.rule_set_version,
+        paymentId: payment.id,
+        paid: outcome.paid,
+        providerCharge: outcome.providerCharge,
+        reason,
+      });
       // A person is told too: money that could not be used can point to a mistake worth looking at.
       await publish(tx, ctx.mode, "payment.unmatched", { paymentId: payment.id, dealId: deal.id, reason });
     }

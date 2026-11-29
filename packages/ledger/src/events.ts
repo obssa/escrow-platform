@@ -159,8 +159,8 @@ export function bufferToppedUp(p: { readonly transferId: string; readonly provid
 
 /**
  * A customer payment was collected but cannot be used for its deal: the amount was wrong, or the
- * deal was no longer waiting for money. Everything paid is owed back to the customer; the
- * provider's charge is our expense.
+ * deal was no longer waiting for money. Everything paid is owed back to the customer, in an account of
+ * its own for this payment; the provider's charge is our expense.
  */
 export function unmatchedPayment(p: {
   readonly paymentId: string;
@@ -173,7 +173,7 @@ export function unmatchedPayment(p: {
   return build(`payment_collected:${p.paymentId}`, "unmatched_payment", "", [
     debit(accounts.providerBalance(p.provider), arrived.value),
     debit(accounts.providerCharges, p.providerCharge),
-    credit(accounts.unallocatedReceipts, p.paid),
+    credit(accounts.owedBack(p.paymentId), p.paid),
   ]);
 }
 
@@ -192,7 +192,7 @@ interface ReturnStep {
  */
 export function returnSubmitted(p: ReturnStep): Result<Entry, InvalidEntry> {
   return build(`refund_submitted:${p.refundId}:${p.attempt}`, "return_submitted", p.paymentId, [
-    debit(accounts.unallocatedReceipts, p.amount),
+    debit(accounts.owedBack(p.paymentId), p.amount),
     credit(accounts.refundInTransit(p.refundId), p.amount),
   ]);
 }
@@ -201,7 +201,7 @@ export function returnSubmitted(p: ReturnStep): Result<Entry, InvalidEntry> {
 export function returnFailed(p: ReturnStep): Result<Entry, InvalidEntry> {
   return build(`refund_failed:${p.refundId}:${p.attempt}`, "return_failed", p.paymentId, [
     debit(accounts.refundInTransit(p.refundId), p.amount),
-    credit(accounts.unallocatedReceipts, p.amount),
+    credit(accounts.owedBack(p.paymentId), p.amount),
   ]);
 }
 

@@ -259,7 +259,6 @@ describe("the money arrives", () => {
 describe("money that cannot be used", () => {
   it("a wrong amount never funds the deal: it is recorded as owed back and a person is told", async () => {
     const { deal, buyer, holdingId, payment } = await awaitingPayment();
-    const owedBefore = await balanceOf(db.app, accounts.unallocatedReceipts);
     sim.customerPays(payment.paymentId, { amount: 99_900n, currency: "ETB" });
     await deliverCallbacks();
     expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
@@ -268,7 +267,7 @@ describe("money that cannot be used", () => {
     expect(await holdingState(holdingId)).toBe("UNFUNDED");
     expect(await paymentRow(payment.paymentId)).toMatchObject({ state: "SUCCEEDED", result: "unmatched", reason: "AMOUNT_MISMATCH" });
     expect(await balanceOf(db.app, accounts.dealHeld(holdingId))).toBe(0n);
-    expect((await balanceOf(db.app, accounts.unallocatedReceipts)) - owedBefore).toBe(99_900n);
+    expect(await balanceOf(db.app, accounts.owedBack(payment.paymentId))).toBe(99_900n);
     const told = await db.app.query("SELECT payload FROM app.outbox WHERE topic = 'payment.unmatched' AND payload ->> 'paymentId' = $1", [payment.paymentId]);
     expect(told.rows).toEqual([{ payload: { paymentId: payment.paymentId, dealId: deal.id, reason: "AMOUNT_MISMATCH" } }]);
     expect((await checkLedger(db.app)).ok).toBe(true);

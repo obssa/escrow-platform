@@ -287,7 +287,7 @@ async function withinPlatformCap(tx: Queryable, ctx: Context, rules: RuleSet, no
   return true;
 }
 
-async function recordDecision(
+export async function recordDecision(
   tx: Queryable,
   dealId: string,
   decision: { readonly kind: string; readonly ruleSetVersion: number; readonly outcome: string },
