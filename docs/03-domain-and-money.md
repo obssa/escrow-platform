@@ -70,6 +70,28 @@ Balances of per-deal accounts are kept in a row updated in the same transaction,
 
 Every day a workflow pulls the provider's report and matches each line to a ledger entry by provider reference. Results: matched, missing in ledger, missing at provider, amount differs. Unmatched lines go to the back-office queue with their age. Nothing is auto-corrected; a person posts the correcting entry with a reason.
 
+### 2.6 How the database enforces this
+
+The rules above do not depend on the application behaving well. They are built into PostgreSQL (`packages/ledger/migrations`), and tests run against a real PostgreSQL to prove each one.
+
+| Guarantee                                  | How it is enforced                                                                                                                                                |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Only one way to write                      | The application's database role can read the ledger but cannot insert, update or delete. It can only call one function, `ledger.post`                             |
+| Every entry balances                       | The function checks it when the entry is written. A second check runs at commit for every row, however it was written                                             |
+| Held, payable and in-transit never below 0 | Each posting updates a running balance in the same transaction. A constraint on that balance refuses anything below zero, and the whole entry is undone           |
+| Nothing is changed or deleted              | Triggers refuse update, delete and truncate on entries and postings, for every role including the owner                                                           |
+| The same event is written once             | Each entry carries a key made from the event's own id. The same key with the same content returns the first entry. The same key with different content is refused |
+| An entry is all or nothing                 | It is one statement, run in the same transaction as the state change it belongs to                                                                                |
+
+What the tests prove, among other things: twenty copies of one event arriving together are written once; ten releases of the same money arriving together result in exactly one release; and random sequences of fundings, releases, payouts, refunds, failures and repeats leave the database equal to a simple model, with checks 1 to 4 passing after every single step.
+
+Limits to know:
+
+- A database superuser can switch these guards off. The checks then report the damage (a test forces this and confirms it is noticed). The hash-chained audit log and restricted production access are the further controls.
+- Checks 1 to 4 read the whole journal. That is fine for tests and scheduled jobs at launch size; the background roll-up in 2.4 replaces the full read later.
+- Checks 5 and 6 need the provider's own report. The functions exist; the daily job that feeds them comes with the payment provider work.
+- Splitting held money between both sides after a dispute is not written yet. It comes with disputes.
+
 ## 3. State machines
 
 There are five. The tables in `packages/domain/src/machines.ts` are the source of truth; the diagrams below are drawn from them. Each is a table of allowed transitions, with the actor allowed to trigger it and the conditions that must hold. A transition not in the table is rejected.

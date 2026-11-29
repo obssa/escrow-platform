@@ -28,6 +28,7 @@ This is an escrow platform that holds other people's money. Correctness comes be
 - Node 24, pnpm pinned in `package.json` (`corepack enable`).
 - Commands: `pnpm lint`, `pnpm format`, `pnpm check:contrast`, `pnpm test:prototype`, `pnpm serve:prototype`.
 - Browser tests on Windows: set `PW_CHANNEL=msedge`.
+- `pnpm test` starts a real PostgreSQL in Docker for the ledger tests, so Docker must be running.
 
 ## Current stage
 

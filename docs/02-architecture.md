@@ -114,7 +114,7 @@ Rules that hold for every write:
 
 ## 5. Data architecture
 
-- **One PostgreSQL cluster**, one schema per module.
+- **One PostgreSQL cluster**, one schema per module. PostgreSQL 18; tests run against 18.7. The ledger module uses plain SQL and one database function, not the query builder, so the money path can be read line by line.
 - **IDs:** UUIDv7 (time-ordered), with human-friendly deal codes for sharing.
 - **Tenant isolation:** row-level security on every table that carries an `organisation_id`. The API sets the organisation and mode with `SET LOCAL` at the start of each transaction, which works with PgBouncer transaction pooling.
 - **Test and live modes:** each row carries a `mode`. Test-mode data uses the simulated provider and can never reach a real one.
