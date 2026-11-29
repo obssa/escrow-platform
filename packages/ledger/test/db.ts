@@ -34,7 +34,7 @@ export async function freshDatabase(options: { readonly migrated?: boolean } = {
   if (options.migrated !== false) await migrate(owner, loadMigrations());
 
   // The group role is made by the first migration. Make it here too so an unmigrated database still gets a login.
-  await owner.query("DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'escrow_app') THEN CREATE ROLE escrow_app NOLOGIN; END IF; END $$");
+  await owner.query("DO $$ BEGIN CREATE ROLE escrow_app NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$");
   await owner.query(`CREATE ROLE ${login} LOGIN PASSWORD '${password}' IN ROLE escrow_app`);
 
   const appUri = new URL(ownerUri);

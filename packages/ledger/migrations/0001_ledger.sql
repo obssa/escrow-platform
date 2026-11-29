@@ -10,11 +10,13 @@
 CREATE SCHEMA ledger;
 
 -- The role the application connects as. Deployment creates a login user that is a member of it.
+-- Roles belong to the whole server, not to one database, so it may already exist, and another
+-- database on the same server may be creating it at this very moment. Both are fine.
 DO $$
 BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'escrow_app') THEN
-    CREATE ROLE escrow_app NOLOGIN;
-  END IF;
+  CREATE ROLE escrow_app NOLOGIN;
+EXCEPTION
+  WHEN duplicate_object OR unique_violation THEN NULL;
 END
 $$;
 
