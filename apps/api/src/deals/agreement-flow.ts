@@ -155,7 +155,18 @@ export type DealView = {
       readonly appealUntil: number;
     } | null;
     /** An appeal against it, and the final decision once made. */
-    readonly appeal: { readonly by: Side; readonly at: number; readonly finalOutcome: string | null } | null;
+    readonly appeal: {
+      readonly by: Side;
+      readonly at: number;
+      readonly statement: string;
+      /** The final decision, once made by another case handler. The first decision above stays as it was. */
+      readonly final: {
+        readonly outcome: string;
+        readonly about: { readonly point: number } | { readonly term: string };
+        readonly reason: string;
+        readonly note: string;
+      } | null;
+    } | null;
   } | null;
 };
 
@@ -263,8 +274,22 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
   const appeals =
     dispute === undefined
       ? { rows: [] }
-      : await tx.query(`SELECT appealed_by, ${MS("created_at")} AS at, final_outcome FROM app.dispute_appeals WHERE dispute_id = $1`, [dispute.id]);
-  const appeal = appeals.rows[0] as { appealed_by: Side; at: string; final_outcome: string | null } | undefined;
+      : await tx.query(
+          `SELECT appealed_by, ${MS("created_at")} AS at, statement, final_outcome, final_point, final_term, final_reason, final_note FROM app.dispute_appeals WHERE dispute_id = $1`,
+          [dispute.id],
+        );
+  const appeal = appeals.rows[0] as
+    | {
+        appealed_by: Side;
+        at: string;
+        statement: string;
+        final_outcome: string | null;
+        final_point: number | null;
+        final_term: string | null;
+        final_reason: string | null;
+        final_note: string | null;
+      }
+    | undefined;
   const offer = offers.rows[0] as { id: string; kind: string; made_by: Side; made_at: string } | undefined;
   const side = (record: Agreement["buyer"]): SideView => ({ confirmed: record.confirmed, accepted: record.acceptedVersion === deal.agreement.version });
 
@@ -312,7 +337,23 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
                     note: dispute.decision_note as string,
                     appealUntil: Number(dispute.appeal_until),
                   },
-            appeal: appeal === undefined ? null : { by: appeal.appealed_by, at: Number(appeal.at), finalOutcome: appeal.final_outcome },
+            appeal:
+              appeal === undefined
+                ? null
+                : {
+                    by: appeal.appealed_by,
+                    at: Number(appeal.at),
+                    statement: appeal.statement,
+                    final:
+                      appeal.final_outcome === null
+                        ? null
+                        : {
+                            outcome: appeal.final_outcome,
+                            about: appeal.final_point === null ? { term: appeal.final_term as string } : { point: appeal.final_point },
+                            reason: appeal.final_reason as string,
+                            note: appeal.final_note as string,
+                          },
+                  },
           },
   };
 }

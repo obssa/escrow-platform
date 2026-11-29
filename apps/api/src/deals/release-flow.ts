@@ -611,6 +611,12 @@ export function approvePayout(
         current.id,
       ]);
       if ((requeued.rows[0] as { actor_id: string } | undefined)?.actor_id === operatorId) return err({ code: "SAME_PERSON" });
+      // Nor does a case handler approve the payout of a dispute they decided, first or on appeal (review of #45-#47).
+      const decided = await tx.query(
+        "SELECT 1 FROM app.disputes d LEFT JOIN app.dispute_appeals a ON a.dispute_id = d.id WHERE d.deal_id = $1 AND (d.decided_by_id = $2 OR a.final_by_id = $2)",
+        [current.deal_id, operatorId],
+      );
+      if (decided.rows.length > 0) return err({ code: "SAME_PERSON" });
       const state = await movePayout(tx, ctx, current, "operator", operatorId, "approve");
       await publish(tx, ctx.mode, "payout.send", { payoutId: current.id, dealId: payout.deal_id });
       return ok({ payoutId: current.id, state });

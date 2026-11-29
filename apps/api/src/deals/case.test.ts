@@ -8,6 +8,7 @@ import { getDeal } from "./agreement-flow.js";
 import { appealDispute, carryOutIfDue, type DecideInput, decideAppealFinally, decideDispute, moveDueDisputes, reviewIfNegotiationEnded } from "./case-flow.js";
 import { openDispute } from "./dispute-flow.js";
 import { makeOffer } from "./dispute-offer-flow.js";
+import { approvePayout } from "./release-flow.js";
 
 /**
  * Disputes a person decides (R2 step 7; docs/03, section 8). When the time to agree ends, the dispute goes to review; a
@@ -47,9 +48,9 @@ const decide = (disputeId: string, change: Partial<DecideInput> = {}, ctx = cont
   });
 
 /** A paid deal in a dispute the buyer opened, whose time to agree has ended and which is now in review. */
-async function inReview() {
+async function inReview(change: Parameters<typeof active>[0] = {}) {
   clock.now = START;
-  const deal = await active();
+  const deal = await active(change);
   const opened = value(
     await openDispute(
       context(),
@@ -84,6 +85,10 @@ describe("the time to agree ends", () => {
     expect(await reviewIfNegotiationEnded(context(), disputeId)).toBe("skipped");
     expect((await one("SELECT state FROM app.disputes WHERE id = $1", [disputeId])).state).toBe("IN_REVIEW");
     expect(await one("SELECT state, closed_by_id FROM app.dispute_offers WHERE id = $1", [offerId])).toEqual({ state: "LAPSED", closed_by_id: "" });
+    expect(await one("SELECT event, offer_id::text AS offer FROM app.dispute_events WHERE dispute_id = $1 ORDER BY id DESC LIMIT 1", [disputeId])).toEqual({
+      event: "offer_lapsed",
+      offer: offerId,
+    });
     expect(
       (await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'dispute.review_needed' AND payload ->> 'disputeId' = $1", [disputeId])).rows,
     ).toHaveLength(1);
@@ -245,7 +250,7 @@ describe("an appeal", () => {
         note: "Not delivered by the date.",
         appealUntil: START + AGREE + APPEAL,
       },
-      appeal: { by: "seller", at: START + AGREE, finalOutcome: null },
+      appeal: { by: "seller", at: START + AGREE, statement: "It was delivered.", final: null },
     });
     // The appeal time passes: nothing is carried out while the appeal waits.
     clock.now = START + AGREE + APPEAL;
@@ -348,5 +353,64 @@ describe("an appeal", () => {
     expect(failure(await final(disputeId, "handler_2", {}, context({ ruleSets: [] })))).toEqual({ code: "RULES_UNAVAILABLE" });
     await db.owner.query("UPDATE app.holdings SET state = 'FUNDED' WHERE id = $1", [holdingId]);
     expect(failure(await final(disputeId, "handler_2"))).toEqual({ code: "MONEY_NOT_FROZEN" });
+  });
+});
+
+describe("review of #45-#47", () => {
+  it("a case handler who decided a dispute cannot approve the payout it produced; someone else can", async () => {
+    const noAppeal = context({ ruleSets: [{ ...PLACEHOLDER_RULE_SET, dispute: { ...PLACEHOLDER_RULE_SET.dispute, appealAllowed: false } }] });
+    // 150,000.00: above the amount a payout is sent without a person's approval.
+    const { holdingId, disputeId } = await inReview({ price: { amount: "15000000", currency: "ETB" } });
+    value(await decide(disputeId, { outcome: "RELEASE", reason: "AS_AGREED" }, noAppeal));
+    const payout = await one("SELECT id, state FROM app.payouts WHERE holding_id = $1", [holdingId]);
+    expect(payout.state).toBe("AWAITING_APPROVAL");
+    expect(failure(await approvePayout(context(), "handler_1", { idempotencyKey: key(), payoutId: payout.id }))).toEqual({ code: "SAME_PERSON" });
+    expect(value(await approvePayout(context(), "finance_1", { idempotencyKey: key(), payoutId: payout.id })).response.state).toBe("APPROVED");
+  });
+
+  it("the final decision is shown in full, and every decision record keeps the note both sides read", async () => {
+    const { deal, buyer, seller, disputeId } = await inReview();
+    value(await decide(disputeId));
+    value(await appealDispute(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, statement: "It was delivered." }));
+    value(
+      await decideAppealFinally(context(), "handler_2", {
+        idempotencyKey: key(),
+        disputeId,
+        outcome: "RELEASE",
+        deciding: { point: 1 },
+        reason: "AS_AGREED",
+        note: "Signed for.",
+      }),
+    );
+    expect(value(await getDeal(context(), { userId: buyer }, deal.id)).dispute?.appeal).toEqual({
+      by: "seller",
+      at: START + AGREE,
+      statement: "It was delivered.",
+      final: { outcome: "RELEASE", about: { point: 1 }, reason: "AS_AGREED", note: "Signed for." },
+    });
+    expect(
+      (
+        await db.app.query(
+          "SELECT record -> 'decided' ->> 'note' AS note FROM app.decisions WHERE deal_id = $1 AND kind IN ('dispute_case', 'dispute_final') ORDER BY at",
+          [deal.id],
+        )
+      ).rows,
+    ).toEqual([{ note: "Not delivered by the date." }, { note: "Signed for." }]);
+  });
+
+  it("an appeal at the last moment and the decision being carried out at once: one or the other", async () => {
+    for (let n = 0; n < 4; n += 1) {
+      const { deal, seller, holdingId, disputeId } = await inReview();
+      value(await decide(disputeId));
+      const end = START + AGREE + APPEAL;
+      const [appealed, carried] = await Promise.all([
+        appealDispute(context({ now: () => end - 1 }), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, statement: "No." }),
+        carryOutIfDue(context({ now: () => end }), disputeId),
+      ]);
+      expect(Number(appealed.ok) + Number(carried === "settled")).toBe(1);
+      const holding = (await one("SELECT state FROM app.holdings WHERE id = $1", [holdingId])).state as string;
+      expect(holding).toBe(appealed.ok ? "FROZEN" : "REFUND_PENDING");
+    }
+    expect((await checkLedger(db.app)).ok).toBe(true);
   });
 });

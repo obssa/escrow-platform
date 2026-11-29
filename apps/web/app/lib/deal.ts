@@ -72,7 +72,12 @@ export interface DisputeView {
     readonly note: string;
     readonly appealUntil: number;
   } | null;
-  readonly appeal: { readonly by: "buyer" | "seller"; readonly at: number; readonly finalOutcome: string | null } | null;
+  readonly appeal: {
+    readonly by: "buyer" | "seller";
+    readonly at: number;
+    readonly statement: string;
+    readonly final: { readonly outcome: "RELEASE" | "REFUND"; readonly about: About; readonly reason: string; readonly note: string } | null;
+  } | null;
 }
 
 /** The reasons each side may give for a dispute (docs/03, section 8.1). */
