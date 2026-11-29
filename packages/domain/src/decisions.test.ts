@@ -10,6 +10,7 @@ import {
   decideExpiry,
   decideHandover,
   decideInspectionElapsed,
+  decideMutualCancel,
   decideUnmatchedReturn,
   fundingDeadline,
   HOUR_MS,
@@ -112,6 +113,35 @@ describe("one side cancels before the deal is paid", () => {
     for (const deal of ["DRAFT", "DELIVERED", "INSPECTING", "RETURNING", "DISPUTED", "ACCEPTED", "COMPLETED", "CANCELLED", "EXPIRED"] as const) {
       expect(decideCancel(rules, { deal, side: "seller", openPayments: "none" })).toMatchObject({ outcome: "deny", reasons: ["NOT_CANCELLABLE"], event: null });
     }
+  });
+});
+
+describe("both sides agree to cancel a paid deal", () => {
+  const inputs = { deal: "ACTIVE", held: birr(10_000n), collectionCharge: birr(150n) } as const;
+
+  it("everything held goes back to the buyer when the platform bears the provider's charge", () => {
+    expect(decideMutualCancel(rules, inputs)).toEqual({
+      kind: "mutual_cancel",
+      ruleSetVersion: 1,
+      outcome: "allow",
+      reasons: [],
+      inputs,
+      amounts: { toBuyer: birr(10_000n), kept: birr(0n) },
+    });
+    expect(transition(dealMachine, "ACTIVE", "mutual_cancel", "system")).toEqual({ ok: true, value: "CANCELLED" });
+    expect(transition(holdingMachine, "FUNDED", "decide_refund", "system")).toEqual({ ok: true, value: "REFUND_PENDING" });
+  });
+
+  it("when the buyer bears it, the charge is kept and the rest goes back", () => {
+    const buyerBears = { ...rules, refund: { providerChargeBorneBy: "buyer" as const } };
+    expect(decideMutualCancel(buyerBears, inputs).amounts).toEqual({ toBuyer: birr(9_850n), kept: birr(150n) });
+  });
+
+  it("only while the money is simply held, and only in the rule set's currency", () => {
+    for (const deal of ["AGREED", "DELIVERED", "INSPECTING", "ACCEPTED", "DISPUTED", "CANCELLED", "COMPLETED"] as const) {
+      expect(decideMutualCancel(rules, { ...inputs, deal })).toMatchObject({ outcome: "deny", reasons: ["NOT_ACTIVE"], amounts: null });
+    }
+    expect(decideMutualCancel(rules, { ...inputs, held: foreign })).toMatchObject({ outcome: "deny", reasons: ["CURRENCY_MISMATCH"] });
   });
 });
 

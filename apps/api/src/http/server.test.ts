@@ -202,6 +202,30 @@ describe("who may do what", () => {
     expect((await call("GET", `/v1/deals/${dealId}`, { user: buyer })).body.state).toBe("AGREED");
   });
 
+  it("a paid deal is cancelled by asking and agreeing; each side does only its own part", async () => {
+    const { dealId, buyer, seller } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    const alone = await call("POST", `/v1/deals/${dealId}/cancel`, { user: seller, key: key() });
+    expect([alone.status, alone.body.code]).toEqual([409, "NEEDS_BOTH_SIDES"]);
+
+    const asked = await call("POST", `/v1/deals/${dealId}/cancel-requests`, { user: seller, key: key() });
+    expect([asked.status, asked.body.cancelRequest.askedBy]).toEqual([200, "seller"]);
+    const requestId = asked.body.cancelRequest.id as string;
+    const url = (action: string) => `/v1/deals/${dealId}/cancel-requests/${requestId}/${action}`;
+    expect((await call("POST", url("answer"), { user: buyer, key: key(), body: { agree: "yes" } })).status).toBe(400);
+    const own = await call("POST", url("answer"), { user: seller, key: key(), body: { agree: true } });
+    expect([own.status, own.body.code]).toEqual([403, "ONLY_THE_OTHER_SIDE_ANSWERS"]);
+    const notTheirs = await call("POST", url("withdraw"), { user: buyer, key: key() });
+    expect([notTheirs.status, notTheirs.body.code]).toEqual([403, "ONLY_THE_ASKER_WITHDRAWS"]);
+    const agreed = await call("POST", url("answer"), { user: buyer, key: key(), body: { agree: true } });
+    expect([agreed.status, agreed.body.state, agreed.body.holding.state]).toEqual([200, "CANCELLED", "REFUND_PENDING"]);
+    const late = await call("POST", url("withdraw"), { user: seller, key: key() });
+    expect([late.status, late.body.code]).toEqual([409, "REQUEST_CLOSED"]);
+  });
+
   it("either side cancels a deal not yet paid, once; a stranger cannot", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     expect((await call("POST", `/v1/deals/${dealId}/cancel`, { user: kit.person(), key: key() })).status).toBe(404);

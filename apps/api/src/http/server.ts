@@ -2,6 +2,7 @@ import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
+import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
@@ -19,7 +20,7 @@ import {
 import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
-import { changeTermsBody, handoverBody, pauseBody, proposeBody, requeueBody, seenVersionBody } from "./schemas.js";
+import { cancelAnswerBody, changeTermsBody, handoverBody, pauseBody, proposeBody, requeueBody, seenVersionBody } from "./schemas.js";
 
 /**
  * The HTTP layer. See docs/02-architecture.md, section 8.
@@ -183,6 +184,40 @@ export const routes: readonly Route[] = [
     access: "user",
     idempotent: true,
     handle: async (call) => answer(await cancelDeal(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/cancel-requests",
+    summary: "One side asks to cancel a paid deal. If the other side agrees, the buyer gets the money back.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) => answer(await askToCancel(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/cancel-requests/:requestId/answer",
+    summary: "The other side agrees to cancel (the deal is cancelled and the buyer refunded) or declines.",
+    access: "user",
+    idempotent: true,
+    body: cancelAnswerBody,
+    handle: async (call) =>
+      answer(
+        await answerCancelRequest(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          dealId: id(call),
+          requestId: param(call, "requestId"),
+          agree: (call.body as z.infer<typeof cancelAnswerBody>).agree,
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/cancel-requests/:requestId/withdraw",
+    summary: "The side that asked to cancel takes the request back.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) =>
+      answer(await withdrawCancelRequest(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call), requestId: param(call, "requestId") })),
   },
   {
     method: "POST",

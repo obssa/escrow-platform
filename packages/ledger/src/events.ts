@@ -177,6 +177,17 @@ export function unmatchedPayment(p: {
   ]);
 }
 
+/**
+ * Both sides agreed to cancel a paid deal: the money held for it is owed back to the payment that funded it, and is
+ * then returned by the same steps as any money owed back (`returnSubmitted` and the rest). One per holding.
+ */
+export function heldOwedBack(p: { readonly holdingId: string; readonly paymentId: string; readonly amount: Money }): Result<Entry, InvalidEntry> {
+  return build(`held_owed_back:${p.holdingId}`, "held_owed_back", p.holdingId, [
+    debit(accounts.dealHeld(p.holdingId), p.amount),
+    credit(accounts.owedBack(p.paymentId), p.amount),
+  ]);
+}
+
 interface ReturnStep {
   /** The payment the money is given back to. */
   readonly paymentId: string;

@@ -53,6 +53,9 @@ export const pauseBody = z.object({ paused: z.boolean() }).strict();
 export const handoverBody = z.object({ code: z.string().regex(/^\d{6}$/, "six digits") }).strict();
 
 /** Why a person sends a payout or refund again: one of a fixed list of codes, never free text. */
+/** The other side's answer to a request to cancel a paid deal. */
+export const cancelAnswerBody = z.object({ agree: z.boolean() }).strict();
+
 export const requeueBody = z.object({ reason: z.enum(REQUEUE_REASONS) }).strict();
 
 /** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
