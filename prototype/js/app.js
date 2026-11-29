@@ -4,30 +4,42 @@
   const { T, icon } = P;
   const root = document.getElementById("app");
 
+  // [path, icon, label, show in the phone bottom bar?]
   const navs = {
     app: () => [
-      ["/app", "list", T("Deals", "ስምምነቶች")],
-      ["/app/new", "plus", T("New deal", "አዲስ ስምምነት")],
-      ["/app/dispute", "scale", T("Disputes", "ክርክሮች")],
-      ["/app/account", "user", T("Account", "መለያ")],
+      ["/app", "list", T("Deals", "ስምምነቶች"), true],
+      ["/app/new", "plus", T("New deal", "አዲስ ስምምነት"), true],
+      ["/app/activity", "bell", T("Activity", "እንቅስቃሴ"), true],
+      ["/app/dispute", "scale", T("Disputes", "ክርክሮች"), false],
+      ["/app/account", "user", T("Account", "መለያ"), true],
     ],
     biz: () => [
       ["/biz", "chart", T("Dashboard", "ዳሽቦርድ")],
       ["/biz/deals", "list", T("Deals", "ስምምነቶች")],
       ["/biz/links", "link", T("Payment links", "የክፍያ ሊንኮች")],
       ["/biz/checkout", "cart", T("Checkout button", "የክፍያ ቁልፍ")],
+      ["/biz/templates", "file", T("Terms templates", "የውል አብነቶች")],
       ["/biz/dev", "code", T("Developers", "ገንቢዎች")],
       ["/biz/team", "users", T("Team", "ቡድን")],
       ["/biz/statements", "file", T("Statements", "መግለጫዎች")],
     ],
-    bo: () => [
-      ["/bo", "inbox", T("Work queue", "የሥራ ወረፋ")],
-      ["/bo/deal", "list", T("Deal inspector", "የስምምነት መርማሪ")],
-      ["/bo/identity", "id", T("Identity", "ማንነት")],
-      ["/bo/dispute", "scale", T("Disputes", "ክርክሮች")],
-      ["/bo/recon", "chart", T("Reconciliation", "ማስታረቅ")],
-      ["/bo/rules", "sliders", T("Rules", "ደንቦች")],
-    ],
+    // Admin items are filtered by what the current staff role may open.
+    admin: () =>
+      [
+        ["/admin", "chart", T("Overview", "አጠቃላይ እይታ")],
+        ["/admin/queue", "inbox", T("Work queue", "የሥራ ወረፋ")],
+        ["/admin/case", "scale", T("Cases", "ጉዳዮች")],
+        ["/admin/approvals", "check", T("Approvals", "ፈቃዶች")],
+        ["/admin/customers", "users", T("Customers", "ደንበኞች")],
+        ["/admin/payouts", "arrow", T("Payouts", "ክፍያዎች")],
+        ["/admin/deal", "list", T("Deal inspector", "የስምምነት መርማሪ")],
+        ["/admin/identity", "id", T("Identity", "ማንነት")],
+        ["/admin/risk", "alert", T("Risk alerts", "የስጋት ማንቂያዎች")],
+        ["/admin/recon", "chart", T("Reconciliation", "ማስታረቅ")],
+        ["/admin/rules", "sliders", T("Rules", "ደንቦች")],
+        ["/admin/staff", "users", T("Staff and roles", "ሠራተኞችና ሚናዎች")],
+        ["/admin/audit", "file", T("Audit log", "የኦዲት መዝገብ")],
+      ].filter(([href]) => P.can(P.adminPerms[href].view)),
   };
 
   const brand = () => `<a class="brand" href="#/home"><span class="mark">${icon("shield")}</span>${P.brand}</a>`;
@@ -42,13 +54,26 @@
       .join("");
   };
 
+  const adminBody = (html, path) => {
+    const perm = P.adminPerms[path];
+    const roleName = P.roles()[P.staffRole];
+    if (!P.can(perm.view)) {
+      const allowed = P.perms[perm.view].map((r) => P.roles()[r]).join(", ");
+      return `<main id="main"><div class="page stack"><h1>${T("No access", "መዳረሻ የለም")}</h1>${P.banner("warn", `${T("Your role", "የእርስዎ ሚና")} (<strong>${roleName}</strong>) ${T("cannot open this page.", "ይህን ገጽ መክፈት አይችልም።")}<br>${T("Roles that can:", "መክፈት የሚችሉ ሚናዎች፦")} ${allowed}.`, "lock")}<div>${P.btn(T("Back to overview", "ወደ አጠቃላይ እይታ ተመለስ"), "/admin", "btn-primary")}</div></div></main>`;
+    }
+    if (perm.act && !P.can(perm.act)) {
+      return `<main id="main" class="readonly"><div class="page wide" style="padding-bottom:0">${P.banner("info", `${T("Your role", "የእርስዎ ሚና")} (<strong>${roleName}</strong>) ${T("can view this page but cannot act on it.", "ይህን ገጽ ማየት ይችላል፤ እርምጃ መውሰድ ግን አይችልም።")}`, "lock")}</div>${html}</main>`;
+    }
+    return `<main id="main">${html}</main>`;
+  };
+
   const shells = {
     public: (html) => `
       <header class="topbar">
         ${brand()}
         <nav aria-label="${T("Main", "ዋና")}">
+          <a href="#/how-it-works">${T("How it works", "እንዴት ይሰራል")}</a>
           <a href="#/verify">${T("Verify", "አረጋግጥ")}</a>
-          <a href="#/biz">${T("Business", "ለንግድ")}</a>
           <a class="btn btn-sm" href="#/signin">${T("Sign in", "ግባ")}</a>
         </nav>
       </header>
@@ -61,7 +86,11 @@
           <header class="topbar mobile-only">${brand()}<a href="#/app/account" aria-label="${T("Account", "መለያ")}">${icon("user")}</a></header>
           <main id="main">${html}</main>
         </div>
-        <nav class="bottomnav" aria-label="${T("App", "መተግበሪያ")}">${links(navs.app(), path, true)}</nav>
+        <nav class="bottomnav" aria-label="${T("App", "መተግበሪያ")}">${links(
+          navs.app().filter((i) => i[3]),
+          path,
+          true,
+        )}</nav>
       </div>`,
     biz: (html, path) => `
       <div class="shell">
@@ -72,15 +101,25 @@
           <main id="main">${html}</main>
         </div>
       </div>`,
-    bo: (html, path) => `
+    admin: (html, path) => {
+      const roles = P.roles();
+      return `
       <div class="shell">
-        <aside class="sidebar">${brand()}<div class="shell-label">${T("Back-office", "የውስጥ አስተዳደር")}</div><nav aria-label="${T("Back-office", "የውስጥ አስተዳደር")}">${links(navs.bo(), path, true)}</nav></aside>
+        <aside class="sidebar">${brand()}<div class="shell-label">${T("Admin", "አስተዳደር")}</div><nav aria-label="${T("Admin", "አስተዳደር")}">${links(navs.admin(), path, true)}</nav></aside>
         <div>
-          <header class="topbar mobile-only">${brand()}<span class="small muted">${T("Back-office", "የውስጥ አስተዳደር")}</span></header>
-          <nav class="scrollnav" aria-label="${T("Back-office", "የውስጥ አስተዳደር")}">${links(navs.bo(), path, false)}</nav>
-          <main id="main">${html}</main>
+          <header class="topbar mobile-only">${brand()}<span class="small muted">${T("Admin", "አስተዳደር")}</span></header>
+          <div class="rolebar">
+            <label for="roleSelect"><strong>${T("Signed in as", "የገቡት እንደ")}</strong></label>
+            <select id="roleSelect" class="input" data-change="staff-role">${Object.entries(roles)
+              .map(([id, name]) => `<option value="${id}" ${id === P.staffRole ? "selected" : ""}>${name}</option>`)
+              .join("")}</select>
+            <span class="muted">${T("Switch role to see what each one can open and do.", "እያንዳንዱ ሚና ምን መክፈትና ማድረግ እንደሚችል ለማየት ሚና ይቀይሩ።")}</span>
+          </div>
+          <nav class="scrollnav" aria-label="${T("Admin", "አስተዳደር")}">${links(navs.admin(), path, false)}</nav>
+          ${adminBody(html, path)}
         </div>
-      </div>`,
+      </div>`;
+    },
   };
 
   // The screen index: every screen, grouped, for review.
@@ -97,18 +136,21 @@
           "Every screen of the product with sample data. Nothing here is connected to real money. Use the bar at the top to switch language and light or dark.",
           "የምርቱ እያንዳንዱ ገጽ ከናሙና መረጃ ጋር። እዚህ ያለ ምንም ነገር ከእውነተኛ ገንዘብ ጋር አልተገናኘም።",
         )}</p>
-        <div class="grid c3">
-          ${Object.entries(groups)
-            .map(([g, list]) => `<section class="card index-group"><h2>${g}</h2>${list.map((s) => `<a href="#${s.path}">${s.title()}</a>`).join("")}</section>`)
-            .join("")}
-        </div>
         <section class="card"><h2>${T("Suggested walk-through", "የሚመከር ቅደም ተከተል")}</h2>
           <p class="small muted" style="margin-top:var(--space-2)">${T(
-            "Home → Sign in → Create a deal → Share → Deal detail → Pay → Handover code → Release. Then try Report a problem, the business dashboard and the back-office.",
-            "መነሻ → ግባ → ስምምነት ፍጠር → አጋራ → የስምምነት ዝርዝር → ክፈል → የርክክብ ኮድ → ልቀቅ።",
+            "Home → How escrow works → Create a deal (4 steps) → Share → the seller reviews and confirms each point → Agreement record → Pay → Check the item → Release. Then try Ask for a change, Report a problem, the business tools, and the admin dashboard with different roles.",
+            "መነሻ → ኤስክሮ እንዴት ይሰራል → ስምምነት ፍጠር → አጋራ → ሻጩ እያንዳንዱን ነጥብ ያረጋግጣል → የስምምነት መዝገብ → ክፈል → ዕቃውን ፈትሽ → ልቀቅ።",
           )}</p>
-          <div style="margin-top:var(--space-3)"><a class="btn btn-primary" href="#/home">${T("Start", "ጀምር")}</a></div>
+          <div class="row" style="margin-top:var(--space-3)"><a class="btn btn-primary" href="#/home">${T("Start", "ጀምር")}</a><a class="btn" href="#/app/review">${T("The agreement step", "የስምምነት ደረጃ")}</a><a class="btn" href="#/admin">${T("Admin dashboard", "የአስተዳደር ዳሽቦርድ")}</a></div>
         </section>
+        <div class="grid c3">
+          ${Object.entries(groups)
+            .map(
+              ([g, list]) =>
+                `<section class="card index-group"><h2>${g} <span class="muted small">(${list.length})</span></h2>${list.map((s) => `<a href="#${s.path}">${s.title()}</a>`).join("")}</section>`,
+            )
+            .join("")}
+        </div>
       </div></main>`;
   };
 
@@ -145,6 +187,8 @@
     P.write("dealState", s);
   };
 
+  const closeSheet = () => document.getElementById("sheet").close();
+
   const actions = {
     lang: () => {
       P.lang = P.lang === "am" ? "en" : "am";
@@ -157,6 +201,7 @@
       P.write("theme", P.theme);
       render();
     },
+    toast: (arg) => P.toast(arg),
     role: (arg) => {
       P.role = arg;
       P.write("role", arg);
@@ -166,19 +211,62 @@
       setState(arg);
       render();
     },
-    "new-next": () => {
-      P.newStep = Math.min(3, P.newStep + 1);
+
+    // Creating and agreeing a deal
+    "start-deal": () => go(P.read("seenHow", false) ? "/app/new" : "/how-it-works"),
+    "seen-how": () => {
+      P.write("seenHow", true);
+      go("/app/new");
+    },
+    template: (arg) => {
+      P.terms.template = arg;
       render();
+    },
+    "use-template": () => {
+      P.terms.template = "phone";
+      P.newStep = 2;
+      go("/app/new");
+    },
+    "new-next": () => {
+      P.newStep = Math.min(4, P.newStep + 1);
+      render();
+      window.scrollTo(0, 0);
     },
     "new-back": () => {
       P.newStep = Math.max(1, P.newStep - 1);
       render();
+      window.scrollTo(0, 0);
     },
     "create-deal": () => {
       P.newStep = 1;
+      P.terms.version = 1;
+      P.agree = { acks: [], changeSent: false };
       setState("PROPOSED");
       go("/app/share");
     },
+    ack: (arg) => {
+      if (!P.agree.acks.includes(arg)) P.agree.acks.push(arg);
+      render();
+    },
+    "accept-terms": () => {
+      setState("AGREED");
+      go("/app/agreement");
+      P.toast(T("Accepted and signed. The buyer can now pay.", "ተቀብለው ፈርመዋል። ገዢው አሁን መክፈል ይችላል።"));
+    },
+    "change-send": () => {
+      P.agree.changeSent = true;
+      render();
+      P.toast(T("Change request sent", "የለውጥ ጥያቄ ተልኳል"));
+    },
+    "change-accepted": () => {
+      P.terms.version = 2;
+      P.agree = { acks: P.keyPoints().map((k) => k[0]), changeSent: false };
+      setState("AGREED");
+      go("/app/agreement");
+      P.toast(T("Version 2 accepted by both", "ስሪት 2 በሁለቱም ጸድቋል"));
+    },
+
+    // Money steps
     fund: () => {
       setState("FUNDED");
       go("/app/deal");
@@ -195,6 +283,15 @@
       setState("COMPLETED");
       go("/app/deal");
     },
+    check: (arg) => {
+      const [i, mark] = arg.split(":");
+      P.checks[i] = mark;
+      render();
+    },
+    "dispute-term": (arg) => {
+      P.disputeTerm = Number(arg);
+      go("/app/dispute-new");
+    },
     dispute: () => {
       setState("DISPUTED");
       go("/app/dispute");
@@ -203,6 +300,8 @@
       setState("COMPLETED");
       go("/app/deal");
     },
+
+    // Other
     "verify-real": () => {
       P.verifyResult = "real";
       render();
@@ -219,18 +318,60 @@
       P.checkoutPaid = false;
       render();
     },
-    "toggle-pause": () => {
-      P.payoutsPaused = !P.payoutsPaused;
+    "case-tab": (arg) => {
+      P.caseTab = arg;
       render();
     },
+    "ask-pause": () =>
+      P.sheet(
+        P.payoutsPaused
+          ? {
+              title: T("Resume payouts?", "ክፍያዎች ይቀጥሉ?"),
+              body: T("Queued payouts and refunds will start to be sent again.", "በወረፋ ያሉ ክፍያዎችና ተመላሾች እንደገና መላክ ይጀምራሉ።"),
+              ok: T("Resume", "ቀጥል"),
+              action: "toggle-pause",
+            }
+          : {
+              title: T("Pause all payouts?", "ሁሉም ክፍያዎች ይቁሙ?"),
+              body: T(
+                "No payout or refund will be sent until someone resumes. Deals, payments in and disputes keep working. This is recorded in the audit log.",
+                "አንድ ሰው እስኪቀጥል ድረስ ምንም ክፍያ ወይም ተመላሽ አይላክም። ይህ በኦዲት መዝገብ ይመዘገባል።",
+              ),
+              ok: T("Pause payouts", "ክፍያዎችን አቁም"),
+              action: "toggle-pause",
+              danger: true,
+            },
+      ),
+    "toggle-pause": () => {
+      P.payoutsPaused = !P.payoutsPaused;
+      closeSheet();
+      render();
+      P.toast(P.payoutsPaused ? T("Payouts paused", "ክፍያዎች ቆመዋል") : T("Payouts running again", "ክፍያዎች እንደገና እየሄዱ ነው"));
+    },
+    "sheet-close": closeSheet,
     noop: () => {},
+  };
+
+  const changes = {
+    "staff-role": (value) => {
+      P.staffRole = value;
+      P.write("staffRole", value);
+      render();
+    },
   };
 
   document.addEventListener("click", (e) => {
     const el = e.target.closest("[data-act]");
-    if (!el) return;
+    if (!el || el.disabled) return;
     const fn = actions[el.dataset.act];
     if (fn) fn(el.dataset.arg);
+  });
+
+  document.addEventListener("change", (e) => {
+    const el = e.target.closest("[data-change]");
+    if (!el) return;
+    const fn = changes[el.dataset.change];
+    if (fn) fn(el.value);
   });
 
   window.addEventListener("hashchange", () => {

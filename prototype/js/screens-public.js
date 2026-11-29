@@ -7,41 +7,6 @@
   P.checkoutPaid = false;
 
   P.screen(
-    "/home",
-    "Public",
-    () => T("Home", "መነሻ"),
-    "public",
-    () => `
-    <div class="page wide">
-      <section class="hero">
-        ${chip("ok plain", `${T("Money held by a licensed payment provider", "ገንዘቡ ፈቃድ ባለው የክፍያ ተቋም ይያዛል")}`)}
-        <h1 style="margin-top:var(--space-4)">${T("Pay and get paid safely.", "በአስተማማኝ ሁኔታ ይክፈሉ፣ ይከፈሉ።")}</h1>
-        <p>${T(
-          "The buyer's money is held until the item or work is delivered as agreed. Then the seller is paid. If something goes wrong, the money stays frozen until it is resolved.",
-          "ዕቃው ወይም ሥራው በስምምነቱ መሠረት እስኪደርስ የገዢው ገንዘብ ተይዞ ይቆያል። ከዚያ ሻጩ ይከፈላል።",
-        )}</p>
-        <div class="row" style="margin-top:var(--space-6)">
-          ${btn(T("Start a deal", "ስምምነት ጀምር"), "/signin", "btn-primary")}
-          ${btn(T("Verify a deal or bot", "ስምምነት ወይም ቦት አረጋግጥ"), "/verify")}
-        </div>
-      </section>
-      <section class="grid c3">
-        ${card(`1. ${T("Agree", "ተስማሙ")}`, `<p class="muted small">${T("Buyer and seller agree the item, price and delivery in one clear page.", "ገዢና ሻጭ በዕቃው፣ በዋጋውና በአቅርቦቱ ይስማማሉ።")}</p>`)}
-        ${card(`2. ${T("Pay into escrow", "ወደ ኤስክሮ ክፈል")}`, `<p class="muted small">${T("The buyer pays by telebirr, CBE Birr, M-PESA or bank. Neither side can take the money.", "ገዢው ይከፍላል። ማንም ወገን ገንዘቡን መውሰድ አይችልም።")}</p>`)}
-        ${card(`3. ${T("Deliver and release", "አስረክብና ልቀቅ")}`, `<p class="muted small">${T("The buyer confirms, or gives a handover code in person. The seller is paid.", "ገዢው ያረጋግጣል ወይም የርክክብ ኮድ ይሰጣል። ሻጩ ይከፈላል።")}</p>`)}
-      </section>
-      <section class="grid c3" style="margin-top:var(--space-8)">
-        ${card(T("For individuals", "ለግለሰቦች"), `<p class="muted small">${T("Buy from Telegram, Facebook or anyone you have not met, without paying first and hoping.", "ከማያውቁት ሰው ያለስጋት ይግዙ።")}</p>`, "flat")}
-        ${card(T("For businesses", "ለንግዶች"), `<p class="muted small">${T("Payment links, a checkout button for your shop, milestones for large orders, statements for your accountant.", "የክፍያ ሊንኮች፣ የክፍያ ቁልፍ፣ ደረጃ በደረጃ ክፍያ፣ መግለጫዎች።")}</p>`, "flat")}
-        ${card(T("For platforms", "ለመድረኮች"), `<p class="muted small">${T("Add escrow to your marketplace or app with one API, webhooks and a test mode.", "በአንድ API ኤስክሮን ወደ መድረክዎ ያክሉ።")}</p>`, "flat")}
-      </section>
-      <div style="margin-top:var(--space-8)">
-        ${banner("warn", T("We never ask for your PIN, password or codes in chat. A deal is real only if it shows as funded here.", "ፒን፣ የይለፍ ቃል ወይም ኮድ በቻት በጭራሽ አንጠይቅም።"), "alert")}
-      </div>
-    </div>`,
-  );
-
-  P.screen(
     "/verify",
     "Public",
     () => T("Verify a deal or bot", "ስምምነት ወይም ቦት አረጋግጥ"),
@@ -104,7 +69,7 @@
           [T("Escrow fee", "የኤስክሮ ክፍያ"), T("Paid by seller", "በሻጩ የሚከፈል")],
         ]),
       )}
-      ${btn(T("Review and accept", "ገምግምና ተቀበል"), "/signin", "btn-primary btn-block")}
+      ${btn(T("Review and accept", "ገምግምና ተቀበል"), "/app/review", "btn-primary btn-block")}
       <p class="small muted center"><a href="#/trust">${T("See this seller's trust page", "የሻጩን የታማኝነት ገጽ ይመልከቱ")}</a></p>
     </div>`,
   );

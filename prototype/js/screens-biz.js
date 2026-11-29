@@ -25,6 +25,20 @@
         ${stat(T("Waiting for payment", "ክፍያ በመጠበቅ ላይ"), etb(2200000), T("1 deal", "1 ስምምነት"))}
         ${stat(T("Dispute rate", "የክርክር መጠን"), "0.8%", T("Last 90 days", "ባለፉት 90 ቀናት"))}
       </div>
+      ${card(
+        T("Paid out per week, thousand birr", "በሳምንት የተከፈለ፣ በሺህ ብር"),
+        P.bars(
+          [
+            ["W43", 96],
+            ["W44", 128],
+            ["W45", 150],
+            ["W46", 190],
+            ["W47", 236],
+            ["W48", 266],
+          ],
+          T("Paid out per week", "በሳምንት የተከፈለ"),
+        ),
+      )}
       ${card(T("Recent deals", "የቅርብ ጊዜ ስምምነቶች"), table([T("Code", "ኮድ"), T("Item", "ዕቃ"), T("Buyer", "ገዢ"), T("Amount", "መጠን"), T("Status", "ሁኔታ")], dealsRows().slice(0, 4), [3]))}
       <div class="grid c3">
         ${card(T("Payment links", "የክፍያ ሊንኮች"), `<p class="small muted">${T("Sell anywhere with a link or QR code.", "በሊንክ ወይም በQR ኮድ የትም ይሽጡ።")}</p><div style="margin-top:var(--space-3)">${btn(T("Create a link", "ሊንክ ፍጠር"), "/biz/links", "btn-sm")}</div>`, "flat")}

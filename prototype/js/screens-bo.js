@@ -7,10 +7,10 @@
   P.payoutsPaused = false;
 
   P.screen(
-    "/bo",
-    "Back-office",
+    "/admin/queue",
+    "Admin",
     () => T("Work queue", "የሥራ ወረፋ"),
-    "bo",
+    "admin",
     () => `
     <div class="page wide stack">
       <div class="row between"><h1>${T("Work queue", "የሥራ ወረፋ")}</h1>${P.payoutsPaused ? chip("danger", T("Payouts paused", "ክፍያዎች ቆመዋል")) : chip("ok", T("Payouts running", "ክፍያዎች እየሄዱ ነው"))}</div>
@@ -30,28 +30,28 @@
               `${d.code} · ${etb(d.amount)}`,
               T("No agreement before the deadline", "ከቀነ ገደቡ በፊት ስምምነት የለም"),
               "5h",
-              btn(T("Open", "ክፈት"), "/bo/dispute", "btn-sm"),
+              btn(T("Open", "ክፈት"), "/admin/case", "btn-sm"),
             ],
             [
               chip("held", T("Payout approval", "የክፍያ ፈቃድ")),
               `ESC-2QPL-88AD · ${etb(9600000)}`,
               T("Above the review threshold", "ከግምገማ ገደቡ በላይ"),
               "1h",
-              btn(T("Open", "ክፈት"), "/bo/deal", "btn-sm"),
+              btn(T("Open", "ክፈት"), "/admin/deal", "btn-sm"),
             ],
             [
               chip("info", T("Identity", "ማንነት")),
               "Kebede A.",
               T("Payout account name does not match ID", "የሒሳቡ ስም ከመታወቂያው ጋር አይመሳሰልም"),
               "40m",
-              btn(T("Open", "ክፈት"), "/bo/identity", "btn-sm"),
+              btn(T("Open", "ክፈት"), "/admin/identity", "btn-sm"),
             ],
             [
               chip("info", T("Reconciliation", "ማስታረቅ")),
               etb(350000),
               T("Payment at provider with no matching deal", "በአቅራቢው ዘንድ ያለ ተዛማጅ ስምምነት የሌለው ክፍያ"),
               "3h",
-              btn(T("Open", "ክፈት"), "/bo/recon", "btn-sm"),
+              btn(T("Open", "ክፈት"), "/admin/recon", "btn-sm"),
             ],
           ],
         ),
@@ -59,16 +59,16 @@
       <section class="card stack">
         <h2>${T("Emergency controls", "የአደጋ ጊዜ መቆጣጠሪያዎች")}</h2>
         <p class="small muted">${T("Pausing stops every payout and refund from being sent. Deals, funding and disputes keep working. Payouts also pause by themselves if a ledger check fails.", "ማቆም ሁሉንም ክፍያና ተመላሽ ከመላክ ያግዳል። የመዝገብ ፍተሻ ከወደቀ ክፍያዎች በራሳቸው ይቆማሉ።")}</p>
-        <div>${act(P.payoutsPaused ? T("Resume payouts", "ክፍያዎችን ቀጥል") : T("Pause all payouts", "ሁሉንም ክፍያዎች አቁም"), "toggle-pause", P.payoutsPaused ? "btn-primary" : "btn-danger")}</div>
+        <div>${act(P.payoutsPaused ? T("Resume payouts", "ክፍያዎችን ቀጥል") : T("Pause all payouts", "ሁሉንም ክፍያዎች አቁም"), "ask-pause", P.payoutsPaused ? "btn-primary" : "btn-danger")}</div>
       </section>
     </div>`,
   );
 
   P.screen(
-    "/bo/deal",
-    "Back-office",
+    "/admin/deal",
+    "Admin",
     () => T("Deal inspector with ledger", "የስምምነት መርማሪ ከመዝገብ ጋር"),
-    "bo",
+    "admin",
     () => `
     <div class="page wide stack">
       <div class="row between"><div><h1>${T("Deal inspector", "የስምምነት መርማሪ")}</h1><div class="mono small muted">${d.code}</div></div>${P.dealChip("COMPLETED")}</div>
@@ -118,10 +118,10 @@
   );
 
   P.screen(
-    "/bo/identity",
-    "Back-office",
+    "/admin/identity",
+    "Admin",
     () => T("Identity review", "የማንነት ግምገማ"),
-    "bo",
+    "admin",
     () => `
     <div class="page wide stack">
       <h1>${T("Identity review", "የማንነት ግምገማ")}</h1>
@@ -155,58 +155,10 @@
   );
 
   P.screen(
-    "/bo/dispute",
-    "Back-office",
-    () => T("Dispute case", "የክርክር ጉዳይ"),
-    "bo",
-    () => `
-    <div class="page wide stack">
-      <div class="row between"><div><h1>${T("Dispute case", "የክርክር ጉዳይ")}</h1><div class="mono small muted">${d.code} · ${etb(d.amount)}</div></div>${chip("danger", T("Money frozen", "ገንዘቡ ታግዷል"))}</div>
-      <div class="grid main-side">
-        <div class="stack">
-          ${card(
-            T("What was agreed", "የተስማሙበት"),
-            kv([
-              [T("Item", "ዕቃ"), d.item],
-              [T("Terms", "ውሎች"), `v1 · <span class="mono">9f2c…a71e</span>`],
-              [T("Delivery", "አቅርቦት"), T("Shipped", "በመላኪያ")],
-            ]),
-          )}
-          <div class="grid c2">
-            ${card(T("Buyer says", "ገዢው የሚለው"), `<p class="small">${T("The phone is 64 GB, not 128 GB as agreed. Photos of the storage screen attached.", "ስልኩ 64 ጂቢ ነው፣ 128 ጂቢ አይደለም።")}</p>`)}
-            ${card(T("Seller says", "ሻጩ የሚለው"), `<p class="small">${T("The listing said 128 GB and that is what I sent. Chat export attached.", "ማስታወቂያው 128 ጂቢ ይል ነበር፤ የላክሁትም እሱን ነው።")}</p>`)}
-          </div>
-          ${card(
-            T("Evidence", "ማስረጃ"),
-            table(
-              [T("File", "ፋይል"), T("From", "ከ"), T("Added", "የታከለበት"), T("Fingerprint", "አሻራ")],
-              [
-                ["storage-screen.jpg", T("Buyer", "ገዢ"), "29 Nov 15:02", '<span class="mono">4be1…90cd</span>'],
-                ["box-label.jpg", T("Buyer", "ገዢ"), "29 Nov 15:02", '<span class="mono">a07f…12e9</span>'],
-                ["listing-chat.pdf", T("Seller", "ሻጭ"), "29 Nov 17:40", '<span class="mono">c3d0…77ab</span>'],
-              ],
-            ),
-          )}
-          ${banner("info", `<strong>${T("Summary for the handler (suggestion only)", "ለጉዳይ ተመልካቹ ማጠቃለያ (አስተያየት ብቻ)")}</strong><br>${T("The box label photo shows model code ending 64. The agreed terms say 128 GB. The seller's chat export does not show the box. This summary cannot decide the case or move money.", "የሳጥኑ መለያ ፎቶ በ64 የሚያልቅ የሞዴል ኮድ ያሳያል። ይህ ማጠቃለያ ጉዳዩን መወሰን ወይም ገንዘብ ማንቀሳቀስ አይችልም።")}`)}
-        </div>
-        <section class="card stack">
-          <h2>${T("Decision", "ውሳኔ")}</h2>
-          <label class="choice"><input type="radio" name="dd" checked /><div><strong>${T("Refund the buyer in full", "ለገዢው ሙሉ ተመላሽ")}</strong><div class="small muted">${T("After the item is returned", "ዕቃው ከተመለሰ በኋላ")}</div></div></label>
-          <label class="choice"><input type="radio" name="dd" /><strong>${T("Release to the seller", "ለሻጩ ልቀቅ")}</strong></label>
-          <label class="choice"><input type="radio" name="dd" /><strong>${T("Split", "አካፍል")}</strong></label>
-          ${field(T("Reasons (both sides will read this)", "ምክንያቶች (ሁለቱም ወገኖች ያነቡታል)"), `<textarea class="input">${T("Evidence shows the item delivered differs from the agreed terms.", "ማስረጃው የደረሰው ዕቃ ከውሉ እንደሚለይ ያሳያል።")}</textarea>`)}
-          ${act(`${icon("lock")} ${T("Record decision", "ውሳኔውን መዝግብ")}`, "noop", "btn-primary btn-block")}
-          <p class="xs muted">${T("Money moves only after this is recorded. Above the threshold a second person must approve.", "ገንዘቡ የሚንቀሳቀሰው ይህ ከተመዘገበ በኋላ ብቻ ነው።")}</p>
-        </section>
-      </div>
-    </div>`,
-  );
-
-  P.screen(
-    "/bo/recon",
-    "Back-office",
+    "/admin/recon",
+    "Admin",
     () => T("Reconciliation and coverage", "ማስታረቅና ሽፋን"),
-    "bo",
+    "admin",
     () => `
     <div class="page wide stack">
       <h1>${T("Reconciliation", "ማስታረቅ")}</h1>
@@ -251,10 +203,10 @@
   );
 
   P.screen(
-    "/bo/rules",
-    "Back-office",
+    "/admin/rules",
+    "Admin",
     () => T("Rules: limits, fees and timers", "ደንቦች፦ ገደቦች፣ ክፍያዎችና ጊዜዎች"),
-    "bo",
+    "admin",
     () => `
     <div class="page wide stack">
       <div class="row between"><h1>${T("Rules", "ደንቦች")}</h1><div class="row">${chip("ok", `v7 · ${T("active", "ንቁ")}`)}${chip("info", `v8 · ${T("draft", "ረቂቅ")}`)}</div></div>
@@ -295,7 +247,7 @@
       <section class="card stack">
         <h2>${T("Draft v8: what would change", "ረቂቅ v8፦ ምን ይቀየራል")}</h2>
         <p class="small">${T("Tested against the last 30 days: 14 deals would have needed approval instead of 9. No completed deal would have been blocked.", "ባለፉት 30 ቀናት ላይ ተፈትኗል፦ ከ9 ይልቅ 14 ስምምነቶች ፈቃድ ይፈልጉ ነበር።")}</p>
-        <div class="row">${act(T("Activate v8 from 1 Dec 2026", "v8ን ከ1 Dec 2026 አንቃ"), "noop", "btn-primary")}${btn(T("Back to queue", "ወደ ወረፋ ተመለስ"), "/bo", "btn-ghost")}</div>
+        <div class="row">${act(T("Activate v8 from 1 Dec 2026", "v8ን ከ1 Dec 2026 አንቃ"), "noop", "btn-primary")}${btn(T("Back to queue", "ወደ ወረፋ ተመለስ"), "/admin/queue", "btn-ghost")}</div>
       </section>
     </div>`,
   );

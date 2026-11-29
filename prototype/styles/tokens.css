@@ -71,6 +71,13 @@
   --info-soft: #dfe9fc;
   --muted-soft: #e9ecf0;
 
+  /* Navigation and hero use a deep navy in both themes. */
+  --nav-bg: #0f1b2d;
+  --nav-text: #f3f6fa;
+  --nav-text-2: #a9b6c8;
+  --nav-active: #1d3350;
+  --nav-accent: #4fd1b8;
+
   --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
   --shadow-2: 0 6px 20px rgba(16, 24, 40, 0.1);
 }
@@ -100,6 +107,8 @@
     --info: #93b8fd;
     --info-soft: #14264a;
     --muted-soft: #222a35;
+    --nav-bg: #0a1220;
+    --nav-active: #172a44;
     --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
     --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.5);
   }
@@ -128,6 +137,8 @@
   --info: #93b8fd;
   --info-soft: #14264a;
   --muted-soft: #222a35;
+  --nav-bg: #0a1220;
+  --nav-active: #172a44;
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.5);
 }

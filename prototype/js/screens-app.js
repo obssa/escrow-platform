@@ -13,7 +13,7 @@
     "app",
     () => `
     <div class="page stack">
-      <div class="row between"><h1>${T("My deals", "ስምምነቶቼ")}</h1>${btn(`${icon("plus")} ${T("New deal", "አዲስ ስምምነት")}`, "/app/new", "btn-primary btn-sm")}</div>
+      <div class="row between"><h1>${T("My deals", "ስምምነቶቼ")}</h1>${act(`${icon("plus")} ${T("New deal", "አዲስ ስምምነት")}`, "start-deal", "btn-primary btn-sm")}</div>
       <section class="card">
         <div class="row between"><h2>${T("Needs your action", "የእርስዎን እርምጃ የሚጠብቅ")}</h2>${P.dealChip(P.state)}</div>
         <a class="item row" href="#/app/deal" style="text-decoration:none;color:inherit;margin-top:var(--space-3)">
@@ -40,58 +40,6 @@
   );
 
   P.screen(
-    "/app/new",
-    "Deals",
-    () => T("Create a deal", "ስምምነት ፍጠር"),
-    "app",
-    () => {
-      const step = P.newStep;
-      const steps = `<ol class="stepper" aria-label="${T("Step", "ደረጃ")} ${step} / 3">${[1, 2, 3].map((n) => `<li class="${n <= step ? "on" : ""}"></li>`).join("")}</ol>`;
-      const s1 = `
-        <h2>${T("What is the deal?", "ስምምነቱ ምንድን ነው?")}</h2>
-        <div class="grid c2">
-          <label class="choice"><input type="radio" name="side" checked /><div><strong>${T("I am buying", "እኔ ገዢ ነኝ")}</strong></div></label>
-          <label class="choice"><input type="radio" name="side" /><div><strong>${T("I am selling", "እኔ ሻጭ ነኝ")}</strong></div></label>
-        </div>
-        ${field(T("What is being sold", "የሚሸጠው ነገር"), `<input class="input" value="${d.item}" />`, T("Be specific: model, size, colour, condition.", "በዝርዝር ይጻፉ፦ ሞዴል፣ መጠን፣ ቀለም፣ ሁኔታ።"))}
-        ${field(T("Category", "ምድብ"), `<select class="input"><option>${T("Phones and electronics", "ስልኮችና ኤሌክትሮኒክስ")}</option><option>${T("Services and freelance", "አገልግሎቶች")}</option><option>${T("Vehicles", "ተሽከርካሪዎች")}</option><option>${T("Business supply", "የንግድ አቅርቦት")}</option></select>`)}
-        ${field(T("Price in birr", "ዋጋ በብር"), `<input class="input num" inputmode="decimal" value="58,000.00" />`)}`;
-      const s2 = `
-        <h2>${T("How will it be delivered?", "እንዴት ይደርሳል?")}</h2>
-        <label class="choice"><input type="radio" name="del" checked /><div><strong>${T("In person, with a handover code", "በአካል፣ በርክክብ ኮድ")}</strong><div class="small muted">${T("The buyer gives the seller a code when satisfied.", "ገዢው ሲረካ ለሻጩ ኮድ ይሰጣል።")}</div></div></label>
-        <label class="choice"><input type="radio" name="del" /><div><strong>${T("Shipped or delivered", "በመላኪያ")}</strong><div class="small muted">${T("The buyer has an inspection period after delivery.", "ገዢው ከደረሰው በኋላ የምርመራ ጊዜ አለው።")}</div></div></label>
-        <label class="choice"><input type="radio" name="del" /><div><strong>${T("Service or digital, in milestones", "አገልግሎት ወይም ዲጂታል፣ ደረጃ በደረጃ")}</strong><div class="small muted">${T("Pay stage by stage as work is approved.", "ሥራው ሲጸድቅ ደረጃ በደረጃ ይክፈሉ።")}</div></div></label>
-        <div class="grid c2">
-          ${field(T("Inspection time", "የምርመራ ጊዜ"), `<select class="input"><option>${T("48 hours", "48 ሰዓት")}</option><option>${T("24 hours", "24 ሰዓት")}</option><option>${T("7 days", "7 ቀን")}</option></select>`)}
-          ${field(T("Who pays the escrow fee", "የኤስክሮ ክፍያውን ማን ይከፍላል"), `<select class="input"><option>${T("Seller", "ሻጭ")}</option><option>${T("Buyer", "ገዢ")}</option><option>${T("Split 50 / 50", "እኩል መካፈል")}</option></select>`)}
-        </div>`;
-      const s3 = `
-        <h2>${T("Check and send", "ያረጋግጡና ይላኩ")}</h2>
-        ${kv([
-          [T("Item", "ዕቃ"), d.item],
-          [T("Price", "ዋጋ"), etb(d.amount)],
-          [T("Escrow fee (example)", "የኤስክሮ ክፍያ (ምሳሌ)"), `${etb(d.fee)} · ${T("seller pays", "ሻጭ ይከፍላል")}`],
-          [T("VAT on fee (example)", "በክፍያው ላይ ተ.እ.ታ (ምሳሌ)"), etb(d.vat)],
-          [T("Buyer pays", "ገዢው የሚከፍለው"), etb(d.amount), "total"],
-          [T("Seller receives", "ሻጩ የሚቀበለው"), etb(d.sellerGets), "total"],
-        ])}
-        ${field(T("Other party's phone number", "የሌላው ወገን ስልክ ቁጥር"), `<input class="input" inputmode="tel" value="+251 9" />`, T("Or skip this and share a link after creating.", "ወይም ከፈጠሩ በኋላ ሊንክ ያጋሩ።"))}
-        ${banner("info", T("Nothing is paid yet. The other party must accept these exact terms first.", "እስካሁን ምንም አልተከፈለም። ሌላው ወገን መጀመሪያ ውሎቹን መቀበል አለበት።"))}`;
-      return `
-      <div class="page stack">
-        ${back("/app")}
-        <h1>${T("Create a deal", "ስምምነት ፍጠር")}</h1>
-        ${steps}
-        <div class="card stack">${step === 1 ? s1 : step === 2 ? s2 : s3}</div>
-        <div class="row between">
-          ${step > 1 ? act(T("Back", "ተመለስ"), "new-back") : "<span></span>"}
-          ${step < 3 ? act(T("Continue", "ቀጥል"), "new-next", "btn-primary") : act(T("Create deal", "ስምምነት ፍጠር"), "create-deal", "btn-primary")}
-        </div>
-      </div>`;
-    },
-  );
-
-  P.screen(
     "/app/share",
     "Deals",
     () => T("Deal created, share it", "ስምምነቱ ተፈጥሯል፣ ያጋሩት"),
@@ -109,6 +57,7 @@
         </div>
       </div>
       ${btn(T("Open the deal", "ስምምነቱን ክፈት"), "/app/deal", "btn-primary btn-block")}
+      ${btn(T("Prototype: open the seller's review", "የሻጩን ግምገማ ክፈት (ማሳያ)"), "/app/review", "btn-block")}
     </div>`,
   );
 
@@ -156,13 +105,13 @@
       }[s];
 
       const actions = {
-        PROPOSED: act(T("Prototype: seller accepts", "ሻጩ ይቀበላል (ማሳያ)"), "set-state", "btn-block").replace("data-act", 'data-arg="AGREED" data-act'),
+        PROPOSED: btn(T("Prototype: open the seller's review", "የሻጩን ግምገማ ክፈት (ማሳያ)"), "/app/review", "btn-primary btn-block"),
         AGREED: buyer ? btn(`${T("Pay", "ክፈል")} ${etb(d.amount)}`, "/app/fund", "btn-primary btn-block") : "",
         FUNDED: buyer
-          ? btn(T("Show my handover code", "የርክክብ ኮዴን አሳይ"), "/app/handover", "btn-primary btn-block")
+          ? `${btn(T("Show my handover code", "የርክክብ ኮዴን አሳይ"), "/app/handover", "btn-primary btn-block")}<div style="margin-top:var(--space-2)">${btn(T("Check the item first", "መጀመሪያ ዕቃውን ፈትሽ"), "/app/checklist", "btn-block")}</div>`
           : `${btn(T("Enter handover code", "የርክክብ ኮድ አስገባ"), "/app/handover-seller", "btn-primary btn-block")}<div style="margin-top:var(--space-2)">${act(T("Mark as shipped instead", "እንደተላከ ምልክት አድርግ"), "deliver", "btn-block")}</div>`,
         INSPECTING: buyer
-          ? `${btn(T("Release money now", "ገንዘቡን አሁን ልቀቅ"), "/app/release", "btn-primary btn-block")}<div class="row" style="margin-top:var(--space-2)">${btn(T("Report a problem", "ችግር አሳውቅ"), "/app/dispute-new", "grow")}${btn(T("Return item", "ዕቃውን መልስ"), "/app/return", "grow")}</div>`
+          ? `${btn(T("Check the item", "ዕቃውን ፈትሽ"), "/app/checklist", "btn-primary btn-block")}<div style="margin-top:var(--space-2)">${btn(T("Release money now", "ገንዘቡን አሁን ልቀቅ"), "/app/release", "btn-block")}</div><div class="row" style="margin-top:var(--space-2)">${btn(T("Report a problem", "ችግር አሳውቅ"), "/app/dispute-new", "grow")}${btn(T("Return item", "ዕቃውን መልስ"), "/app/return", "grow")}</div>`
           : "",
         COMPLETED: act(T("Download receipt", "ደረሰኝ አውርድ"), "noop", "btn-block"),
         DISPUTED: btn(T("Open the dispute", "ክርክሩን ክፈት"), "/app/dispute", "btn-primary btn-block"),
@@ -225,7 +174,7 @@
               [T("Delivery", "አቅርቦት"), T("In person", "በአካል")],
               [T("Inspection", "ምርመራ"), T("48 hours", "48 ሰዓት")],
               [T("Fee paid by", "ክፍያውን የሚከፍለው"), T("Seller", "ሻጭ")],
-            ])}<p class="xs muted" style="margin-top:var(--space-3)">${T("Terms version 1, accepted by both. Fingerprint", "የውል ስሪት 1፣ በሁለቱም የጸደቀ። አሻራ")} <span class="mono">9f2c…a71e</span></p>`,
+            ])}<p class="xs muted" style="margin-top:var(--space-3)">${T("Terms version 1, accepted by both. Fingerprint", "የውል ስሪት 1፣ በሁለቱም የጸደቀ። አሻራ")} <span class="mono">9f2c…a71e</span></p><div style="margin-top:var(--space-3)">${btn(T("Open the agreement record", "የስምምነት መዝገቡን ክፈት"), "/app/agreement", "btn-sm btn-block")}</div>`,
           )}
         </div>
         <div class="protoctl">
@@ -374,6 +323,13 @@
           .map((r, i) => `<label class="choice"><input type="radio" name="reason" ${i === 0 ? "checked" : ""} /><strong>${r}</strong></label>`)
           .join("")}
       </fieldset>
+      ${field(
+        T("Which agreed point is this about?", "ይህ ስለ የትኛው የተስማሙበት ነጥብ ነው?"),
+        `<select class="input">${P.points()
+          .map((p, i) => `<option ${i === P.disputeTerm ? "selected" : ""}>${i + 1}. ${p}</option>`)
+          .join("")}<option>${T("Something not in the agreed points", "በተስማሙባቸው ነጥቦች ውስጥ የሌለ ነገር")}</option></select>`,
+        T("The case handler compares your evidence with this point.", "ጉዳይ ተመልካቹ ማስረጃዎን ከዚህ ነጥብ ጋር ያነጻጽራል።"),
+      )}
       ${field(T("Describe what happened", "የሆነውን ይግለጹ"), `<textarea class="input">${T("The phone is 64 GB, not 128 GB as agreed.", "ስልኩ 64 ጂቢ ነው፣ እንደተስማማነው 128 ጂቢ አይደለም።")}</textarea>`)}
       ${card(
         T("Evidence", "ማስረጃ"),
@@ -399,6 +355,7 @@
         <div class="where">${T("Frozen. Talk it out below first. If you cannot agree, a case handler decides.", "ታግዷል። መጀመሪያ ከታች ተወያዩ። ካልተስማማችሁ ጉዳይ ተመልካች ይወስናል።")}</div>
         <div class="next"><div class="label">${T("Time left to agree", "ለመስማማት የቀረ ጊዜ")}</div><div style="margin-top:var(--space-1)">${T("2 days 4 hours", "2 ቀን 4 ሰዓት")} · ${P.when("2 Dec 2026, 12:00", 23)}</div></div>
       </div>
+      ${banner("info", `<strong>${T("About agreed point", "ስለተስማሙበት ነጥብ")} ${P.disputeTerm + 1}:</strong> ${P.points()[P.disputeTerm]}`, "scale")}
       ${card(
         T("Offer from the seller", "ከሻጩ የቀረበ ጥያቄ"),
         `<p>${T("Keep the phone. Seller refunds part of the price.", "ስልኩን ያስቀሩ። ሻጩ ከዋጋው ከፊሉን ይመልሳል።")}</p>
