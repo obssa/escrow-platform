@@ -64,7 +64,7 @@ export async function recordDisputeEvent(
   tx: Queryable,
   ctx: ReleaseContext,
   disputeId: string,
-  event: DisputeEvent | "open" | "offer_made" | "offer_withdrawn" | "offer_declined",
+  event: DisputeEvent | "open" | "offer_made" | "offer_withdrawn" | "offer_declined" | "offer_lapsed",
   from: DisputeState,
   to: DisputeState,
   actor: Side | "system" | "operator",

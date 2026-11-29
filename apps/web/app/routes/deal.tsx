@@ -846,7 +846,7 @@ function DisputeCard({ deal, keys, busy }: { readonly deal: DealView; readonly k
 
       {dispute.decision !== null ? (
         <div className="offer">
-          <h3>{dispute.appeal?.finalOutcome ? "First decision, appealed" : "The case handler's decision"}</h3>
+          <h3>{dispute.appeal !== null ? "The first decision, appealed" : "The case handler's decision"}</h3>
           <p>{outcomeText(deal, dispute.decision.outcome)}.</p>
           <dl className="kv">
             <div>
@@ -863,12 +863,30 @@ function DisputeCard({ deal, keys, busy }: { readonly deal: DealView; readonly k
       ) : null}
 
       {dispute.appeal !== null ? (
-        <p className="muted">
-          Appealed by {dispute.appeal.by === deal.yourSide ? "you" : `the ${dispute.appeal.by}`}.{" "}
-          {dispute.appeal.finalOutcome === null
-            ? "Another case handler decides finally."
-            : `Final decision: ${outcomeText(deal, dispute.appeal.finalOutcome)}.`}
-        </p>
+        <div className="offer">
+          <h3>Appealed by {dispute.appeal.by === deal.yourSide ? "you" : `the ${dispute.appeal.by}`}</h3>
+          <blockquote className="statement">{dispute.appeal.statement}</blockquote>
+          {dispute.appeal.final === null ? (
+            <p className="muted">Another case handler decides finally. There is no further appeal.</p>
+          ) : (
+            <>
+              <p>
+                <strong>Final decision:</strong> {outcomeText(deal, dispute.appeal.final.outcome)}.
+              </p>
+              <dl className="kv">
+                <div>
+                  <dt>Decided on</dt>
+                  <dd>{aboutText(deal, dispute.appeal.final.about)}</dd>
+                </div>
+                <div>
+                  <dt>Why</dt>
+                  <dd>{DECISION_REASON_LABEL[dispute.appeal.final.reason] ?? dispute.appeal.final.reason}</dd>
+                </div>
+              </dl>
+              <blockquote className="statement">{dispute.appeal.final.note}</blockquote>
+            </>
+          )}
+        </div>
       ) : null}
 
       {appealOpen ? (

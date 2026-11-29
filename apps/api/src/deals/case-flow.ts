@@ -97,10 +97,12 @@ export async function reviewIfNegotiationEnded(ctx: ReleaseContext, disputeId: s
       await setCaseState(tx, ctx, dispute.id, review);
       await recordDisputeEvent(tx, ctx, dispute.id, "negotiation_elapsed", "NEGOTIATING", review, "system", "");
       // An offer nobody accepted in time lapses: a person decides now.
-      await tx.query(`UPDATE app.dispute_offers SET state = 'LAPSED', closed_by_id = '', closed_at = ${TS(2)} WHERE dispute_id = $1 AND state = 'OPEN'`, [
-        dispute.id,
-        now,
-      ]);
+      const lapsed = await tx.query(
+        `UPDATE app.dispute_offers SET state = 'LAPSED', closed_by_id = '', closed_at = ${TS(2)} WHERE dispute_id = $1 AND state = 'OPEN' RETURNING id`,
+        [dispute.id, now],
+      );
+      for (const offer of lapsed.rows as { id: string }[])
+        await recordDisputeEvent(tx, ctx, dispute.id, "offer_lapsed", review, review, "system", "", offer.id);
       await publish(tx, ctx.mode, "dispute.review_needed", { dealId: dispute.deal_id, disputeId: dispute.id });
       return ok("in_review");
     }),
@@ -170,7 +172,8 @@ export async function decideDispute(ctx: ReleaseContext, operatorId: string, inp
       );
       await recordDisputeEvent(tx, ctx, dispute.id, "decide", "IN_REVIEW", state, "operator", operatorId);
       // The record keeps what the person decided, and on what, with the checks that allowed it.
-      const record = { ...decision, decided: { outcome: input.outcome, deciding: input.deciding, reason: input.reason, by: operatorId } };
+      // The record (rows only added) keeps the whole decision, the note both sides read included.
+      const record = { ...decision, decided: { outcome: input.outcome, deciding: input.deciding, reason: input.reason, note, by: operatorId } };
       await recordDecision(tx, deal.id, record, now);
       // Both sides are to be told the decision and its reasons, and until when they may appeal.
       await publish(tx, ctx.mode, "dispute.decided", { dealId: deal.id, disputeId: dispute.id, outcome: input.outcome });
@@ -338,7 +341,8 @@ export async function decideAppealFinally(ctx: ReleaseContext, operatorId: strin
       );
       const final = unwrap(transition(disputeMachine, "APPEALED", "final_decision", "operator"));
       await recordDisputeEvent(tx, ctx, dispute.id, "final_decision", "APPEALED", final, "operator", operatorId);
-      const record = { ...decision, decided: { outcome: input.outcome, deciding: input.deciding, reason: input.reason, by: operatorId } };
+      // The record (rows only added) keeps the whole decision, the note both sides read included.
+      const record = { ...decision, decided: { outcome: input.outcome, deciding: input.deciding, reason: input.reason, note, by: operatorId } };
       await recordDecision(tx, deal.id, record, now);
       // Final: carried out at once, and the dispute closes.
       await settleFrozenMoney(tx, ctx, deal, input.outcome, rules.value, { actor: "operator", actorId: operatorId });

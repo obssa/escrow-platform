@@ -530,7 +530,7 @@ The code is `apps/api/src/deals/case-flow.ts`; the decisions are `decideAppeal` 
 1. Before the appeal time ends, and where the rule set allows appeals, either side may appeal a case handler's decision, in their own words. The dispute is `APPEALED`; the decision is not carried out, and the money stays frozen.
 2. A case handler other than the one who decided first makes the final decision (`SAME_PERSON` otherwise), recorded like the first: outcome, what decides it, why. It is carried out at once by the same steps (`settleFrozenMoney`), and the dispute closes. There is no second appeal.
 3. While one person runs the platform, an appeal waits for a second case handler: the money stays frozen until there is one. This is deliberate: a second look by the same person is not a second look. It is listed for the owner with the other two-person rules (section 9).
-4. The deal shows both sides the decision (outcome, what decides it, the reason and note, until when it may be appealed) and any appeal.
+4. The deal shows both sides the first decision (outcome, what decides it, the reason and note, until when it may be appealed), the appeal in the appellant's words, and the final decision in full. The first decision is kept as it was; the final one is stored with the appeal. Every decision record (rows only added) keeps the note both sides read.
 
 ## 9. Running safely with one operator
 
@@ -542,6 +542,13 @@ Two-person approval is impossible while one person runs the platform. Until staf
 - Every back-office action is in the hash-chained audit log, including your own.
 
 When a second approver exists, two-person approval turns on for large payouts, manual ledger entries, rule set changes and limit overrides. The person who creates an action cannot approve it.
+
+Rules already built that need a second person, and so wait while there is only one (owner decision: keep them strict, or relax them until staff join):
+
+- A payout put forward again (requeued) is approved by someone else.
+- A payout produced by a dispute is not approved by a case handler who decided that dispute, first or on appeal.
+- An appeal is decided by a case handler other than the one who decided first: while there is one, an appealed dispute's money stays frozen.
+- Not built yet: a second person for dispute decisions above a threshold (docs/04).
 
 ## 10. Tests this document requires
 
