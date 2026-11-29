@@ -175,18 +175,18 @@ stateDiagram-v2
 
 `CREATED → PENDING → SUCCEEDED | FAILED | EXPIRED`. A succeeded attempt is then classified:
 
-| Case                                         | Handling                                                                               |
-| -------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Exact amount                                 | Allocated to the holding                                                               |
-| Underpaid                                    | Holding becomes `PART_FUNDED`; buyer is asked for the rest                             |
-| Overpaid                                     | Required amount allocated; the excess is refunded automatically                        |
-| Paid after the deal expired or was cancelled | Goes to `unallocated_receipts`, then refunded automatically                            |
-| Paid twice                                   | Second payment refunded automatically                                                  |
-| Payer name does not match the buyer          | Allocated but the holding is frozen for review, if the provider reports the payer name |
+| Case                                         | Handling                                                                                                                             |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Exact amount                                 | Allocated to the holding                                                                                                             |
+| Underpaid                                    | Planned: holding becomes `PART_FUNDED` and the buyer is asked for the rest. Built so far: everything paid is sent back (section 4.3) |
+| Overpaid                                     | Planned: required amount allocated, the excess refunded. Built so far: everything paid is sent back (section 4.3)                    |
+| Paid after the deal expired or was cancelled | Goes to `unallocated_receipts`, then refunded automatically                                                                          |
+| Paid twice                                   | Second payment refunded automatically                                                                                                |
+| Payer name does not match the buyer          | Allocated but the holding is frozen for review, if the provider reports the payer name                                               |
 
 ### 3.4 Payout and refund
 
-`QUEUED → SUBMITTED → CONFIRMED`. Over the review threshold: `QUEUED → AWAITING_APPROVAL → APPROVED → SUBMITTED`, or `→ NEEDS_ATTENTION` if rejected. A failed transfer goes `SUBMITTED → FAILED → SUBMITTED` (retry) or `→ NEEDS_ATTENTION` after repeated failures; an operator can requeue it once the account is fixed.
+`QUEUED → SUBMITTED → CONFIRMED`. Over the review threshold: `QUEUED → AWAITING_APPROVAL → APPROVED → SUBMITTED`, or `→ NEEDS_ATTENTION` if rejected. A failed transfer goes `SUBMITTED → FAILED → NEEDS_ATTENTION`, and an operator requeues it once the cause is fixed (R2 step 3). The machine also allows `FAILED → SUBMITTED` for automatic retries; none are made yet, because a refused transfer usually needs a person.
 
 Our reference for a transfer is created once and reused on every retry, so the provider treats retries as the same transfer.
 
@@ -276,15 +276,15 @@ The code is `apps/api/src/deals/refund-flow.ts`.
 2. A refund follows the same steps as a payout (section 3.4). Its id is the reference given to the provider, and it names the payment it gives money back to, so the money returns the way it came. One payment has at most one such refund.
 3. A worker hands it to the provider. The ledger moves it from owed back to `refund_in_transit`. When the provider confirms it, by callback or by the poll, it leaves our balance.
 
-| Situation                                          | What happens                                                                     |
-| -------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Payouts are paused                                 | Refunds are not sent either: the switch stops all money leaving                  |
-| The provider does not answer                       | It is sent again later with the same reference                                   |
-| The refund was made but the answer was lost        | Sending again returns the same refund; the money goes back once                  |
-| The provider refuses, and confirms it has none     | The money is owed back again in the ledger, and a message is queued for a person |
-| The provider refuses but says it has one           | Nothing is booked as failed; the refund is followed up as sent                   |
-| The provider or the bank could not make the refund | The money is owed back again, and a message is queued for a person               |
-| The provider's answer does not match what we sent  | It is never treated as returned. A message is queued for a person, once          |
+| Situation                                          | What happens                                                                                                                            |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Payouts are paused                                 | Refunds are not sent either: the switch stops all money leaving                                                                         |
+| The provider does not answer                       | It is sent again later with the same reference                                                                                          |
+| The refund was made but the answer was lost        | Sending again returns the same refund; the money goes back once (the simulator does this; to be checked with the provider **[Verify]**) |
+| The provider refuses, and confirms it has none     | The money is owed back again in the ledger, and a message is queued for a person                                                        |
+| The provider refuses but says it has one           | Nothing is booked as failed; the refund is followed up as sent                                                                          |
+| The provider or the bank could not make the refund | The money is owed back again, and a message is queued for a person                                                                      |
+| The provider's answer does not match what we sent  | It is never treated as returned. A message is queued for a person, once                                                                 |
 
 **Who bears the provider's charge.** The provider keeps its charge on the original payment and does not return it on a refund **[Confirmed]** for Chapa. For money that could not be used, the platform bears that charge and returns the whole amount: the person did not get a deal, and keeping part of it would need a disclosed rule that counsel has approved **[Counsel]**. The operating buffer (section 2.2) covers the difference. A refund the provider refuses because our balance is too low goes to a person.
 
@@ -345,6 +345,8 @@ Each automatic choice is made by a pure function of its inputs and one rule set.
 | `handover_code`      | The correct code was entered. Release at once, or start the checking time?                      | allow, deny         |
 
 A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
+
+**Which day a deal counts on.** Daily and monthly limits, and the platform's daily cap, count each deal at the amount it will hold under its current terms, on the day those terms were set. A change of terms is therefore checked like a new deal of the new amount, on the day of the change. Every check in one transaction uses the same instant, so a request still in progress at midnight is counted on the day it began. The platform's cap is checked last, under one lock, and that check is kept as its own decision record (`platform_daily_cap`).
 
 ### 5.3 Which rule set applies
 

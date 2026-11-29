@@ -1,0 +1,220 @@
+import { PLACEHOLDER_RULE_SET, type RuleSet } from "@escrow/domain";
+import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createKit, DAY, START, terms } from "../../test/kit.js";
+import { allMigrations } from "../platform/migrations.js";
+import { publish, takeOutbox } from "../platform/queue.js";
+import { workerConcurrency } from "../runtime/start.js";
+import { type Context, dayStart, proposeDeal, requestTermsChange } from "./agreement-flow.js";
+import { processOutbox } from "./worker.js";
+
+/**
+ * Each test runs on later days than the one before it: limits count everything since the start of a day or month.
+ *
+ * Replays of the independent review of #21 (29 Nov 2026), and the fixes. See docs/money-review.md.
+ * Each test failed before its fix.
+ */
+
+let db: TestDatabase;
+const kit = createKit(() => db);
+const { clock, context, key, person, levels } = kit;
+
+beforeAll(async () => {
+  db = await freshDatabase({ migrations: allMigrations() });
+});
+afterAll(async () => {
+  await db.close();
+});
+
+/** Room for three deals of 1,000.00 a day on the platform, and for one person. */
+const tight: RuleSet = {
+  ...PLACEHOLDER_RULE_SET,
+  launchCaps: { perDeal: 200_000n, perDay: 300_000n },
+  limits: {
+    ...PLACEHOLDER_RULE_SET.limits,
+    byLevel: { ...PLACEHOLDER_RULE_SET.limits.byLevel, L2: { maxDeal: 200_000n, daily: 300_000n, monthly: 10_000_000n } },
+  },
+};
+
+const priced = (amount: string) => terms({ price: { amount, currency: "ETB" }, delivery: { method: "shipped", deadline: clock.now + 60 * DAY } });
+
+async function propose(ctx: Context, buyer: string, amount: string): Promise<string> {
+  const made = await proposeDeal(ctx, { userId: buyer }, { idempotencyKey: key(), side: "buyer", counterpartyId: person(), terms: priced(amount) });
+  if (!made.ok) throw new Error(JSON.stringify(made.error));
+  return made.value.response.id;
+}
+
+const raise = (ctx: Context, buyer: string, dealId: string, amount: string) =>
+  requestTermsChange(ctx, { userId: buyer }, { idempotencyKey: key(), dealId, terms: priced(amount), reason: "more" });
+
+/**
+ * A directory of people whose lookups made after a deal is written (in `recordEvidence`, just before the final
+ * cap check) wait until `count` of them have arrived, then run `then` and let them all go on together.
+ */
+function gathering(count: number, then: () => void): Context["parties"] {
+  const seen = new Map<string, number>();
+  let arrived = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    levelOf: async (id) => {
+      const n = (seen.get(id) ?? 0) + 1;
+      seen.set(id, n);
+      // The first lookup of the person acting is in the limits check; the second is after the deal is written.
+      if (n === 2) {
+        arrived += 1;
+        if (arrived === count) {
+          then();
+          release();
+        }
+        await gate;
+      }
+      return levels.get(id) ?? null;
+    },
+  };
+}
+
+describe("finding 1: a change of terms counts on the day of the change", () => {
+  it("raising yesterday's deals is checked against today's limits and the platform's cap", async () => {
+    clock.now = START + 20 * DAY;
+    const ctx = context({ ruleSets: [tight] });
+    const buyer = person();
+    const ids = [await propose(ctx, buyer, "10000"), await propose(ctx, buyer, "10000"), await propose(ctx, buyer, "10000")];
+
+    clock.now = START + 21 * DAY;
+    expect((await raise(ctx, buyer, ids[0] as string, "200000")).ok).toBe(true);
+    // Before the fix both of these were allowed: the raised deals counted on no day at all.
+    for (const id of ids.slice(1)) {
+      expect(await raise(ctx, buyer, id, "200000")).toEqual({
+        ok: false,
+        error: { code: "OVER_LIMITS", reasons: [{ code: "OVER_DAILY_LIMIT", side: "buyer" }, { code: "OVER_LAUNCH_CAP_DAY" }] },
+      });
+    }
+    // The platform's day is counted with the raised deal in it.
+    const fresh = await proposeDeal(ctx, { userId: person() }, { idempotencyKey: key(), side: "buyer", counterpartyId: person(), terms: priced("200000") });
+    expect(fresh).toEqual({ ok: false, error: { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] } });
+  });
+
+  it("raising last month's deals is checked against this month's limit", async () => {
+    // 28 Feb 2027 and 1 Mar 2027, Addis time.
+    clock.now = Date.UTC(2027, 1, 28, 9);
+    const monthly: RuleSet = {
+      ...tight,
+      launchCaps: { perDeal: 200_000n, perDay: 10_000_000n },
+      limits: { ...tight.limits, byLevel: { ...tight.limits.byLevel, L2: { maxDeal: 200_000n, daily: 300_000n, monthly: 400_000n } } },
+    };
+    const ctx = context({ ruleSets: [monthly] });
+    const buyer = person();
+    const ids = [await propose(ctx, buyer, "10000"), await propose(ctx, buyer, "10000"), await propose(ctx, buyer, "10000")];
+    clock.now = Date.UTC(2027, 2, 1, 9);
+    expect((await raise(ctx, buyer, ids[0] as string, "200000")).ok).toBe(true);
+    clock.now = Date.UTC(2027, 2, 2, 9);
+    expect((await raise(ctx, buyer, ids[1] as string, "200000")).ok).toBe(true);
+    clock.now = Date.UTC(2027, 2, 3, 9);
+    expect(await raise(ctx, buyer, ids[2] as string, "200000")).toEqual({
+      ok: false,
+      error: { code: "OVER_LIMITS", reasons: [{ code: "OVER_MONTHLY_LIMIT", side: "buyer" }] },
+    });
+  });
+
+  it("changes of terms racing for the last room under the cap: only those that fit are kept", async () => {
+    clock.now = START + 100 * DAY;
+    const ctx = context({ ruleSets: [tight] });
+    const buyers = [person(), person(), person()];
+    const ids: string[] = [];
+    for (const buyer of buyers) ids.push(await propose(ctx, buyer, "10000"));
+    clock.now = START + 101 * DAY;
+    // Each change passes the early check (nothing else is counted today yet) and waits; then all reach the exact one.
+    const racing = context({ ruleSets: [tight], parties: gathering(3, () => {}) });
+    const results = await Promise.all(buyers.map((buyer, n) => raise(racing, buyer, ids[n] as string, "150000")));
+    expect(results.filter((r) => r.ok)).toHaveLength(2);
+    expect(results.filter((r) => !r.ok)).toEqual([{ ok: false, error: { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] } }]);
+  });
+});
+
+describe("finding 2: a proposal is counted on its own day, even if the clock passes midnight while it waits", () => {
+  it("six proposals that reach the final check just after midnight still fit only three", async () => {
+    const midnight = dayStart(START + 110 * DAY) + DAY;
+    clock.now = midnight - 1_000;
+    const ctx = context({
+      ruleSets: [tight],
+      parties: gathering(6, () => {
+        clock.now = midnight + 1_000;
+      }),
+    });
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => {
+        const buyer = person();
+        return proposeDeal(ctx, { userId: buyer }, { idempotencyKey: key(), side: "buyer", counterpartyId: person(), terms: priced("100000") });
+      }),
+    );
+    // Before the fix all six were accepted: 6,000.00 on a day capped at 3,000.00.
+    expect(results.filter((r) => r.ok)).toHaveLength(3);
+    const day = await db.app.query(
+      "SELECT count(*)::int AS n FROM app.deals WHERE terms_set_at >= to_timestamp($1 / 1000.0) AND terms_set_at < to_timestamp($2 / 1000.0)",
+      [midnight - DAY, midnight],
+    );
+    expect(day.rows[0].n).toBe(3);
+  });
+});
+
+describe("finding 3: the check that decides is in the decision records", () => {
+  it("a deal keeps the exact count of the platform's day it was accepted under", async () => {
+    clock.now = START + 120 * DAY;
+    const ctx = context({ ruleSets: [tight] });
+    const first = await propose(ctx, person(), "100000");
+    const second = await propose(ctx, person(), "50000");
+    const record = async (dealId: string) =>
+      (await db.app.query("SELECT outcome, record -> 'inputs' AS inputs FROM app.decisions WHERE deal_id = $1 AND kind = 'platform_daily_cap'", [dealId])).rows;
+    expect(await record(first)).toEqual([{ outcome: "allow", inputs: { todayWithThisDeal: { amount: "100000", currency: "ETB" } } }]);
+    expect(await record(second)).toEqual([{ outcome: "allow", inputs: { todayWithThisDeal: { amount: "150000", currency: "ETB" } } }]);
+  });
+});
+
+describe("findings 4 and 5: the worker's lanes", () => {
+  it("a pass whose failure cannot be recorded still waits for the other lanes before it reports", async () => {
+    clock.now = START + 130 * DAY;
+    await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE done_at IS NULL");
+    const broken = "019ad000-0000-7000-8000-00000000000a";
+    const fine = "019ad000-0000-7000-8000-00000000000b";
+    await publish(db.app, "test", "refund.send", { refundId: broken });
+    await publish(db.app, "test", "refund.send", { refundId: fine });
+
+    // A pool on which the first refund's handler throws, and recording that failure fails too, as when the
+    // database goes away mid-pass. The second refund is handled normally (it is unknown, so it is done).
+    const pool = new pg.Pool({ connectionString: db.appUri, max: 4 });
+    let finished = 0;
+    const failing = new Proxy(pool, {
+      get(target, property) {
+        if (property !== "query") return Reflect.get(target, property, target);
+        return async (sql: string, params?: unknown[]) => {
+          if (sql.includes("FROM app.refunds r") && params?.[0] === broken) throw new Error("handler broke");
+          if (sql.includes("failures = failures + 1")) throw new Error("database gone");
+          const result = await target.query(sql, params);
+          if (sql.includes("SET done_at = now()")) finished += 1;
+          return result;
+        };
+      },
+    }) as unknown as pg.Pool;
+    await expect(processOutbox(context({ pool: failing }), { limit: 10, leaseSeconds: 60, retrySeconds: 0, concurrency: 2 })).rejects.toThrow("database gone");
+    // By the time the pass reported, the other lane had finished its row.
+    expect(finished).toBe(1);
+    expect((await db.app.query("SELECT done_at IS NOT NULL AS done FROM app.outbox WHERE payload ->> 'refundId' = $1", [fine])).rows).toEqual([{ done: true }]);
+    await pool.end();
+  });
+
+  it("a concurrency that is not a whole number above zero means one lane, and the worker uses at most half the pool", async () => {
+    await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE done_at IS NULL");
+    await publish(db.app, "test", "refund.send", { refundId: "019ad000-0000-7000-8000-00000000000c" });
+    expect(await processOutbox(context(), { limit: 10, leaseSeconds: 60, retrySeconds: 0, concurrency: Number.NaN })).toEqual({
+      handled: 1,
+      deferred: 0,
+      failed: 0,
+    });
+    expect(await takeOutbox(db.app, "test", 10, 60)).toEqual([]);
+    expect([1, 2, 3, 10, 16, 100].map(workerConcurrency)).toEqual([1, 1, 1, 5, 8, 8]);
+  });
+});

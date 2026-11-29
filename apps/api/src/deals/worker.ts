@@ -100,7 +100,12 @@ async function pass<T extends Row>(rows: readonly T[], concurrency: number, each
   const lane = async (): Promise<void> => {
     for (let row = rows[next++]; row !== undefined; row = rows[next++]) tally[await each(row)] += 1;
   };
-  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, rows.length)) }, lane));
+  const lanes = Number.isInteger(concurrency) && concurrency >= 1 ? Math.min(concurrency, rows.length) : 1;
+  // A lane stops only when recording a failure fails too (the database is gone). The pass still waits for every
+  // other lane to finish its row, so no work carries on after the pass has returned, and then reports it.
+  const ended = await Promise.allSettled(Array.from({ length: lanes }, lane));
+  const broken = ended.find((lane) => lane.status === "rejected");
+  if (broken !== undefined) throw broken.reason;
   return tally;
 }
 

@@ -4,6 +4,7 @@ import {
   acceptanceDeadline,
   appealDeadline,
   checkDealLimits,
+  checkPlatformCap,
   type DealLimitInputs,
   decideHandover,
   decideInspectionElapsed,
@@ -32,6 +33,21 @@ const deal = (change: Partial<DealLimitInputs> = {}): DealLimitInputs => ({
   seller: fresh("L1"),
   platformToday: birr(0n),
   ...change,
+});
+
+describe("the platform's daily cap, checked exactly", () => {
+  it("allows up to the cap, this deal included, and refuses anything over it", () => {
+    const cap = rules.launchCaps.perDay;
+    expect(checkPlatformCap(rules, { todayWithThisDeal: santim(cap) })).toEqual({
+      kind: "platform_daily_cap",
+      ruleSetVersion: 1,
+      outcome: "allow",
+      reasons: [],
+      inputs: { todayWithThisDeal: santim(cap) },
+    });
+    expect(checkPlatformCap(rules, { todayWithThisDeal: santim(cap + 1n) })).toMatchObject({ outcome: "deny", reasons: ["OVER_LAUNCH_CAP_DAY"] });
+    expect(checkPlatformCap(rules, { todayWithThisDeal: foreign })).toMatchObject({ outcome: "deny", reasons: ["CURRENCY_MISMATCH"] });
+  });
 });
 
 describe("deal limits", () => {
