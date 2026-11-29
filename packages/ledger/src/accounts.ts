@@ -39,8 +39,10 @@ export const ACCOUNT_KINDS = {
   payout_in_transit: kind("credit", true, true, true),
   /** Liability: refund submitted, not yet confirmed. */
   refund_in_transit: kind("credit", true, true, true),
-  /** Liability: money received that does not match a deal yet. */
+  /** Liability: money received that matches no payment at all. */
   unallocated_receipts: kind("credit", false, false, true),
+  /** Liability: a payment collected but not used for its deal, owed back to whoever paid it. One per payment. */
+  owed_back: kind("credit", true, true, true),
   /** Liability: VAT collected on our fee. */
   vat_payable: kind("credit", false, false, false),
   /** Revenue: our escrow fee. */
@@ -53,7 +55,7 @@ export type AccountKind = keyof typeof ACCOUNT_KINDS;
 
 export interface Account {
   readonly kind: AccountKind;
-  /** The provider code, holding id, payout id or refund id. Empty for a shared account. */
+  /** The provider code, holding id, payout id, refund id or payment id. Empty for a shared account. */
   readonly subject: string;
 }
 
@@ -66,6 +68,7 @@ export const accounts = {
   payoutInTransit: (payoutId: string): Account => ({ kind: "payout_in_transit", subject: payoutId }),
   refundInTransit: (refundId: string): Account => ({ kind: "refund_in_transit", subject: refundId }),
   unallocatedReceipts: { kind: "unallocated_receipts", subject: "" } as Account,
+  owedBack: (paymentId: string): Account => ({ kind: "owed_back", subject: paymentId }),
   vatPayable: { kind: "vat_payable", subject: "" } as Account,
   feeRevenue: { kind: "fee_revenue", subject: "" } as Account,
   providerCharges: { kind: "provider_charges", subject: "" } as Account,

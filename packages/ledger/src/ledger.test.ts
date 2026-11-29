@@ -13,6 +13,8 @@ import {
   refundFailed,
   refundSubmitted,
   releaseDecided,
+  returnSubmitted,
+  unmatchedPayment,
   unmatchedReceipt,
 } from "./events.js";
 import { post } from "./post.js";
@@ -191,6 +193,17 @@ describe("writing safely", () => {
     expect(await balanceOf(db().app, accounts.dealHeld("h_low"))).toBe(10_000n);
     expect(await balanceOf(db().app, accounts.sellerPayable("h_low"))).toBe(0n);
     expect({ entries: await count("entries"), postings: await count("postings") }).toEqual(before);
+  });
+
+  it("refuses to give back more than one payment brought in, even when other payments are owed back too (review of #22)", async () => {
+    unwrap(await post(db().app, unwrap(unmatchedPayment({ paymentId: "pay_ob1", provider: "sim", paid: birr(100n), providerCharge: none }))));
+    unwrap(await post(db().app, unwrap(unmatchedPayment({ paymentId: "pay_ob2", provider: "sim", paid: birr(500n), providerCharge: none }))));
+    // Returning 200.00 for the first payment would use money owed for the second.
+    const tooMuch = unwrap(returnSubmitted({ paymentId: "pay_ob1", refundId: "rf_ob1", attempt: 1, amount: birr(200n) }));
+    expect(await post(db().app, tooMuch)).toEqual({ ok: false, error: { code: "INSUFFICIENT_BALANCE" } });
+    unwrap(await post(db().app, unwrap(returnSubmitted({ paymentId: "pay_ob1", refundId: "rf_ob1", attempt: 1, amount: birr(100n) }))));
+    expect(await balanceOf(db().app, accounts.owedBack("pay_ob1"))).toBe(0n);
+    expect(await balanceOf(db().app, accounts.owedBack("pay_ob2"))).toBe(50_000n);
   });
 
   it("refuses to pay out money that was never released", async () => {

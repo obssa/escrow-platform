@@ -227,6 +227,32 @@ export function decideHandover(rules: RuleSet, inputs: HandoverInputs): Handover
   return { ...base, outcome: "allow", reasons: [], event: "handover_accept" };
 }
 
+/* ---- Money that could not be used for its deal. How much goes back? ---- */
+
+export type ReturnReason = "AMOUNT_MISMATCH" | "DEAL_NOT_WAITING_FOR_MONEY" | "LATE_SUCCESS";
+
+export interface ReturnInputs {
+  /** What the person paid, as the provider confirmed it. */
+  readonly paid: Money;
+  /** What the provider kept from it. */
+  readonly providerCharge: Money;
+  readonly reason: ReturnReason;
+}
+
+export interface ReturnDecision extends Decision<"unmatched_return", ReturnInputs, never> {
+  /** What goes back to the person who paid. */
+  readonly toPayer: Money;
+}
+
+/**
+ * Everything paid goes back, and the platform bears the provider's charge: the person did not get a deal,
+ * and keeping part of the money would need a disclosed rule approved by counsel (docs/03, section 4.3).
+ * Always "allow": giving back money that could not be used never waits for a person.
+ */
+export function decideUnmatchedReturn(ruleSetVersion: number, inputs: ReturnInputs): ReturnDecision {
+  return { kind: "unmatched_return", ruleSetVersion, outcome: "allow", reasons: [], inputs, toPayer: inputs.paid };
+}
+
 /* ---- Timers ---- */
 
 export const HOUR_MS = 3_600_000;

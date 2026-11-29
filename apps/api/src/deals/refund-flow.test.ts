@@ -43,7 +43,8 @@ const one = async (sql: string, params: unknown[] = []) => (await db.app.query(s
 const refundOf = (paymentId: string) =>
   one("SELECT id, state, amount::text AS amount, attempt, reason, attention FROM app.refunds WHERE payment_id = $1", [paymentId]);
 const inTransit = (refundId: string) => balanceOf(db.app, accounts.refundInTransit(refundId));
-const owedBack = () => balanceOf(db.app, accounts.unallocatedReceipts);
+/** What is owed back for one payment, in its own account. */
+const owedBack = (paymentId: string) => balanceOf(db.app, accounts.owedBack(paymentId));
 
 /** A payment of the wrong amount, collected and recorded as owed back. Its return is queued. */
 async function unmatched() {
@@ -89,10 +90,14 @@ async function whileDealLocked<T>(dealId: string, work: () => Promise<T>, meanwh
 
 describe("money that could not fund its deal goes back", () => {
   it("is queued for return in the same transaction that records it as owed back, then returned in full", async () => {
-    const before = await owedBack();
     const { paymentId, refundId } = await unmatched();
     expect(await refundOf(paymentId)).toEqual({ id: refundId, state: "QUEUED", amount: "99900", attempt: 0, reason: "AMOUNT_MISMATCH", attention: null });
-    expect((await owedBack()) - before).toBe(PAID);
+    expect(await owedBack(paymentId)).toBe(PAID);
+    // Why it goes back and how much is a decision record, kept with the deal.
+    const decided = await db.app.query(
+      "SELECT outcome, record -> 'toPayer' AS to_payer, record -> 'inputs' ->> 'reason' AS reason FROM app.decisions WHERE kind = 'unmatched_return' AND record -> 'inputs' -> 'paid' ->> 'amount' = '99900' ORDER BY id DESC LIMIT 1",
+    );
+    expect(decided.rows).toEqual([{ outcome: "allow", to_payer: { amount: "99900", currency: "ETB" }, reason: "AMOUNT_MISMATCH" }]);
     const queued = await db.app.query("SELECT payload FROM app.outbox WHERE topic = 'refund.send' AND done_at IS NULL");
     expect(queued.rows).toEqual([{ payload: { refundId } }]);
     // A person is still told that money could not be used.
@@ -103,7 +108,7 @@ describe("money that could not fund its deal goes back", () => {
     // The worker hands it to the provider: it leaves what is owed back and is in transit.
     expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attempt: 1 });
-    expect(await owedBack()).toBe(before);
+    expect(await owedBack(paymentId)).toBe(0n);
     expect(await inTransit(refundId)).toBe(PAID);
 
     // The provider makes it and says so; the callback only makes us ask.
@@ -126,8 +131,17 @@ describe("money that could not fund its deal goes back", () => {
   it("a payment is returned once, however often it is settled or queued", async () => {
     const { deal, paymentId, refundId } = await unmatched();
     expect(await settlePayment(context(), paymentId)).toBe("already_settled");
-    await queueReturn(db.app, context(), { dealId: deal.id, paymentId, amount: ETB(PAID), reason: "AMOUNT_MISMATCH" });
+    await queueReturn(db.app, context(), {
+      dealId: deal.id,
+      ruleSetVersion: 1,
+      paymentId,
+      paid: ETB(PAID),
+      providerCharge: ETB(0n),
+      reason: "AMOUNT_MISMATCH",
+    });
     expect((await db.app.query("SELECT id FROM app.refunds WHERE payment_id = $1", [paymentId])).rows).toEqual([{ id: refundId }]);
+    // One decision record for the one return.
+    expect((await db.app.query("SELECT 1 FROM app.decisions WHERE deal_id = $1 AND kind = 'unmatched_return'", [deal.id])).rows).toHaveLength(1);
     expect((await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'refund.send' AND payload ->> 'refundId' = $1", [refundId])).rows).toHaveLength(1);
   });
 
@@ -185,12 +199,11 @@ describe("when sending a refund does not go smoothly", () => {
   });
 
   it("a refusal the provider confirms goes to a person, and the money is owed back again", async () => {
-    const before = await owedBack();
     const { paymentId, refundId } = await unmatched();
     const refusing = context({ provider: providerLike({ createRefund: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })) }) });
     expect(await sendRefund(refusing, refundId)).toBe("refused");
     expect(await refundOf(paymentId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "PROVIDER_INSUFFICIENT_BALANCE" });
-    expect((await owedBack()) - before).toBe(PAID);
+    expect(await owedBack(paymentId)).toBe(PAID);
     expect(await inTransit(refundId)).toBe(0n);
     const told = await db.app.query("SELECT payload FROM app.outbox WHERE topic = 'refund.attention' AND payload ->> 'refundId' = $1", [refundId]);
     expect(told.rows).toHaveLength(1);
@@ -228,14 +241,13 @@ describe("when sending a refund does not go smoothly", () => {
   });
 
   it("a refund the provider could not make goes to a person, and the money is owed back again", async () => {
-    const before = await owedBack();
     const { paymentId, refundId } = await unmatched();
     sim.faults.transfers = "fail";
     expect(await sendRefund(context(), refundId)).toBe("submitted");
     sim.processOutgoing();
     expect(await settleRefund(context(), refundId)).toBe("failed");
     expect(await refundOf(paymentId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "REFUND_FAILED" });
-    expect((await owedBack()) - before).toBe(PAID);
+    expect(await owedBack(paymentId)).toBe(PAID);
     expect(await inTransit(refundId)).toBe(0n);
     expect(await settleRefund(context(), refundId)).toBe("already_settled");
     expect((await checkLedger(db.app)).ok).toBe(true);
@@ -349,7 +361,6 @@ function unwrapStatus(result: Awaited<ReturnType<typeof sim.verifyRefund>>): Tra
 
 describe("review of #22: one worker at a time sends a refund, and odd answers are refused", () => {
   it("a slow worker whose refused send was overtaken by another worker's send books nothing", async () => {
-    const before = await owedBack();
     const { paymentId, refundId } = await unmatched();
     let overtaken: string | null = null;
     const slow = context({
@@ -367,7 +378,7 @@ describe("review of #22: one worker at a time sends a refund, and odd answers ar
     expect(overtaken).toBe("submitted");
     // Before the fix the money was booked as owed back again, though it had been returned.
     expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: null });
-    expect(await owedBack()).toBe(before);
+    expect(await owedBack(paymentId)).toBe(0n);
     sim.processOutgoing();
     expect(await settleRefund(context(), refundId)).toBe("confirmed");
     expect((await checkLedger(db.app)).ok).toBe(true);
@@ -404,7 +415,7 @@ describe("review of #22: one worker at a time sends a refund, and odd answers ar
     expect(await inTransit(refundId)).toBe(PAID);
   });
 
-  it("a request that never arrived is sent again; the provider's own refusal goes to a person", async () => {
+  it("a request that never arrived at the provider is sent again", async () => {
     const { paymentId, refundId } = await unmatched();
     // Nothing reaches the provider during an outage; the next send makes the refund.
     Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
@@ -414,12 +425,17 @@ describe("review of #22: one worker at a time sends a refund, and odd answers ar
     sim.processOutgoing();
     expect(await settleRefund(context(), refundId)).toBe("confirmed");
 
-    // The simulator itself refuses a refund for more than the payment it gives back to.
-    const second = await unmatched();
-    await db.owner.query("UPDATE app.refunds SET amount = $2 WHERE id = $1", [second.refundId, (PAID + 1n).toString()]);
-    expect(await sendRefund(context(), second.refundId)).toBe("refused");
-    expect(await refundOf(second.paymentId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "PROVIDER_REJECTED" });
-    expect(paymentId).not.toBe(second.paymentId);
+    expect(paymentId).toBeDefined();
+  });
+
+  it("a refund for more than its payment brought in is refused by the ledger before anything reaches the provider", async () => {
+    const { paymentId, refundId } = await unmatched();
+    // As if the row had been changed by mistake or on purpose.
+    await db.owner.query("UPDATE app.refunds SET amount = $2 WHERE id = $1", [refundId, (PAID + 1n).toString()]);
+    await expect(sendRefund(context(), refundId)).rejects.toThrow();
+    expect(await refundOf(paymentId)).toMatchObject({ state: "QUEUED", attempt: 0 });
+    expect(await sim.verifyRefund(refundId)).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await owedBack(paymentId)).toBe(PAID);
   });
 
   it("ten workers settling one payment of the wrong amount at once queue one return", async () => {

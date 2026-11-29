@@ -1,9 +1,21 @@
-import { type Money, money, ok, type PayoutEvent, type PayoutState, payoutMachine, type Result, transition, unwrap } from "@escrow/domain";
+import {
+  decideUnmatchedReturn,
+  type Money,
+  money,
+  ok,
+  type PayoutEvent,
+  type PayoutState,
+  payoutMachine,
+  type Result,
+  type ReturnReason,
+  transition,
+  unwrap,
+} from "@escrow/domain";
 import { post, type Queryable, returnConfirmed, returnFailed, returnSubmitted } from "@escrow/ledger";
 import { confirmTransfer } from "@escrow/payments";
 import { transact } from "../platform/db.js";
 import { publish } from "../platform/queue.js";
-import { type Context, loadDeal, TS, UUID } from "./agreement-flow.js";
+import { type Context, loadDeal, recordDecision, TS, UUID } from "./agreement-flow.js";
 import type { FundingContext } from "./funding-flow.js";
 import { claimSend, releaseSend, SEND_CLAIM_MS } from "./sending.js";
 
@@ -11,7 +23,7 @@ import { claimSend, releaseSend, SEND_CLAIM_MS } from "./sending.js";
  * Giving money back to the person who paid it. See docs/03-domain-and-money.md, sections 3.3, 3.4 and 4.3.
  *
  * So far one kind: a payment that was collected but could not fund its deal. The money was recorded as
- * owed back (`unallocated_receipts`) in the same transaction that queued its return, so it can never be
+ * owed back (`owed_back:<payment>`, one account per payment) in the same transaction that queued its return, so it can never be
  * forgotten. It is returned in full, to the payment it came from; the provider's charge stays our expense.
  *
  * A refund goes through the same steps as a payout (docs/03, section 3.4). Its id is the reference given
@@ -40,16 +52,26 @@ const amountOf = (refund: RefundRow): Money => unwrap(money(BigInt(refund.amount
 export async function queueReturn(
   tx: Queryable,
   ctx: FundingContext,
-  p: { readonly dealId: string; readonly paymentId: string; readonly amount: Money; readonly reason: string },
+  p: {
+    readonly dealId: string;
+    readonly ruleSetVersion: number;
+    readonly paymentId: string;
+    readonly paid: Money;
+    readonly providerCharge: Money;
+    readonly reason: ReturnReason;
+  },
 ): Promise<void> {
+  // How much goes back is a decision, kept with the deal so staff can see why.
+  const decision = decideUnmatchedReturn(p.ruleSetVersion, { paid: p.paid, providerCharge: p.providerCharge, reason: p.reason });
   const created = await tx.query(
     `INSERT INTO app.refunds (deal_id, payment_id, source, state, provider, amount, currency, reason, created_at, updated_at)
      VALUES ($1, $2, 'unallocated', $3, $4, $5, $6, $7, ${TS(8)}, ${TS(8)})
      ON CONFLICT (payment_id) WHERE source = 'unallocated' DO NOTHING RETURNING id`,
-    [p.dealId, p.paymentId, payoutMachine.initial, ctx.provider.code, p.amount.amount.toString(), p.amount.currency, p.reason, ctx.now()],
+    [p.dealId, p.paymentId, payoutMachine.initial, ctx.provider.code, decision.toPayer.amount.toString(), decision.toPayer.currency, p.reason, ctx.now()],
   );
   const refund = created.rows[0] as { id: string } | undefined;
   if (refund === undefined) return;
+  await recordDecision(tx, p.dealId, decision, ctx.now());
   await recordRefundEvent(tx, ctx, refund.id, "queue", payoutMachine.initial, payoutMachine.initial);
   await publish(tx, ctx.mode, "refund.send", { refundId: refund.id });
 }

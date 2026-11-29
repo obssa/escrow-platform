@@ -55,6 +55,7 @@ describe("accounts", () => {
       accounts.payoutInTransit("po"),
       accounts.refundInTransit("r"),
       accounts.unallocatedReceipts,
+      accounts.owedBack("pay"),
       accounts.vatPayable,
       accounts.feeRevenue,
       accounts.providerCharges,
@@ -63,11 +64,11 @@ describe("accounts", () => {
     for (const a of built) expect(a.subject !== "").toBe(ACCOUNT_KINDS[a.kind].perSubject);
   });
 
-  it("keeps a running balance for exactly the per-deal customer money", () => {
+  it("keeps a running balance for exactly the customer money of one deal or one payment", () => {
     const tracked = Object.entries(ACCOUNT_KINDS)
       .filter(([, info]) => info.tracked)
       .map(([kind]) => kind);
-    expect(tracked.sort()).toEqual(["deal_held", "payout_in_transit", "refund_in_transit", "seller_payable"]);
+    expect(tracked.sort()).toEqual(["deal_held", "owed_back", "payout_in_transit", "refund_in_transit", "seller_payable"]);
   });
 });
 
@@ -228,10 +229,10 @@ describe("the entry for each event", () => {
     const submitted = unwrap(returnSubmitted(step));
     expect(submitted.idempotencyKey).toBe("refund_submitted:rf_1:1");
     expect(submitted.reference).toBe("pay_1");
-    expect(submitted.postings).toEqual([debit(accounts.unallocatedReceipts, birr(10_000n)), credit(accounts.refundInTransit("rf_1"), birr(10_000n))]);
+    expect(submitted.postings).toEqual([debit(accounts.owedBack("pay_1"), birr(10_000n)), credit(accounts.refundInTransit("rf_1"), birr(10_000n))]);
     const failed = unwrap(returnFailed(step));
     expect(failed.idempotencyKey).toBe("refund_failed:rf_1:1");
-    expect(failed.postings).toEqual([debit(accounts.refundInTransit("rf_1"), birr(10_000n)), credit(accounts.unallocatedReceipts, birr(10_000n))]);
+    expect(failed.postings).toEqual([debit(accounts.refundInTransit("rf_1"), birr(10_000n)), credit(accounts.owedBack("pay_1"), birr(10_000n))]);
     const confirmed = unwrap(returnConfirmed({ paymentId: "pay_1", refundId: "rf_1", provider: "sim", amount: birr(10_000n), providerCharge: birr(5n) }));
     expect(confirmed.idempotencyKey).toBe("refund_confirmed:rf_1");
     expect(confirmed.postings).toEqual([
@@ -259,7 +260,7 @@ describe("the entry for each event", () => {
     expect(entry.postings).toEqual([
       debit(accounts.providerBalance("sim"), birr(985n)),
       debit(accounts.providerCharges, birr(15n)),
-      credit(accounts.unallocatedReceipts, birr(1_000n)),
+      credit(accounts.owedBack("pay_9"), birr(1_000n)),
     ]);
     expect(unmatchedPayment({ paymentId: "p", provider: "sim", paid: birr(1n), providerCharge: birr(2n) }).ok).toBe(false);
   });
