@@ -264,6 +264,20 @@ describe("the rule set checker", () => {
       "funding window must be a whole number of hours above zero",
     ],
     [
+      "a payment grace of zero",
+      (r) => {
+        r.timers.paymentGraceMinutes = 0;
+      },
+      "payment grace must be a whole number of minutes from 1 to 240",
+    ],
+    [
+      "a payment grace of more than four hours",
+      (r) => {
+        r.timers.paymentGraceMinutes = 241;
+      },
+      "payment grace must be a whole number of minutes from 1 to 240",
+    ],
+    [
       "a shortest checking time of zero",
       (r) => {
         r.timers.inspection.minHours = 0;

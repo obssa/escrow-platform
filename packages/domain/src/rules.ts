@@ -62,6 +62,12 @@ export interface TimerRules {
   readonly acceptanceHours: number;
   /** How long the buyer has to pay after both accepted. */
   readonly fundingHours: number;
+  /**
+   * After the time to pay has ended, how long a payment the provider still shows as in progress may take before
+   * the deal expires anyway. A buyer who paid just in time must not lose the deal to a slow status. [Verify] how
+   * long the provider's checkout stays open after its expiry time.
+   */
+  readonly paymentGraceMinutes: number;
   /** Bounds for the checking time the two sides may agree. */
   readonly inspection: { readonly minHours: number; readonly defaultHours: number; readonly maxHours: number };
   /** Whether money may be released by itself when the checking time ends with no dispute. */
@@ -155,6 +161,7 @@ export const PLACEHOLDER_RULE_SET: RuleSet = {
   timers: {
     acceptanceHours: 72,
     fundingHours: 48,
+    paymentGraceMinutes: 30,
     inspection: { minHours: 1, defaultHours: 48, maxHours: 168 },
     autoRelease: { phone_electronics: true, vehicle: false, service_stages: false, bulk_supply: true, other: true },
     handoverReleasesAtOnce: true,
@@ -235,6 +242,9 @@ export function ruleSetProblems(rules: RuleSet): string[] {
   const { timers } = rules;
   hours("acceptance window", timers.acceptanceHours);
   hours("funding window", timers.fundingHours);
+  if (!Number.isInteger(timers.paymentGraceMinutes) || timers.paymentGraceMinutes < 1 || timers.paymentGraceMinutes > 240) {
+    found.push("payment grace must be a whole number of minutes from 1 to 240");
+  }
   hours("shortest checking time", timers.inspection.minHours);
   hours("default checking time", timers.inspection.defaultHours);
   hours("longest checking time", timers.inspection.maxHours);

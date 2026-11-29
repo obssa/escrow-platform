@@ -197,6 +197,9 @@ describe("finding 1: one bad item cannot hold up the others", () => {
     value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
     clock.now = START + 25 * HOUR;
     await publish(db.app, "test", "payout.send", { payoutId });
+    // A deal that has run out of time, so the expiry step has something to look at.
+    const stale = await kit.proposed();
+    await db.owner.query("UPDATE app.deals SET acceptance_deadline = to_timestamp(0) WHERE id = $1", [stale.deal.id]);
     const reject = () => Promise.reject(new Error("broken"));
     const breaking = context({
       ruleSets: null as never,
@@ -204,7 +207,7 @@ describe("finding 1: one bad item cannot hold up the others", () => {
     });
     const steps: string[] = [];
     await round(breaking, { pass, onError: (step) => steps.push(step) }, true);
-    expect(new Set(steps)).toEqual(new Set(["inbox", "outbox", "poll_payments", "poll_payouts", "poll_refunds", "elapsed_inspections"]));
+    expect(new Set(steps)).toEqual(new Set(["inbox", "outbox", "poll_payments", "poll_payouts", "poll_refunds", "expire_deals", "elapsed_inspections"]));
   });
 });
 

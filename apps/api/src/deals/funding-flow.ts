@@ -282,6 +282,9 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
  * Asks the provider about every payment that is still open, oldest first.
  * This is what finds a payment whose callback was lost. Run it on a schedule.
  */
+/** How long a payment closed because its deal expired is still asked about. Reconciliation covers the rest. */
+const LATE_PAYMENT_WATCH_MS = 3 * 24 * 3_600_000;
+
 export async function pollOpenPayments(ctx: FundingContext, limit: number, onError?: (error: unknown) => void): Promise<Record<Settled | "error", number>> {
   const tally: Record<Settled | "error", number> = {
     funded: 0,
@@ -294,9 +297,13 @@ export async function pollOpenPayments(ctx: FundingContext, limit: number, onErr
     unknown: 0,
     error: 0,
   };
+  // Open payments first. Then, for a few days, payments we closed because their deal expired while the provider
+  // still showed them in progress: if one is paid after all, it is found here and sent back (section 4.4).
   const open = await ctx.pool.query(
-    "SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id WHERE p.state IN ('CREATED', 'PENDING') AND d.mode = $1 ORDER BY p.id LIMIT $2",
-    [ctx.mode, limit],
+    `SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id
+      WHERE d.mode = $1 AND (p.state IN ('CREATED', 'PENDING') OR (p.state = 'EXPIRED' AND p.reason = 'DEAL_EXPIRED' AND p.updated_at > ${TS(3)}))
+      ORDER BY p.state = 'EXPIRED', p.id LIMIT $2`,
+    [ctx.mode, limit, ctx.now() - LATE_PAYMENT_WATCH_MS],
   );
   // One payment that fails to settle must not stop the others from being checked.
   for (const row of open.rows) {

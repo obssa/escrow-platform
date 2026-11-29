@@ -227,6 +227,54 @@ export function decideHandover(rules: RuleSet, inputs: HandoverInputs): Handover
   return { ...base, outcome: "allow", reasons: [], event: "handover_accept" };
 }
 
+/* ---- Has the time to accept, or to pay, run out? ---- */
+
+export interface ExpiryInputs {
+  readonly deal: DealState;
+  /** The end of the time to accept (a proposal) or to pay (an agreed deal). Null when there is none. */
+  readonly deadline: number | null;
+  readonly now: number;
+  /**
+   * For an agreed deal: what the provider said, just before, about the deal's payments still in progress.
+   * "none": there are none, or every one is now settled. "pending": the provider still shows one as in progress.
+   * "unanswered": the provider could not be asked about one.
+   */
+  readonly openPayments: "none" | "pending" | "unanswered";
+}
+
+export type ExpiryReason = "NOT_WAITING" | "NOT_YET_DUE" | "PAYMENT_MAY_STILL_ARRIVE" | "PROVIDER_UNANSWERED";
+
+export interface ExpiryDecision extends Decision<"deal_expiry", ExpiryInputs, ExpiryReason> {
+  /** The deal's state machine event to apply when the outcome is "allow". */
+  readonly event: "acceptance_elapsed" | "funding_elapsed" | null;
+}
+
+/**
+ * A proposal nobody accepted in time, or an agreed deal nobody paid in time, expires. An agreed deal never
+ * expires while the provider cannot say whether the buyer paid, nor within the grace time while a payment is
+ * still in progress: a buyer who paid just in time keeps the deal. A payment that succeeds after the deal has
+ * expired is sent back automatically.
+ */
+export function decideExpiry(rules: RuleSet, inputs: ExpiryInputs): ExpiryDecision {
+  const event = inputs.deal === "PROPOSED" ? "acceptance_elapsed" : inputs.deal === "AGREED" ? "funding_elapsed" : null;
+  const decide = (reason: ExpiryReason | null): ExpiryDecision => ({
+    kind: "deal_expiry",
+    ruleSetVersion: rules.version,
+    outcome: reason === null ? "allow" : "deny",
+    reasons: reason === null ? [] : [reason],
+    inputs,
+    event: reason === null ? event : null,
+  });
+  if (event === null) return decide("NOT_WAITING");
+  if (inputs.deadline === null || inputs.now <= inputs.deadline) return decide("NOT_YET_DUE");
+  if (event === "funding_elapsed") {
+    if (inputs.openPayments === "unanswered") return decide("PROVIDER_UNANSWERED");
+    if (inputs.openPayments === "pending" && inputs.now <= inputs.deadline + rules.timers.paymentGraceMinutes * 60_000)
+      return decide("PAYMENT_MAY_STILL_ARRIVE");
+  }
+  return decide(null);
+}
+
 /* ---- Money that could not be used for its deal. How much goes back? ---- */
 
 export type ReturnReason = "AMOUNT_MISMATCH" | "DEAL_NOT_WAITING_FOR_MONEY" | "LATE_SUCCESS";
