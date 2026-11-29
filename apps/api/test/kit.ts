@@ -1,8 +1,9 @@
 import { KEY_POINTS, type Level, PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import type { TestDatabase } from "@escrow/ledger/testing";
-import { Simulator } from "@escrow/payments";
+import { type Destination, Simulator } from "@escrow/payments";
 import { acceptTerms, confirmKeyPoint, type DealView, proposeDeal } from "../src/deals/agreement-flow.js";
-import type { FundingContext } from "../src/deals/funding-flow.js";
+import { settlePayment, startPayment } from "../src/deals/funding-flow.js";
+import type { ReleaseContext } from "../src/deals/release-flow.js";
 import type { Terms } from "../src/deals/terms.js";
 
 /** Shared by the deal-flow tests: a clock the test controls, made-up people, a simulated provider and shortcuts to reach a state. */
@@ -39,22 +40,25 @@ export function createKit(db: () => TestDatabase) {
   const clock = { now: START };
   let serial = 0;
   const levels = new Map<string, Level>();
+  const destinations = new Map<string, Destination>();
   const sim = new Simulator({ secret: "kit-secret", now: () => clock.now });
 
   const person = (level: Level = "L2"): string => {
     serial += 1;
     const id = `user_${serial}`;
     levels.set(id, level);
+    destinations.set(id, { kind: "bank", institution: "cbe", accountNumber: `1000${serial}`, accountName: `Person ${serial}` });
     return id;
   };
   const key = (): string => `key-${++serial}`;
-  const context = (change: Partial<FundingContext> = {}): FundingContext => ({
+  const context = (change: Partial<ReleaseContext> = {}): ReleaseContext => ({
     pool: db().app,
     ruleSets: [PLACEHOLDER_RULE_SET],
     mode: "test",
     now: () => clock.now,
     parties: { levelOf: (id) => Promise.resolve(levels.get(id) ?? null) },
     provider: sim,
+    destinations: { payoutDestinationOf: (id) => Promise.resolve(destinations.get(id) ?? null) },
     ...change,
   });
 
@@ -82,5 +86,16 @@ export function createKit(db: () => TestDatabase) {
     return { ...made, deal, holdingId: deal.holding.id };
   };
 
-  return { clock, sim, levels, person, key, context, proposed, agree, agreed };
+  /** A deal the buyer has paid for: the money is held and the seller can deliver. */
+  const active = async (change: Partial<Terms> = {}) => {
+    const made = await agreed(change);
+    const payment = value(await startPayment(context(), { userId: made.buyer }, made.deal.id));
+    sim.customerPays(payment.paymentId);
+    if ((await settlePayment(context(), payment.paymentId)) !== "funded") throw new Error("the payment was not funded");
+    // The payment was found by asking the provider, so its callback is not needed.
+    sim.takeDueCallbacks();
+    return made;
+  };
+
+  return { clock, sim, levels, destinations, person, key, context, proposed, agree, agreed, active };
 }

@@ -59,27 +59,35 @@ export async function storeCallback(db: Queryable, provider: string, callback: V
 
 /* ---- Taking and finishing rows ---- */
 
-const take = (table: string, columns: string): string => `
+const take = (table: string, columns: string, onlyTopics: boolean): string => `
   UPDATE ${table} q
   SET claimed_until = now() + make_interval(secs => $2), attempts = q.attempts + 1
   WHERE q.id IN (
     SELECT id FROM ${table}
     WHERE done_at IS NULL AND available_at <= now() AND (claimed_until IS NULL OR claimed_until <= now())
+      ${onlyTopics ? "AND topic = ANY($3)" : ""}
     ORDER BY id
     LIMIT $1
     FOR UPDATE SKIP LOCKED
   )
   RETURNING ${columns}`;
 
-/** Takes up to `limit` outbox messages, oldest first, and holds them for `leaseSeconds`. Two workers never get the same message at the same time. */
-export async function takeOutbox(db: Queryable, limit: number, leaseSeconds: number): Promise<OutboxMessage[]> {
-  const result = await db.query(take(TABLES.outbox, "q.id, q.topic, q.payload, q.attempts"), [limit, leaseSeconds]);
+/**
+ * Takes up to `limit` outbox messages, oldest first, and holds them for `leaseSeconds`.
+ * Two workers never get the same message at the same time. With `topics`, only those topics are taken.
+ */
+export async function takeOutbox(db: Queryable, limit: number, leaseSeconds: number, topics?: readonly string[]): Promise<OutboxMessage[]> {
+  const columns = "q.id, q.topic, q.payload, q.attempts";
+  const result =
+    topics === undefined
+      ? await db.query(take(TABLES.outbox, columns, false), [limit, leaseSeconds])
+      : await db.query(take(TABLES.outbox, columns, true), [limit, leaseSeconds, [...topics]]);
   return (result.rows as OutboxMessage[]).sort((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
 }
 
 /** Takes up to `limit` stored callbacks, oldest first, and holds them for `leaseSeconds`. */
 export async function takeInbox(db: Queryable, limit: number, leaseSeconds: number): Promise<InboxMessage[]> {
-  const result = await db.query(take(TABLES.inbox, 'q.id, q.provider, q.event_id AS "eventId", q.kind, q.reference, q.attempts'), [limit, leaseSeconds]);
+  const result = await db.query(take(TABLES.inbox, 'q.id, q.provider, q.event_id AS "eventId", q.kind, q.reference, q.attempts', false), [limit, leaseSeconds]);
   return (result.rows as InboxMessage[]).sort((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
 }
 

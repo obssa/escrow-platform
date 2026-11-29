@@ -18,7 +18,7 @@ import {
 import { type Entry, fundingConfirmed, post, type Queryable, unmatchedPayment } from "@escrow/ledger";
 import { confirmCollection, type Headers, type PaymentProvider, receiveCallback } from "@escrow/payments";
 import { transact } from "../platform/db.js";
-import { finish, publish, retryLater, storeCallback, takeInbox } from "../platform/queue.js";
+import { publish, storeCallback } from "../platform/queue.js";
 import { type Actor, asParty, type Context, loadDeal, type MoneyView, MS, recordEvent, TS, UUID } from "./agreement-flow.js";
 
 /**
@@ -153,7 +153,7 @@ export async function startPayment(ctx: FundingContext, actor: Actor, dealId: st
 
 /**
  * Takes in a callback from the provider. A callback with a bad signature is dropped.
- * A genuine one is stored once, however many times it arrives, to be handled by `processInbox`.
+ * A genuine one is stored once, however many times it arrives, to be handled by the worker.
  */
 export async function receiveProviderCallback(
   ctx: FundingContext,
@@ -247,40 +247,6 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
     return ok(usable ? "funded" : "unmatched");
   });
   return unwrap(settled);
-}
-
-export interface InboxPass {
-  readonly handled: number;
-  readonly deferred: number;
-}
-
-/**
- * Handles stored callbacks. Each one only names a payment; `settlePayment` then asks the provider.
- * A callback that cannot be handled yet is given back to be tried again after `retrySeconds`.
- */
-export async function processInbox(
-  ctx: FundingContext,
-  options: { readonly limit: number; readonly leaseSeconds: number; readonly retrySeconds: number },
-): Promise<InboxPass> {
-  let handled = 0;
-  let deferred = 0;
-  for (const message of await takeInbox(ctx.pool, options.limit, options.leaseSeconds)) {
-    const outcome = message.kind === "collection" ? await settlePayment(ctx, message.reference) : "no_handler";
-    if (outcome === "retry" || outcome === "not_yet" || outcome === "no_handler") {
-      await retryLater(
-        ctx.pool,
-        "inbox",
-        message.id,
-        { retry: "PROVIDER_UNAVAILABLE", not_yet: "NOT_YET", no_handler: "NO_HANDLER_YET" }[outcome],
-        options.retrySeconds,
-      );
-      deferred += 1;
-    } else {
-      await finish(ctx.pool, "inbox", message.id);
-      handled += 1;
-    }
-  }
-  return { handled, deferred };
 }
 
 /**
