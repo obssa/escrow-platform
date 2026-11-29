@@ -1,9 +1,13 @@
 import {
+  type AppealReason,
   type CaseReason,
+  decideAppeal,
   decideCarryOut,
   decideCase,
+  decideFinal,
   disputeMachine,
   err,
+  type FinalReason,
   type HoldingState,
   type OfferKind,
   ok,
@@ -16,7 +20,7 @@ import type { Queryable } from "@escrow/ledger";
 import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { loadDeal, MS, recordDecision, TS, UUID } from "./agreement-flow.js";
+import { type Actor, asParty, type DealView, loadDeal, MS, recordDecision, TS, UUID, view } from "./agreement-flow.js";
 import { type DisputeSubject, type DisputeTerm, recordDisputeEvent } from "./dispute-flow.js";
 import { settleFrozenMoney } from "./dispute-settle.js";
 import type { ReleaseContext } from "./release-flow.js";
@@ -63,6 +67,15 @@ async function lockCase(tx: Queryable, ctx: ReleaseContext, found: CaseRow) {
   const locked = await tx.query(`SELECT ${CASE_COLUMNS} FROM app.disputes d WHERE d.id = $1 FOR UPDATE`, [found.id]);
   const holdings = await tx.query("SELECT state FROM app.holdings WHERE deal_id = $1 AND state <> 'CLOSED' ORDER BY id FOR UPDATE", [found.deal_id]);
   return { deal, dispute: locked.rows[0] as CaseRow, holdings: (holdings.rows as { state: HoldingState }[]).map((row) => row.state) };
+}
+
+/** Whether the agreed terms the dispute is about have an acceptance point at this place in the list. */
+async function pointExists(tx: Queryable, dealId: string, termsVersion: number, point: number): Promise<boolean> {
+  const terms = await tx.query("SELECT jsonb_array_length(document -> 'acceptancePoints') AS points FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [
+    dealId,
+    termsVersion,
+  ]);
+  return point < (terms.rows[0] as { points: number }).points;
 }
 
 async function setCaseState(tx: Queryable, ctx: ReleaseContext, disputeId: string, state: string): Promise<void> {
@@ -133,13 +146,7 @@ export async function decideDispute(ctx: ReleaseContext, operatorId: string, inp
       if (deal === null) return err({ code: "NOT_FOUND" });
       const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
       if (!rules.ok) return err({ code: "RULES_UNAVAILABLE" });
-      if ("point" in input.deciding) {
-        const terms = await tx.query(
-          "SELECT jsonb_array_length(document -> 'acceptancePoints') AS points FROM app.deal_terms WHERE deal_id = $1 AND version = $2",
-          [deal.id, dispute.terms_version],
-        );
-        if (input.deciding.point >= (terms.rows[0] as { points: number }).points) return err({ code: "UNKNOWN_POINT" });
-      }
+      if ("point" in input.deciding && !(await pointExists(tx, deal.id, dispute.terms_version, input.deciding.point))) return err({ code: "UNKNOWN_POINT" });
       const now = ctx.now();
       const decision = decideCase(rules.value, { dispute: dispute.state as "IN_REVIEW", deal: deal.state, now, holdings });
       if (decision.appealUntil === null) return err({ code: decision.reasons[0] as CaseReason });
@@ -225,4 +232,121 @@ export async function moveDueDisputes(
     }
   }
   return { reviewed, settled };
+}
+
+/* ---- Appeals ---- */
+
+export type AppealError =
+  | IdempotencyError
+  | { readonly code: "NOT_FOUND" }
+  | { readonly code: "RULES_UNAVAILABLE" }
+  | { readonly code: "NO_DECISION_TO_APPEAL" }
+  | { readonly code: AppealReason };
+
+/** Either side appeals a case handler's decision before its appeal time ends. The decision is then not carried out. */
+export function appealDispute(
+  ctx: ReleaseContext,
+  actor: Actor,
+  input: { readonly idempotencyKey: string; readonly dealId: string; readonly statement: string },
+): Promise<Result<Answer<DealView>, AppealError>> {
+  const statement = input.statement.trim();
+  const id = { scope: `${actor.userId} disputes.appeal`, key: input.idempotencyKey, request: { dealId: input.dealId, statement } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<DealView, AppealError>> => {
+      const found = await asParty(tx, ctx, actor, input.dealId);
+      if (!found.ok) return err({ code: "NOT_FOUND" });
+      const { deal, side } = found.value;
+      const live = await tx.query(`SELECT ${CASE_COLUMNS} FROM app.disputes d WHERE d.deal_id = $1 AND d.state NOT IN ('CLOSED', 'WITHDRAWN') FOR UPDATE`, [
+        deal.id,
+      ]);
+      const dispute = live.rows[0] as CaseRow | undefined;
+      if (dispute === undefined || dispute.appeal_until === null) return err({ code: "NO_DECISION_TO_APPEAL" });
+      const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
+      if (!rules.ok) return err({ code: "RULES_UNAVAILABLE" });
+      const now = ctx.now();
+      const decision = decideAppeal(rules.value, { dispute: dispute.state as "DECIDED", now, appealUntil: Number(dispute.appeal_until) });
+      if (decision.outcome !== "allow") return err({ code: decision.reasons[0] as AppealReason });
+
+      await tx.query(`INSERT INTO app.dispute_appeals (dispute_id, appealed_by, appealed_by_id, statement, created_at) VALUES ($1, $2, $3, $4, ${TS(5)})`, [
+        dispute.id,
+        side,
+        actor.userId,
+        statement,
+        now,
+      ]);
+      const appealed = unwrap(transition(disputeMachine, "DECIDED", "appeal", side));
+      await setCaseState(tx, ctx, dispute.id, appealed);
+      await recordDisputeEvent(tx, ctx, dispute.id, "appeal", "DECIDED", appealed, side, actor.userId);
+      await recordDecision(tx, deal.id, decision, now);
+      // The other side, and a case handler other than the one who decided, are to be told.
+      await publish(tx, ctx.mode, "dispute.appealed", { dealId: deal.id, disputeId: dispute.id, by: side });
+      return ok(await view(tx, deal, side));
+    }),
+  );
+}
+
+export type FinalError =
+  | IdempotencyError
+  | { readonly code: "NOT_FOUND" }
+  | { readonly code: "RULES_UNAVAILABLE" }
+  | { readonly code: FinalReason }
+  | { readonly code: "UNKNOWN_POINT" };
+
+/**
+ * A case handler other than the one who decided first decides an appeal. The decision is final: it is carried out at
+ * once (release or refund) and the dispute closes.
+ */
+export async function decideAppealFinally(ctx: ReleaseContext, operatorId: string, input: DecideInput): Promise<Result<Answer<CaseDecided>, FinalError>> {
+  if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
+  const found = await readCase(ctx.pool, ctx, input.disputeId);
+  if (found === null) return err({ code: "NOT_FOUND" });
+  const note = input.note.trim();
+  const id = {
+    scope: `staff:${operatorId} disputes.final`,
+    key: input.idempotencyKey,
+    request: { disputeId: found.id, outcome: input.outcome, deciding: input.deciding, reason: input.reason, note },
+  };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<CaseDecided, FinalError>> => {
+      const { deal, dispute, holdings } = await lockCase(tx, ctx, found);
+      if (deal === null) return err({ code: "NOT_FOUND" });
+      const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
+      if (!rules.ok) return err({ code: "RULES_UNAVAILABLE" });
+      if ("point" in input.deciding && !(await pointExists(tx, deal.id, dispute.terms_version, input.deciding.point))) return err({ code: "UNKNOWN_POINT" });
+      const now = ctx.now();
+      const decision = decideFinal(rules.value, {
+        dispute: dispute.state as "APPEALED",
+        holdings,
+        firstDecidedBy: dispute.decided_by_id ?? "",
+        decidedBy: operatorId,
+      });
+      if (decision.outcome !== "allow") return err({ code: decision.reasons[0] as FinalReason });
+
+      await tx.query(
+        `UPDATE app.dispute_appeals SET final_outcome = $2, final_by_id = $3, final_at = ${TS(4)}, final_point = $5, final_term = $6, final_reason = $7, final_note = $8
+          WHERE dispute_id = $1`,
+        [
+          dispute.id,
+          input.outcome,
+          operatorId,
+          now,
+          "point" in input.deciding ? input.deciding.point : null,
+          "term" in input.deciding ? (input.deciding.term as DisputeTerm) : null,
+          input.reason,
+          note,
+        ],
+      );
+      const final = unwrap(transition(disputeMachine, "APPEALED", "final_decision", "operator"));
+      await recordDisputeEvent(tx, ctx, dispute.id, "final_decision", "APPEALED", final, "operator", operatorId);
+      const record = { ...decision, decided: { outcome: input.outcome, deciding: input.deciding, reason: input.reason, by: operatorId } };
+      await recordDecision(tx, deal.id, record, now);
+      // Final: carried out at once, and the dispute closes.
+      await settleFrozenMoney(tx, ctx, deal, input.outcome, rules.value, { actor: "operator", actorId: operatorId });
+      const closed = unwrap(transition(disputeMachine, final, "close", "system"));
+      await setCaseState(tx, ctx, dispute.id, closed);
+      await recordDisputeEvent(tx, ctx, dispute.id, "close", final, closed, "system", "");
+      await publish(tx, ctx.mode, "dispute.settled", { dealId: deal.id, disputeId: dispute.id, outcome: input.outcome });
+      return ok({ disputeId: dispute.id, state: closed, outcome: input.outcome, appealUntil: now });
+    }),
+  );
 }

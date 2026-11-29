@@ -7,10 +7,12 @@ import {
   checkPlatformCap,
   type DealLimitInputs,
   decideAcceptOffer,
+  decideAppeal,
   decideCancel,
   decideCarryOut,
   decideCase,
   decideExpiry,
+  decideFinal,
   decideHandover,
   decideInspectionElapsed,
   decideMutualCancel,
@@ -253,6 +255,27 @@ describe("a case handler decides a dispute", () => {
     expect(decideCarryOut(rules, { ...decided, dispute: "APPEALED" })).toMatchObject({ reasons: ["NOT_DECIDED"] });
     expect(decideCarryOut(rules, { ...decided, holdings: ["RELEASE_PENDING"] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
     expect(decideCarryOut(rules, { ...decided, holdings: [] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
+  });
+});
+
+describe("an appeal", () => {
+  it("either side, before the appeal time ends, where the rule set allows appeals", () => {
+    const decided = { dispute: "DECIDED", now: 1_999, appealUntil: 2_000 } as const;
+    expect(decideAppeal(rules, decided)).toEqual({ kind: "dispute_appeal", ruleSetVersion: 1, outcome: "allow", reasons: [], inputs: decided });
+    expect(decideAppeal(rules, { ...decided, now: 2_000 })).toMatchObject({ outcome: "deny", reasons: ["APPEAL_TIME_OVER"] });
+    expect(decideAppeal(rules, { ...decided, dispute: "IN_REVIEW" })).toMatchObject({ reasons: ["NOT_APPEALABLE"] });
+    expect(decideAppeal({ ...rules, dispute: { ...rules.dispute, appealAllowed: false } }, decided)).toMatchObject({ reasons: ["APPEALS_NOT_ALLOWED"] });
+    for (const side of ["buyer", "seller"] as const) expect(transition(disputeMachine, "DECIDED", "appeal", side)).toEqual({ ok: true, value: "APPEALED" });
+  });
+
+  it("decided finally by another case handler, on money still frozen", () => {
+    const appealed = { dispute: "APPEALED", holdings: ["FROZEN"], firstDecidedBy: "handler_1", decidedBy: "handler_2" } as const;
+    expect(decideFinal(rules, appealed)).toEqual({ kind: "dispute_final", ruleSetVersion: 1, outcome: "allow", reasons: [], inputs: appealed });
+    expect(decideFinal(rules, { ...appealed, decidedBy: "handler_1" })).toMatchObject({ outcome: "deny", reasons: ["SAME_PERSON"] });
+    expect(decideFinal(rules, { ...appealed, dispute: "DECIDED" })).toMatchObject({ reasons: ["NOT_APPEALED"] });
+    expect(decideFinal(rules, { ...appealed, holdings: [] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
+    expect(transition(disputeMachine, "APPEALED", "final_decision", "operator")).toEqual({ ok: true, value: "FINAL" });
+    expect(transition(disputeMachine, "FINAL", "close", "system")).toEqual({ ok: true, value: "CLOSED" });
   });
 });
 

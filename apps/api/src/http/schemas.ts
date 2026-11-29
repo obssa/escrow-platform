@@ -66,6 +66,9 @@ export const disputeBody = z
   .strict()
   .refine((body) => (body.point === undefined) !== (body.term === undefined), "name exactly one agreed point or term");
 
+/** An appeal against a case handler's decision, in the appellant's words. */
+export const appealBody = z.object({ statement: z.string().trim().min(1).max(2000) }).strict();
+
 /** An offer that settles a dispute, and the other side's answer to it. */
 export const offerBody = z.object({ kind: z.enum(["RELEASE", "REFUND"]) }).strict();
 export const offerAnswerBody = z.object({ accept: z.boolean() }).strict();
