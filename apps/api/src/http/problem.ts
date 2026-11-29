@@ -50,6 +50,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   HANDOVER_LOCKED: [409, "Too many wrong codes. The buyer can ask for a new one"],
   NEEDS_BOTH_SIDES: [409, "The money is held: cancelling now needs both sides to agree"],
   OTHER_SIDE_ASKED: [409, "The other side has already asked to cancel: answer their request"],
+  MONEY_NOT_SIMPLY_HELD: [409, "Part of the money is not simply held, so it cannot be cancelled this way"],
   REQUEST_CLOSED: [409, "This request to cancel is no longer open"],
   NOT_CANCELLABLE: [409, "This deal can no longer be cancelled"],
   PAYMENT_JUST_STARTED: [409, "A payment was just started. Try again in a moment"],
