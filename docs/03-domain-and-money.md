@@ -72,7 +72,7 @@ Every day a workflow pulls the provider's report and matches each line to a ledg
 
 ## 3. State machines
 
-There are five. Each is a table of allowed transitions in `packages/domain`, with the actor allowed to trigger it and the conditions that must hold. A transition not in the table is rejected.
+There are five. The tables in `packages/domain/src/machines.ts` are the source of truth; the diagrams below are drawn from them. Each is a table of allowed transitions, with the actor allowed to trigger it and the conditions that must hold. A transition not in the table is rejected.
 
 ### 3.1 Deal
 
@@ -81,11 +81,13 @@ stateDiagram-v2
   [*] --> DRAFT
   DRAFT --> PROPOSED: creator sends
   PROPOSED --> AGREED: other party accepts
-  PROPOSED --> DRAFT: other party asks for changes
+  PROPOSED --> PROPOSED: change requested, new version
+  AGREED --> PROPOSED: terms changed before payment
   PROPOSED --> EXPIRED: not accepted in time
   AGREED --> ACTIVE: required holding funded
   AGREED --> EXPIRED: not funded in time
-  ACTIVE --> DELIVERED: seller marks delivered or handover code used
+  ACTIVE --> DELIVERED: seller marks delivered
+  ACTIVE --> ACCEPTED: handover code used and the rule set releases at once
   DELIVERED --> INSPECTING: inspection period starts
   INSPECTING --> ACCEPTED: buyer accepts or timer ends with no dispute
   INSPECTING --> RETURNING: buyer rejects, return agreed
@@ -129,6 +131,7 @@ stateDiagram-v2
   UNFUNDED --> PART_FUNDED: payment below the required amount
   PART_FUNDED --> FUNDED: remaining amount paid
   UNFUNDED --> FUNDED: full amount paid
+  UNFUNDED --> CLOSED: deal ended before any payment
   PART_FUNDED --> REFUND_PENDING: funding window ends
   FUNDED --> FROZEN: dispute opened or compliance hold
   FROZEN --> FUNDED: hold lifted
@@ -143,6 +146,7 @@ stateDiagram-v2
   RELEASED --> [*]
   REFUNDED --> [*]
   SETTLED --> [*]
+  CLOSED --> [*]
 ```
 
 ### 3.3 Payment attempt
@@ -160,7 +164,7 @@ stateDiagram-v2
 
 ### 3.4 Payout and refund
 
-`QUEUED → AWAITING_APPROVAL (if over threshold) → SUBMITTED → CONFIRMED | FAILED → QUEUED (retry) | NEEDS_ATTENTION (after N failures or account rejected)`.
+`QUEUED → SUBMITTED → CONFIRMED`. Over the review threshold: `QUEUED → AWAITING_APPROVAL → APPROVED → SUBMITTED`, or `→ NEEDS_ATTENTION` if rejected. A failed transfer goes `SUBMITTED → FAILED → SUBMITTED` (retry) or `→ NEEDS_ATTENTION` after repeated failures; an operator can requeue it once the account is fixed.
 
 Our reference for a transfer is created once and reused on every retry, so the provider treats retries as the same transfer.
 
