@@ -1,4 +1,5 @@
 import {
+  type Category,
   type DealState,
   type DisputeEvent,
   type DisputeState,
@@ -68,16 +69,12 @@ export async function recordDisputeEvent(
   to: DisputeState,
   actor: Side | "system" | "operator",
   actorId: string,
+  offerId: string | null = null,
 ): Promise<void> {
-  await tx.query(`INSERT INTO app.dispute_events (dispute_id, event, from_state, to_state, actor, actor_id, at) VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)})`, [
-    disputeId,
-    event,
-    from,
-    to,
-    actor,
-    actorId,
-    ctx.now(),
-  ]);
+  await tx.query(
+    `INSERT INTO app.dispute_events (dispute_id, event, from_state, to_state, actor, actor_id, at, offer_id) VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)}, $8)`,
+    [disputeId, event, from, to, actor, actorId, ctx.now(), offerId],
+  );
 }
 
 /** One side opens a dispute about an agreed point or term. The money freezes, and the two sides' time to agree starts. */
@@ -112,6 +109,7 @@ export function openDispute(ctx: ReleaseContext, actor: Actor, input: OpenDisput
         side,
         now,
         inspectionEndsAt: deal.inspection_ends_at === null ? null : Number(deal.inspection_ends_at),
+        autoRelease: rules.value.timers.autoRelease[deal.category as Category] === true,
         holdings: rows.map((holding) => holding.state),
       });
       if (decision.event === null || decision.negotiationEndsAt === null) return err({ code: decision.reasons[0] as OpenDisputeReason, state: deal.state });

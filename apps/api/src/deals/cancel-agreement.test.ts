@@ -267,7 +267,7 @@ describe("review of #39", () => {
     const paymentId = (await one("SELECT id FROM app.payments WHERE holding_id = $1", [twice.holdingId])).id as string;
     await db.owner.query(
       `INSERT INTO app.refunds (deal_id, payment_id, holding_id, source, state, provider, amount, currency, reason, created_at, updated_at)
-       VALUES ($1, $2, $3, 'cancelled', 'QUEUED', 'sim', 1, 'ETB', 'TEST', now(), now())`,
+       VALUES ($1, $2, $3, 'cancelled', 'QUEUED', 'sim', 1, 'ETB', 'CANCELLED_BY_AGREEMENT', now(), now())`,
       [twice.deal.id, paymentId, twice.holdingId],
     );
     await expect(answer(twice.seller, twice.deal.id, requestId, true)).rejects.toThrow(/already has a refund/);

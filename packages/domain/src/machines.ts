@@ -42,7 +42,8 @@ export const dealMachine = defineMachine({
     ["INSPECTING", "accept", "ACCEPTED", ["buyer"]],
     ["INSPECTING", "inspection_elapsed", "ACCEPTED", system],
     ["INSPECTING", "agree_return", "RETURNING", system],
-    ["INSPECTING", "open_dispute", "DISPUTED", ["buyer"]],
+    // While checking, the buyer; once the checking time is over with no release by itself, either side (decideOpenDispute).
+    ["INSPECTING", "open_dispute", "DISPUTED", parties],
 
     ["RETURNING", "return_received", "CANCELLED", ["seller"]],
     ["RETURNING", "open_dispute", "DISPUTED", parties],

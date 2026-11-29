@@ -91,6 +91,17 @@ describe("an accepted offer settles the dispute at once", () => {
     });
     expect(await balanceOf(db.app, accounts.dealHeld(holdingId))).toBe(0n);
     expect((await db.app.query("SELECT 1 FROM app.payouts WHERE deal_id = $1", [deal.id])).rows).toHaveLength(0);
+    // The refund says why, and the deal's history says who settled it (review of #44).
+    expect((await one("SELECT reason FROM app.refunds WHERE holding_id = $1", [holdingId])).reason).toBe("DISPUTE_DECIDED_FOR_BUYER");
+    expect(await one("SELECT event, actor, actor_id FROM app.deal_events WHERE deal_id = $1 ORDER BY id DESC LIMIT 1", [deal.id])).toEqual({
+      event: "decide_for_buyer",
+      actor: "buyer",
+      actor_id: buyer,
+    });
+    expect(
+      (await db.app.query("SELECT offer_id::text AS offer FROM app.dispute_events WHERE dispute_id = $1 AND event LIKE 'offer%' ORDER BY id", [disputeId]))
+        .rows,
+    ).toEqual([{ offer: offerId }, { offer: offerId }]);
 
     const refundId = (await one("SELECT id FROM app.refunds WHERE holding_id = $1", [holdingId])).id as string;
     expect(await sendRefund(context(), refundId)).toBe("submitted");

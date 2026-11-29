@@ -42,9 +42,10 @@ interface CaseRow {
   readonly negotiation_ends_at: string;
   readonly outcome: OfferKind | null;
   readonly appeal_until: string | null;
+  readonly decided_by_id: string | null;
 }
 
-const CASE_COLUMNS = `d.id, d.deal_id, d.state, d.terms_version, ${MS("d.negotiation_ends_at")} AS negotiation_ends_at, d.outcome, ${MS("d.appeal_until")} AS appeal_until`;
+const CASE_COLUMNS = `d.id, d.deal_id, d.state, d.terms_version, ${MS("d.negotiation_ends_at")} AS negotiation_ends_at, d.outcome, ${MS("d.appeal_until")} AS appeal_until, d.decided_by_id`;
 
 /** A dispute of this mode, by its id. */
 async function readCase(db: Queryable, ctx: ReleaseContext, disputeId: string): Promise<CaseRow | null> {
@@ -189,7 +190,7 @@ export async function carryOutIfDue(ctx: ReleaseContext, disputeId: string): Pro
       const decision = decideCarryOut(rules.value, { dispute: dispute.state as "DECIDED", now, appealUntil: Number(dispute.appeal_until), holdings });
       if (decision.outcome !== "allow") return ok("skipped");
       await recordDecision(tx, deal.id, decision, now);
-      await settleFrozenMoney(tx, ctx, deal, dispute.outcome, rules.value);
+      await settleFrozenMoney(tx, ctx, deal, dispute.outcome, rules.value, { actor: "operator", actorId: dispute.decided_by_id ?? "" });
       const closed = unwrap(transition(disputeMachine, "DECIDED", "close", "system"));
       await setCaseState(tx, ctx, dispute.id, closed);
       await recordDisputeEvent(tx, ctx, dispute.id, "close", "DECIDED", closed, "system", "");

@@ -165,7 +165,7 @@ async function cancelByAgreement(
     const decision = decideMutualCancel(rules.value, { deal: deal.state, held, collectionCharge });
     const amounts = unwrap(decision.amounts === null ? err(decision.reasons) : ok(decision.amounts));
     // The money goes back to the payment it came from, by the same steps as any money owed back.
-    await refundHolding(tx, ctx, { dealId: deal.id, holdingId: holding.id, from: "FUNDED", paymentId, amounts });
+    await refundHolding(tx, ctx, { dealId: deal.id, holdingId: holding.id, from: "FUNDED", paymentId, amounts, reason: "CANCELLED_BY_AGREEMENT" });
     await recordDecision(tx, deal.id, decision, now);
   }
 

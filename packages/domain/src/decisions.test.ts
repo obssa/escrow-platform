@@ -121,7 +121,7 @@ describe("one side cancels before the deal is paid", () => {
 });
 
 describe("opening a dispute", () => {
-  const open = { deal: "ACTIVE", side: "buyer", now: 1_000, inspectionEndsAt: null, holdings: ["FUNDED"] } as const;
+  const open = { deal: "ACTIVE", side: "buyer", now: 1_000, inspectionEndsAt: null, autoRelease: true, holdings: ["FUNDED"] } as const;
 
   it("either side, while the seller delivers; the time to agree comes from the rule set", () => {
     for (const deal of ["ACTIVE", "DELIVERED", "RETURNING"] as const) {
@@ -154,7 +154,12 @@ describe("opening a dispute", () => {
     });
     expect(decideOpenDispute(rules, { ...checking, inspectionEndsAt: null })).toMatchObject({ reasons: ["CHECKING_TIME_OVER"] });
     expect(decideOpenDispute(rules, { ...checking, side: "seller" })).toMatchObject({ outcome: "deny", reasons: ["ONLY_THE_BUYER_NOW"] });
-    expect(transition(dealMachine, "INSPECTING", "open_dispute", "seller").ok).toBe(false);
+    // Where the money is not released by itself, it would wait for ever: after the checking time either side may.
+    for (const side of ["buyer", "seller"] as const) {
+      expect(decideOpenDispute(rules, { ...checking, side, now: 2_000, autoRelease: false })).toMatchObject({ outcome: "allow" });
+      expect(decideOpenDispute(rules, { ...checking, side, inspectionEndsAt: null, autoRelease: false })).toMatchObject({ outcome: "allow" });
+    }
+    expect(decideOpenDispute(rules, { ...checking, side: "seller", now: 2_000 })).toMatchObject({ reasons: ["CHECKING_TIME_OVER"] });
   });
 
   it("never before the money is held, after it is released, twice, or on money that is not simply held", () => {

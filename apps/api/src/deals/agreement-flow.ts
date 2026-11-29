@@ -310,7 +310,7 @@ export async function recordEvent(
   event: string,
   from: DealState,
   to: DealState,
-  actor: Side | "system",
+  actor: Side | "system" | "operator",
   actorId: string,
 ): Promise<void> {
   await tx.query(`INSERT INTO app.deal_events (deal_id, event, from_state, to_state, actor, actor_id, at) VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)})`, [

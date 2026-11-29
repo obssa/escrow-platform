@@ -150,6 +150,12 @@ describe("a case handler decides", () => {
     expect(seen).toMatchObject({ state: "CANCELLED", holding: { state: "REFUND_PENDING" }, dispute: { state: "CLOSED" }, moneyBack: { returned: false } });
     expect(await balanceOf(db.app, accounts.dealHeld(holdingId))).toBe(0n);
     expect((await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'dispute.settled' AND payload ->> 'disputeId' = $1", [disputeId])).rows).toHaveLength(1);
+    // The deal's history names the case handler who decided it.
+    expect(await one("SELECT event, actor, actor_id FROM app.deal_events WHERE deal_id = $1 ORDER BY id DESC LIMIT 1", [deal.id])).toEqual({
+      event: "decide_for_buyer",
+      actor: "operator",
+      actor_id: "handler_1",
+    });
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
 

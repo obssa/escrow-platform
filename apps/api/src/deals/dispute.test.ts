@@ -119,6 +119,21 @@ describe("opening a dispute", () => {
     expect(failure(await open(late.buyer, late.deal.id))).toEqual({ code: "CHECKING_TIME_OVER", state: "INSPECTING" });
   });
 
+  it("a deal whose money is not released by itself (a vehicle): after the checking time either side may dispute (review of #42)", async () => {
+    for (const side of ["buyer", "seller"] as const) {
+      clock.now = START;
+      const vehicle = await active({ category: "vehicle" });
+      value(await markDelivered(context(), { userId: vehicle.seller }, { idempotencyKey: key(), dealId: vehicle.deal.id }));
+      clock.now = START + 25 * HOUR;
+      expect(await checkElapsedInspection(context(), vehicle.deal.id)).toBe("referred");
+      const reason = side === "buyer" ? "NOT_AS_DESCRIBED" : "BUYER_NOT_CONFIRMING";
+      expect(value(await open(vehicle[side], vehicle.deal.id, reason, { term: "item" })).response).toMatchObject({
+        state: "DISPUTED",
+        holding: { state: "FROZEN" },
+      });
+    }
+  });
+
   it("refuses what it cannot be about, or who cannot open it", async () => {
     const { deal, buyer, seller } = await active();
     expect(failure(await open(seller, deal.id, "NOT_DELIVERED"))).toEqual({ code: "REASON_NOT_FOR_YOUR_SIDE" });

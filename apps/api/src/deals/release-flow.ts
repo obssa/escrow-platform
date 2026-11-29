@@ -88,10 +88,12 @@ export async function setDealState<D extends { readonly id: string; readonly sta
   event: DealEvent,
   actor: "buyer" | "seller" | "system",
   actorId: string,
+  /** Who to name in the deal's history when the machine takes the event from the system on a person's decision. */
+  recordAs: { readonly actor: "buyer" | "seller" | "operator"; readonly actorId: string } | null = null,
 ): Promise<D> {
   const next = unwrap(transition(dealMachine, deal.state, event, actor));
   await tx.query(`UPDATE app.deals SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [deal.id, next, ctx.now()]);
-  await recordEvent(tx, ctx, deal.id, event, deal.state, next, actor, actorId);
+  await recordEvent(tx, ctx, deal.id, event, deal.state, next, recordAs?.actor ?? actor, recordAs?.actorId ?? actorId);
   // A request to cancel by agreement is only for a deal whose money is simply held: once it moves on, it lapses.
   if (deal.state === "ACTIVE") {
     const lapsed = await tx.query(
