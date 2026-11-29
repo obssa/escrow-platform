@@ -8,8 +8,16 @@ minimumReleaseAge: 10080
 
 # One place for tool versions. Packages refer to these with "catalog:".
 catalog:
+  "@testcontainers/postgresql": 12.2.2
   "@types/node": 24.19.2
+  "@types/pg": 8.23.1
   "@vitest/coverage-v8": 5.1.1
   fast-check: 4.10.3
+  pg: 8.23.1
   typescript: 7.0.2
   vitest: 5.1.1
+
+allowBuilds:
+  cpu-features: false
+  protobufjs: false
+  ssh2: false
