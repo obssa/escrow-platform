@@ -297,7 +297,7 @@ test("a problem is reported about an agreed point, the money freezes, and an acc
   await expect(chip(buyer)).toHaveText("Problem reported, money frozen");
   await expect(buyer.getByRole("heading", { name: "The dispute" })).toBeVisible();
   await expect(buyer.locator(".statement")).toHaveText("Nothing arrived by the agreed date.");
-  // Nothing that releases money is offered any more.
+  // No second dispute, and the progress steps stand still while the money is frozen.
   await expect(buyer.getByText("Report a problem")).toHaveCount(0);
   await expect(buyer.getByRole("heading", { name: "Progress" })).toHaveCount(0);
 
@@ -310,6 +310,9 @@ test("a problem is reported about an agreed point, the money freezes, and an acc
   await shot(seller, "13-offer-made-seller");
   await buyer.reload();
   await expect(buyer.getByRole("heading", { name: "The seller offers" })).toBeVisible();
+  // The seller's own offer is the way to agree to a refund: no second "refund" button beside it.
+  await expect(buyer.getByRole("button", { name: "Refund everything to the buyer" })).toHaveCount(0);
+  await expect(buyer.getByRole("button", { name: "Release the money to the seller" })).toHaveCount(1);
   await shot(buyer, "14-offer-to-answer-buyer");
   await buyer.getByRole("button", { name: "Accept this offer" }).click();
   await expect(chip(buyer)).toHaveText("Cancelled");

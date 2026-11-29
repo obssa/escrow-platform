@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.server.js";
 import { readWebConfig } from "./config.server.js";
@@ -98,6 +99,39 @@ describe("the deal in plain words", () => {
   });
 });
 
+describe("every refusal a customer can meet has its own words", () => {
+  // Codes only staff, the provider's callbacks or the server itself meet; a customer never sees them.
+  const NOT_FOR_CUSTOMERS = new Set([
+    "CALLBACK_REJECTED",
+    "SAME_PERSON",
+    "UNSUPPORTED_MEDIA_TYPE",
+    "PAYLOAD_TOO_LARGE",
+    "WRONG_PAYOUT_STATE",
+    "WRONG_REFUND_STATE",
+    "HELD",
+    "NOT_HELD",
+    "PROVIDER_DOES_NOT_CONFIRM",
+    "LATER_ATTEMPT_MAY_BE_MADE",
+    "REQUEST_MAY_STILL_ARRIVE",
+    "CHANGED_MEANWHILE",
+    "PROVIDER_STILL_HAS_IT",
+    "NOT_APPEALED",
+    "NOT_IN_REVIEW",
+    "ALREADY_HANDLED",
+    "EMPTY_FINGERPRINT",
+    "PROVIDER_ANSWER_MISMATCH",
+    "INTERNAL",
+  ]);
+
+  it("each code in the API's table, so nobody is told only 'try again' (review of #48)", () => {
+    const table = readFileSync(new URL("../../../api/src/http/problem.ts", import.meta.url), "utf8");
+    const codes = [...table.matchAll(/^ {2}([A-Z_]+): \[\d{3},/gm)].map((match) => match[1] as string);
+    expect(codes.length).toBeGreaterThan(50);
+    const missing = codes.filter((code) => !NOT_FOR_CUSTOMERS.has(code) && problemMessage(code) === "Something went wrong. Try again.");
+    expect(missing).toEqual([]);
+  });
+});
+
 describe("disputes in plain words", () => {
   it("names what a dispute is about in the words of the agreed terms", () => {
     const d = deal();
@@ -109,8 +143,8 @@ describe("disputes in plain words", () => {
 
   it("says where the money goes for each outcome, with the amount", () => {
     const d = deal();
-    expect(outcomeText(d, "REFUND")).toContain("goes back to the buyer");
-    expect(outcomeText(d, "RELEASE")).toContain("released to the seller");
+    expect(outcomeText(d, "REFUND")).toBe(`Everything held (${birr(d.terms.quote.buyerPays)}) goes back to the buyer`);
+    expect(outcomeText(d, "RELEASE")).toBe(`The money is released to the seller (${birr(d.terms.quote.sellerReceives)} after the fee)`);
     expect(DISPUTE_REASON_LABEL["BUYER_NOT_CONFIRMING"]).toBe("The buyer has the item but will not confirm it");
   });
 });
