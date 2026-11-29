@@ -1,0 +1,637 @@
+import {
+  type Agreement,
+  type AgreementError,
+  accept,
+  acceptanceDeadline,
+  checkDealLimits,
+  confirmPoint,
+  type DealState,
+  dealMachine,
+  err,
+  fromJson,
+  fundingDeadline,
+  holdingMachine,
+  isAgreed,
+  KEY_POINTS,
+  type KeyPoint,
+  type Level,
+  type LimitReason,
+  type Mode,
+  type Money,
+  missingPoints,
+  money,
+  ok,
+  propose,
+  type Quote,
+  type QuoteError,
+  quote,
+  type Result,
+  type RuleSet,
+  type RuleSetError,
+  requestChange,
+  ruleSetAt,
+  ruleSetVersion,
+  type Side,
+  toStorable,
+  transition,
+  unwrap,
+} from "@escrow/domain";
+import type { Queryable } from "@escrow/ledger";
+import { type Pool, transact } from "../platform/db.js";
+import { type Answer, type IdempotencyError, idempotent, type Json } from "../platform/idempotency.js";
+import { canonicalTerms, fingerprint, price as priceOf, type Terms, termsProblems } from "./terms.js";
+
+/**
+ * The agreement step of a deal. See docs/08-agreement-and-terms.md.
+ *
+ * One side proposes structured terms. The other side confirms six key points one by one and
+ * only then can accept. Either side can ask for a change, which makes a new version that both
+ * must accept again. Only when both have accepted the same version does the deal become AGREED
+ * and get a holding the buyer can pay into.
+ *
+ * Every function here is one transaction, safe to repeat with the same idempotency key, and
+ * takes the deal's row lock so two actions on one deal never interleave.
+ */
+
+/** Looks up people. The real one arrives with sign-in and identity checks. */
+export interface PartyDirectory {
+  /** The person's verification level, or null when there is no such person. */
+  levelOf(userId: string): Promise<Level | null>;
+}
+
+export interface Context {
+  readonly pool: Pool;
+  /** Every rule set version. A new deal takes the newest one in force; an existing deal keeps its own. */
+  readonly ruleSets: readonly RuleSet[];
+  readonly mode: Mode;
+  readonly now: () => number;
+  readonly parties: PartyDirectory;
+}
+
+/** The signed-in person making the request. */
+export interface Actor {
+  readonly userId: string;
+}
+
+export type DealError =
+  | IdempotencyError
+  | { readonly code: "NOT_FOUND" }
+  | { readonly code: "UNKNOWN_PARTY"; readonly side: Side }
+  | { readonly code: "SAME_PARTY" }
+  | { readonly code: "INVALID_TERMS"; readonly problems: readonly string[] }
+  | { readonly code: "RULES_UNAVAILABLE"; readonly reason: RuleSetError["code"] }
+  | { readonly code: "OVER_LIMITS"; readonly reasons: readonly LimitReason[] }
+  | { readonly code: "QUOTE_REFUSED"; readonly reason: QuoteError["code"] }
+  | { readonly code: "WRONG_STATE"; readonly state: DealState }
+  | { readonly code: "ACCEPTANCE_WINDOW_CLOSED" }
+  | { readonly code: "UNKNOWN_KEY_POINT" }
+  | AgreementError;
+
+/** An amount as it travels in JSON: whole santim as a string. */
+export type MoneyView = { readonly amount: string; readonly currency: string };
+
+export type QuoteView = {
+  readonly price: MoneyView;
+  readonly fee: MoneyView;
+  readonly vat: MoneyView;
+  readonly buyerPays: MoneyView;
+  readonly sellerReceives: MoneyView;
+};
+
+export type SideView = { readonly confirmed: readonly KeyPoint[]; readonly accepted: boolean };
+
+/** What a party sees of a deal. Amounts are strings of santim. */
+export type DealView = {
+  readonly id: string;
+  readonly mode: Mode;
+  readonly state: DealState;
+  readonly yourSide: Side;
+  readonly buyerId: string;
+  readonly sellerId: string;
+  readonly ruleSetVersion: number;
+  readonly terms: { readonly version: number; readonly fingerprint: string; readonly document: Json; readonly quote: QuoteView };
+  readonly agreement: {
+    readonly buyer: SideView;
+    readonly seller: SideView;
+    /** Key points you still have to confirm before you can accept. */
+    readonly yourMissingPoints: readonly KeyPoint[];
+    readonly agreed: boolean;
+  };
+  readonly acceptanceDeadline: number;
+  readonly fundingDeadline: number | null;
+  readonly holding: { readonly id: string; readonly state: string; readonly amount: MoneyView } | null;
+};
+
+/* ---- Time: limits count by the day and month in Addis Ababa (UTC+3, no daylight saving) ---- */
+
+const ADDIS_OFFSET_MS = 3 * 3_600_000;
+const DAY_MS = 86_400_000;
+
+export function dayStart(now: number): number {
+  const local = now + ADDIS_OFFSET_MS;
+  return local - (local % DAY_MS) - ADDIS_OFFSET_MS;
+}
+
+export function monthStart(now: number): number {
+  const local = new Date(now + ADDIS_OFFSET_MS);
+  return Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1) - ADDIS_OFFSET_MS;
+}
+
+/* ---- Rows ---- */
+
+const TS = (n: number): string => `to_timestamp($${n}::double precision / 1000)`;
+const MS = (column: string): string => `(extract(epoch FROM ${column}) * 1000)::bigint::text`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+interface DealRow {
+  readonly id: string;
+  readonly mode: Mode;
+  readonly state: DealState;
+  readonly buyer_id: string;
+  readonly seller_id: string;
+  readonly rule_set_version: number;
+  readonly terms_version: number;
+  readonly agreement: Agreement;
+  readonly acceptance_deadline: string;
+  readonly funding_deadline: string | null;
+}
+
+async function loadDeal(tx: Queryable, ctx: Context, dealId: string, lock: boolean): Promise<DealRow | null> {
+  if (!UUID.test(dealId)) return null;
+  const result = await tx.query(
+    `SELECT id, mode, state, buyer_id, seller_id, rule_set_version, terms_version, agreement,
+            ${MS("acceptance_deadline")} AS acceptance_deadline, ${MS("funding_deadline")} AS funding_deadline
+     FROM app.deals WHERE id = $1 AND mode = $2 ${lock ? "FOR UPDATE" : ""}`,
+    [dealId, ctx.mode],
+  );
+  return (result.rows[0] as DealRow | undefined) ?? null;
+}
+
+const sideOf = (deal: DealRow, actor: Actor): Side | null => (actor.userId === deal.buyer_id ? "buyer" : actor.userId === deal.seller_id ? "seller" : null);
+
+async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promise<DealView> {
+  const terms = await tx.query("SELECT version, fingerprint, document, quote FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [
+    deal.id,
+    deal.terms_version,
+  ]);
+  const current = terms.rows[0] as { version: number; fingerprint: string; document: Json; quote: QuoteView };
+  const holdings = await tx.query(
+    "SELECT id, state, amount::text AS amount, currency FROM app.holdings WHERE deal_id = $1 AND state <> 'CLOSED' ORDER BY id DESC LIMIT 1",
+    [deal.id],
+  );
+  const holding = holdings.rows[0] as { id: string; state: string; amount: string; currency: string } | undefined;
+  const side = (record: Agreement["buyer"]): SideView => ({ confirmed: record.confirmed, accepted: record.acceptedVersion === deal.agreement.version });
+
+  return {
+    id: deal.id,
+    mode: deal.mode,
+    state: deal.state,
+    yourSide,
+    buyerId: deal.buyer_id,
+    sellerId: deal.seller_id,
+    ruleSetVersion: deal.rule_set_version,
+    terms: { version: current.version, fingerprint: current.fingerprint, document: current.document, quote: current.quote },
+    agreement: {
+      buyer: side(deal.agreement.buyer),
+      seller: side(deal.agreement.seller),
+      yourMissingPoints: missingPoints(deal.agreement, yourSide),
+      agreed: isAgreed(deal.agreement),
+    },
+    acceptanceDeadline: Number(deal.acceptance_deadline),
+    fundingDeadline: deal.funding_deadline === null ? null : Number(deal.funding_deadline),
+    holding: holding === undefined ? null : { id: holding.id, state: holding.state, amount: { amount: holding.amount, currency: holding.currency } },
+  };
+}
+
+/* ---- Records of what happened ---- */
+
+async function recordEvidence(
+  tx: Queryable,
+  ctx: Context,
+  deal: { readonly id: string; readonly agreement: Agreement },
+  side: Side,
+  actor: Actor,
+  action: "proposed" | "confirmed_point" | "accepted",
+  point: KeyPoint | null,
+): Promise<void> {
+  const level = (await ctx.parties.levelOf(actor.userId)) ?? "L0";
+  await tx.query(
+    `INSERT INTO app.agreement_evidence (deal_id, version, fingerprint, side, user_id, level, action, point, at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${TS(9)})`,
+    [deal.id, deal.agreement.version, deal.agreement.fingerprint, side, actor.userId, level, action, point, ctx.now()],
+  );
+}
+
+async function recordEvent(
+  tx: Queryable,
+  ctx: Context,
+  dealId: string,
+  event: string,
+  from: DealState,
+  to: DealState,
+  actor: Side | "system",
+  actorId: string,
+): Promise<void> {
+  await tx.query(`INSERT INTO app.deal_events (deal_id, event, from_state, to_state, actor, actor_id, at) VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)})`, [
+    dealId,
+    event,
+    from,
+    to,
+    actor,
+    actorId,
+    ctx.now(),
+  ]);
+}
+
+/* ---- Limits and the money breakdown, shared by proposing and changing ---- */
+
+async function used(tx: Queryable, ctx: Context, since: number, userId: string | null, exceptDealId: string | null): Promise<Money> {
+  const result = await tx.query(
+    `SELECT coalesce(sum(price), 0)::text AS total FROM app.deals
+     WHERE mode = $1 AND created_at >= ${TS(2)} AND state NOT IN ('CANCELLED', 'EXPIRED')
+       AND ($3::text IS NULL OR buyer_id = $3 OR seller_id = $3)
+       AND ($4::uuid IS NULL OR id <> $4)`,
+    [ctx.mode, since, userId, exceptDealId],
+  );
+  return unwrap(money(BigInt((result.rows[0] as { total: string }).total)));
+}
+
+interface Assessed {
+  readonly quote: Quote;
+  readonly decision: ReturnType<typeof checkDealLimits>;
+  readonly price: Money;
+}
+
+/**
+ * Checks the terms, the limits of both sides and of the platform, and works out the money breakdown.
+ * Takes locks so that two deals created at the same moment cannot both slip under one limit.
+ */
+async function assess(
+  tx: Queryable,
+  ctx: Context,
+  rules: RuleSet,
+  terms: Terms,
+  buyerId: string,
+  sellerId: string,
+  exceptDealId: string | null,
+): Promise<Result<Assessed, DealError>> {
+  const now = ctx.now();
+  const problems = termsProblems(terms, rules, now);
+  if (problems.length > 0) return err({ code: "INVALID_TERMS", problems });
+  const price = unwrap(priceOf(terms));
+
+  const buyerLevel = await ctx.parties.levelOf(buyerId);
+  if (buyerLevel === null) return err({ code: "UNKNOWN_PARTY", side: "buyer" });
+  const sellerLevel = await ctx.parties.levelOf(sellerId);
+  if (sellerLevel === null) return err({ code: "UNKNOWN_PARTY", side: "seller" });
+
+  // Always in the same order, so two transactions can never wait on each other.
+  for (const key of [`limits:platform:${ctx.mode}`, ...[buyerId, sellerId].sort().map((id) => `limits:party:${id}`)]) {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
+  }
+
+  const today = dayStart(now);
+  const month = monthStart(now);
+  const decision = checkDealLimits(rules, {
+    price,
+    category: terms.category,
+    buyer: { level: buyerLevel, today: await used(tx, ctx, today, buyerId, exceptDealId), thisMonth: await used(tx, ctx, month, buyerId, exceptDealId) },
+    seller: { level: sellerLevel, today: await used(tx, ctx, today, sellerId, exceptDealId), thisMonth: await used(tx, ctx, month, sellerId, exceptDealId) },
+    platformToday: await used(tx, ctx, today, null, exceptDealId),
+  });
+  if (decision.outcome !== "allow") return err({ code: "OVER_LIMITS", reasons: decision.reasons });
+
+  const quoted = quote(rules, price, terms.feePayer);
+  if (!quoted.ok) return err({ code: "QUOTE_REFUSED", reason: quoted.error.code });
+  return ok({ quote: quoted.value, decision, price });
+}
+
+const quoteView = (q: Quote): QuoteView =>
+  toStorable({ price: q.price, fee: q.fee, vat: q.vat, buyerPays: q.buyerPays, sellerReceives: q.sellerReceives }) as QuoteView;
+
+async function storeVersion(
+  tx: Queryable,
+  ctx: Context,
+  dealId: string,
+  agreement: Agreement,
+  terms: Terms,
+  assessed: Assessed,
+  side: Side,
+  reason: string,
+): Promise<void> {
+  await tx.query(
+    `INSERT INTO app.deal_terms (deal_id, version, fingerprint, document, quote, proposed_by, reason, created_at)
+     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, ${TS(8)})`,
+    [
+      dealId,
+      agreement.version,
+      agreement.fingerprint,
+      JSON.stringify(canonicalTerms(terms)),
+      JSON.stringify(quoteView(assessed.quote)),
+      side,
+      reason,
+      ctx.now(),
+    ],
+  );
+  await tx.query(`INSERT INTO app.decisions (deal_id, kind, rule_set_version, outcome, record, at) VALUES ($1, $2, $3, $4, $5::jsonb, ${TS(6)})`, [
+    dealId,
+    assessed.decision.kind,
+    assessed.decision.ruleSetVersion,
+    assessed.decision.outcome,
+    JSON.stringify(toStorable(assessed.decision)),
+    ctx.now(),
+  ]);
+}
+
+/* ---- The four actions ---- */
+
+/** One side writes the terms and sends them to the other. The writer's own acceptance is recorded at once. */
+export function proposeDeal(
+  ctx: Context,
+  actor: Actor,
+  input: { readonly idempotencyKey: string; readonly side: Side; readonly counterpartyId: string; readonly terms: Terms },
+): Promise<Result<Answer<DealView>, DealError>> {
+  const id = {
+    scope: `${actor.userId} deals.propose`,
+    key: input.idempotencyKey,
+    request: { side: input.side, counterpartyId: input.counterpartyId, terms: canonicalTerms(input.terms) },
+  };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
+      if (input.counterpartyId === actor.userId) return err({ code: "SAME_PARTY" });
+      const [buyerId, sellerId] = input.side === "buyer" ? [actor.userId, input.counterpartyId] : [input.counterpartyId, actor.userId];
+      const now = ctx.now();
+
+      const rules = ruleSetAt(ctx.ruleSets, now, ctx.mode);
+      if (!rules.ok) return err({ code: "RULES_UNAVAILABLE", reason: rules.error.code });
+      const assessed = await assess(tx, ctx, rules.value, input.terms, buyerId, sellerId, null);
+      if (!assessed.ok) return assessed;
+
+      const agreement = unwrap(propose(input.side, fingerprint(input.terms)));
+      const state = unwrap(transition(dealMachine, "DRAFT", "send", input.side));
+      const inserted = await tx.query(
+        `INSERT INTO app.deals (mode, state, buyer_id, seller_id, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement, acceptance_deadline, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, ${TS(12)}, ${TS(13)}, ${TS(13)}) RETURNING id`,
+        [
+          ctx.mode,
+          state,
+          buyerId,
+          sellerId,
+          input.terms.category,
+          assessed.value.price.amount.toString(),
+          assessed.value.price.currency,
+          rules.value.version,
+          agreement.version,
+          agreement.fingerprint,
+          JSON.stringify(agreement),
+          acceptanceDeadline(rules.value, now),
+          now,
+        ],
+      );
+      const dealId = (inserted.rows[0] as { id: string }).id;
+
+      await storeVersion(tx, ctx, dealId, agreement, input.terms, assessed.value, input.side, "");
+      await recordEvidence(tx, ctx, { id: dealId, agreement }, input.side, actor, "proposed", null);
+      await recordEvent(tx, ctx, dealId, "send", "DRAFT", state, input.side, actor.userId);
+      return ok(await view(tx, unwrap(await mustLoad(tx, ctx, dealId)), input.side));
+    }),
+  );
+}
+
+async function mustLoad(tx: Queryable, ctx: Context, dealId: string): Promise<Result<DealRow, DealError>> {
+  const deal = await loadDeal(tx, ctx, dealId, true);
+  return deal === null ? err({ code: "NOT_FOUND" }) : ok(deal);
+}
+
+/** Loads and locks a deal for one of its two parties. Anyone else is told it does not exist. */
+async function asParty(tx: Queryable, ctx: Context, actor: Actor, dealId: string): Promise<Result<{ readonly deal: DealRow; readonly side: Side }, DealError>> {
+  const loaded = await mustLoad(tx, ctx, dealId);
+  if (!loaded.ok) return loaded;
+  const side = sideOf(loaded.value, actor);
+  return side === null ? err({ code: "NOT_FOUND" }) : ok({ deal: loaded.value, side });
+}
+
+async function saveAgreement(tx: Queryable, ctx: Context, deal: DealRow, agreement: Agreement): Promise<DealRow> {
+  await tx.query(`UPDATE app.deals SET agreement = $2::jsonb, updated_at = ${TS(3)} WHERE id = $1`, [deal.id, JSON.stringify(agreement), ctx.now()]);
+  return { ...deal, agreement };
+}
+
+/** One side confirms that it has read and understood one key point of the current version. */
+export function confirmKeyPoint(
+  ctx: Context,
+  actor: Actor,
+  input: { readonly idempotencyKey: string; readonly dealId: string; readonly point: string },
+): Promise<Result<Answer<DealView>, DealError>> {
+  const id = { scope: `${actor.userId} deals.confirm_point`, key: input.idempotencyKey, request: { dealId: input.dealId, point: input.point } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
+      const found = await asParty(tx, ctx, actor, input.dealId);
+      if (!found.ok) return found;
+      const { deal, side } = found.value;
+      if (deal.state !== "PROPOSED") return err({ code: "WRONG_STATE", state: deal.state });
+      const point = KEY_POINTS.find((p) => p === input.point);
+      if (point === undefined) return err({ code: "UNKNOWN_KEY_POINT" });
+
+      const already = deal.agreement[side].confirmed.includes(point);
+      const confirmed = confirmPoint(deal.agreement, side, point);
+      if (!confirmed.ok) return confirmed;
+      const saved = await saveAgreement(tx, ctx, deal, confirmed.value);
+      if (!already) await recordEvidence(tx, ctx, saved, side, actor, "confirmed_point", point);
+      return ok(await view(tx, saved, side));
+    }),
+  );
+}
+
+/**
+ * One side accepts the current version. Refused until that side has confirmed every key point.
+ * When both sides have accepted the same version, the deal becomes AGREED and gets its holding.
+ */
+export function acceptTerms(
+  ctx: Context,
+  actor: Actor,
+  input: { readonly idempotencyKey: string; readonly dealId: string },
+): Promise<Result<Answer<DealView>, DealError>> {
+  const id = { scope: `${actor.userId} deals.accept`, key: input.idempotencyKey, request: { dealId: input.dealId } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
+      const found = await asParty(tx, ctx, actor, input.dealId);
+      if (!found.ok) return found;
+      const { deal, side } = found.value;
+      const now = ctx.now();
+      if (deal.state !== "PROPOSED") return err({ code: "WRONG_STATE", state: deal.state });
+      if (now > Number(deal.acceptance_deadline)) return err({ code: "ACCEPTANCE_WINDOW_CLOSED" });
+
+      const accepted = accept(deal.agreement, side);
+      if (!accepted.ok) return accepted;
+      let saved = await saveAgreement(tx, ctx, deal, accepted.value);
+      await recordEvidence(tx, ctx, saved, side, actor, "accepted", null);
+
+      if (isAgreed(saved.agreement)) {
+        const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
+        if (!rules.ok) return err({ code: "RULES_UNAVAILABLE", reason: rules.error.code });
+        const state = unwrap(transition(dealMachine, deal.state, "both_accepted", "system"));
+        const deadline = fundingDeadline(rules.value, now);
+        await tx.query(`UPDATE app.deals SET state = $2, funding_deadline = ${TS(3)}, updated_at = ${TS(4)} WHERE id = $1`, [deal.id, state, deadline, now]);
+        await recordEvent(tx, ctx, deal.id, "both_accepted", deal.state, state, "system", "");
+        await openHolding(tx, ctx, saved);
+        saved = { ...saved, state, funding_deadline: String(deadline) };
+      }
+      return ok(await view(tx, saved, side));
+    }),
+  );
+}
+
+/** Creates the holding the buyer pays into, with the amounts of the version both sides accepted. */
+async function openHolding(tx: Queryable, ctx: Context, deal: DealRow): Promise<void> {
+  const terms = await tx.query("SELECT quote FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [deal.id, deal.agreement.version]);
+  const q = (terms.rows[0] as { quote: QuoteView }).quote;
+  const amount = (value: MoneyView): string => unwrap(fromJson(value)).amount.toString();
+  await tx.query(
+    `INSERT INTO app.holdings (deal_id, state, terms_version, currency, amount, seller_receives, fee, vat, created_at, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${TS(9)}, ${TS(9)})`,
+    [
+      deal.id,
+      holdingMachine.initial,
+      deal.agreement.version,
+      q.buyerPays.currency,
+      amount(q.buyerPays),
+      amount(q.sellerReceives),
+      amount(q.fee),
+      amount(q.vat),
+      ctx.now(),
+    ],
+  );
+}
+
+/**
+ * One side asks for different terms. This makes a new version, voids the old one, and records the
+ * asker's acceptance of the new one. The other side must confirm every key point again and accept.
+ * Allowed only before any money has been paid.
+ */
+export function requestTermsChange(
+  ctx: Context,
+  actor: Actor,
+  input: { readonly idempotencyKey: string; readonly dealId: string; readonly terms: Terms; readonly reason: string },
+): Promise<Result<Answer<DealView>, DealError>> {
+  const id = {
+    scope: `${actor.userId} deals.change_terms`,
+    key: input.idempotencyKey,
+    request: { dealId: input.dealId, terms: canonicalTerms(input.terms), reason: input.reason },
+  };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
+      const found = await asParty(tx, ctx, actor, input.dealId);
+      if (!found.ok) return found;
+      const { deal, side } = found.value;
+      const now = ctx.now();
+      if (deal.state !== "PROPOSED" && deal.state !== "AGREED") return err({ code: "WRONG_STATE", state: deal.state });
+      if (input.reason.trim().length < 1 || input.reason.length > 500)
+        return err({ code: "INVALID_TERMS", problems: ["a reason of 1 to 500 characters is needed for a change"] });
+
+      const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
+      if (!rules.ok) return err({ code: "RULES_UNAVAILABLE", reason: rules.error.code });
+      const assessed = await assess(tx, ctx, rules.value, input.terms, deal.buyer_id, deal.seller_id, deal.id);
+      if (!assessed.ok) return assessed;
+      const changed = requestChange(deal.agreement, side, fingerprint(input.terms));
+      if (!changed.ok) return changed;
+
+      let state: DealState = deal.state;
+      if (deal.state === "AGREED") {
+        // Back to PROPOSED, and the unpaid holding of the old version is closed. A holding with money in it cannot be closed.
+        const closed = await tx.query(
+          "UPDATE app.holdings SET state = 'CLOSED', updated_at = $2::timestamptz WHERE deal_id = $1 AND state = 'UNFUNDED' RETURNING id",
+          [deal.id, new Date(now).toISOString()],
+        );
+        const open = await tx.query("SELECT 1 FROM app.holdings WHERE deal_id = $1 AND state <> 'CLOSED'", [deal.id]);
+        if (closed.rows.length !== 1 || open.rows.length > 0) return err({ code: "WRONG_STATE", state: deal.state });
+        state = unwrap(transition(dealMachine, deal.state, "change_terms", side));
+        await recordEvent(tx, ctx, deal.id, "change_terms", deal.state, state, side, actor.userId);
+      }
+
+      await tx.query(
+        `UPDATE app.deals SET state = $2, category = $3, price = $4, terms_version = $5, terms_fingerprint = $6, agreement = $7::jsonb,
+                acceptance_deadline = ${TS(8)}, funding_deadline = NULL, updated_at = ${TS(9)} WHERE id = $1`,
+        [
+          deal.id,
+          state,
+          input.terms.category,
+          assessed.value.price.amount.toString(),
+          changed.value.version,
+          changed.value.fingerprint,
+          JSON.stringify(changed.value),
+          acceptanceDeadline(rules.value, now),
+          now,
+        ],
+      );
+      const saved: DealRow = {
+        ...deal,
+        state,
+        agreement: changed.value,
+        terms_version: changed.value.version,
+        acceptance_deadline: String(acceptanceDeadline(rules.value, now)),
+        funding_deadline: null,
+      };
+      await storeVersion(tx, ctx, deal.id, changed.value, input.terms, assessed.value, side, input.reason);
+      await recordEvidence(tx, ctx, saved, side, actor, "proposed", null);
+      return ok(await view(tx, saved, side));
+    }),
+  );
+}
+
+/* ---- Reading ---- */
+
+/** A deal as one of its two parties sees it. */
+export async function getDeal(ctx: Context, actor: Actor, dealId: string): Promise<Result<DealView, DealError>> {
+  const deal = await loadDeal(ctx.pool, ctx, dealId, false);
+  const side = deal === null ? null : sideOf(deal, actor);
+  if (deal === null || side === null) return err({ code: "NOT_FOUND" });
+  return ok(await view(ctx.pool, deal, side));
+}
+
+export type AgreementRecord = {
+  readonly dealId: string;
+  readonly versions: readonly {
+    readonly version: number;
+    readonly fingerprint: string;
+    readonly document: Json;
+    readonly quote: QuoteView;
+    readonly proposedBy: Side;
+    readonly reason: string;
+    readonly at: number;
+  }[];
+  readonly evidence: readonly {
+    readonly version: number;
+    readonly fingerprint: string;
+    readonly side: Side;
+    readonly userId: string;
+    readonly level: Level;
+    readonly action: string;
+    readonly point: KeyPoint | null;
+    readonly at: number;
+  }[];
+  readonly events: readonly { readonly event: string; readonly from: DealState; readonly to: DealState; readonly actor: string; readonly at: number }[];
+};
+
+/**
+ * The full record of how a deal was agreed, for staff handling a case: every version of the terms,
+ * who confirmed which point and accepted which version, and every state change, oldest first.
+ * The caller must already have checked that the staff member may see it.
+ */
+export async function getAgreementRecord(ctx: Context, dealId: string): Promise<Result<AgreementRecord, DealError>> {
+  const deal = await loadDeal(ctx.pool, ctx, dealId, false);
+  if (deal === null) return err({ code: "NOT_FOUND" });
+  const versions = await ctx.pool.query(
+    `SELECT version, fingerprint, document, quote, proposed_by AS "proposedBy", reason, ${MS("created_at")} AS at FROM app.deal_terms WHERE deal_id = $1 ORDER BY version`,
+    [dealId],
+  );
+  const evidence = await ctx.pool.query(
+    `SELECT version, fingerprint, side, user_id AS "userId", level, action, point, ${MS("at")} AS at FROM app.agreement_evidence WHERE deal_id = $1 ORDER BY id`,
+    [dealId],
+  );
+  const events = await ctx.pool.query(
+    `SELECT event, from_state AS "from", to_state AS "to", actor, ${MS("at")} AS at FROM app.deal_events WHERE deal_id = $1 ORDER BY id`,
+    [dealId],
+  );
+  const timed = <T>(rows: readonly unknown[]): T[] => rows.map((row) => ({ ...(row as object), at: Number((row as { at: string }).at) }) as T);
+  return ok({ dealId, versions: timed(versions.rows), evidence: timed(evidence.rows), events: timed(events.rows) });
+}

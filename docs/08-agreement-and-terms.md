@@ -131,3 +131,23 @@ Whether this record is sufficient evidence of a binding agreement under the Elec
 - Generated sentences have tests in every supported language for every template and delivery method.
 - Acceptance must be impossible through the API unless every key point for that version has a confirmation record.
 - A payment session cannot be created unless both parties have accepted the current version.
+
+## How this is built so far
+
+The agreement step is working code in `apps/api/src/deals` (`terms.ts`, `agreement-flow.ts`), tested on a real PostgreSQL.
+
+| Rule in this document                           | How the code enforces it                                                                                                                   |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| Terms are data, not free text                   | A fixed set of fields with length limits; anything extra is dropped before the fingerprint is taken                                        |
+| Both sides accept exactly the same text         | The fingerprint is the SHA-256 of the canonical terms; an acceptance is stored against that fingerprint                                    |
+| Accept is locked until six points are confirmed | The accept action is refused and names the points still missing                                                                            |
+| A change voids the old version                  | A new version resets the other side's confirmations and acceptance; the asker's acceptance is recorded                                     |
+| No payment before agreement                     | The holding the buyer pays into is created only when both sides have accepted the same version                                             |
+| No change after money arrives                   | A change is refused unless the holding is still unpaid; an unpaid holding of the old version is closed                                     |
+| What was agreed can be proven                   | Every version, confirmation, acceptance, state change and limit decision is stored; the application cannot edit or delete them             |
+| Staff see the agreement in a case               | One read returns every version with its reason, every confirmation and acceptance with the person's level and time, and every state change |
+| A repeated request does nothing twice           | Every action carries an idempotency key and locks the deal while it runs                                                                   |
+
+Limits are checked when a deal is proposed and again when its terms change. Days and months are counted by the clock in Addis Ababa. Whether monthly limits follow the Gregorian or the Ethiopian month is **[Counsel]**; the code uses the Gregorian month for now. Two deals sent at the same moment cannot both slip under one limit.
+
+Not built yet: the plain-words text and what-happens-if table stored in the language each side saw; the step-up method, device and IP address on each acceptance (these arrive with sign-in); the downloadable agreement record with its QR code; declining a proposal; expiry of an unanswered proposal.

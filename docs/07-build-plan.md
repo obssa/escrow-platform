@@ -30,17 +30,17 @@ Each release ends with something that works and a gate that must pass before the
 
 ## R1 steps (one pull request each, merged when CI is green)
 
-| #   | Step                                                                                                                                                              | State         |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| 1   | Monorepo scaffold: workspace packages, strict TypeScript, Vitest; CI gains type check and unit tests                                                              | Done          |
-| 2   | `packages/domain`: the `Money` type with property tests                                                                                                           | Done          |
-| 3   | `packages/domain`: state machines as transition tables with model-based tests, including the agreement steps                                                      | Done          |
-| 4   | Rules engine: versioned rule sets and decision records                                                                                                            | Done          |
-| 5   | `packages/ledger`: journal, postings and the six checks on real PostgreSQL                                                                                        | Done          |
-| 6   | `packages/payments`: provider interface and simulator with fault modes                                                                                            | Done          |
-| 7   | API skeleton: one deal from proposal to release, with idempotency, outbox and inbox. In three parts: (a) database plumbing, (b) the deal flow, (c) the HTTP layer | Part (a) done |
-| 8   | Technical tests: durable workflows, front-end framework; each ends in a decision record                                                                           | Not started   |
-| 9   | First real screens from the prototype's tokens; race tests; first load run                                                                                        | Not started   |
+| #   | Step                                                                                                                                                                                                      | State                   |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| 1   | Monorepo scaffold: workspace packages, strict TypeScript, Vitest; CI gains type check and unit tests                                                                                                      | Done                    |
+| 2   | `packages/domain`: the `Money` type with property tests                                                                                                                                                   | Done                    |
+| 3   | `packages/domain`: state machines as transition tables with model-based tests, including the agreement steps                                                                                              | Done                    |
+| 4   | Rules engine: versioned rule sets and decision records                                                                                                                                                    | Done                    |
+| 5   | `packages/ledger`: journal, postings and the six checks on real PostgreSQL                                                                                                                                | Done                    |
+| 6   | `packages/payments`: provider interface and simulator with fault modes                                                                                                                                    | Done                    |
+| 7   | API skeleton: one deal from proposal to release, with idempotency, outbox and inbox. In parts: (a) database plumbing, (b1) agreement, (b2) funding, (b3) delivery, release and payout, (c) the HTTP layer | Parts (a) and (b1) done |
+| 8   | Technical tests: durable workflows, front-end framework; each ends in a decision record                                                                                                                   | Not started             |
+| 9   | First real screens from the prototype's tokens; race tests; first load run                                                                                                                                | Not started             |
 
 ## Technical tests that gate later features
 
