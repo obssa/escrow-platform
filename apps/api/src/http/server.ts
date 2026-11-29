@@ -4,8 +4,17 @@ import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
-import { liftRefundHold, requeueRefund } from "../deals/refund-flow.js";
-import { acceptDelivery, approvePayout, liftPayoutHold, markDelivered, type ReleaseContext, requeuePayout, switchPayouts } from "../deals/release-flow.js";
+import { liftRefundHold, requeueRefund, resolveRefundHoldAsMade } from "../deals/refund-flow.js";
+import {
+  acceptDelivery,
+  approvePayout,
+  liftPayoutHold,
+  markDelivered,
+  type ReleaseContext,
+  requeuePayout,
+  resolvePayoutHoldAsMade,
+  switchPayouts,
+} from "../deals/release-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
@@ -293,6 +302,25 @@ export const routes: readonly Route[] = [
     permission: "transfer.lift_hold",
     idempotent: true,
     handle: async (call) => answer(await liftRefundHold(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, refundId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/payouts/:id/resolve-hold",
+    summary:
+      "Resolve a hold the other way: the provider confirms the earlier attempt paid the seller, and the later one was never made. The payout is booked as paid once.",
+    access: "staff",
+    permission: "transfer.lift_hold",
+    idempotent: true,
+    handle: async (call) => answer(await resolvePayoutHoldAsMade(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/refunds/:id/resolve-hold",
+    summary: "The same for a refund: the provider confirms the earlier attempt gave the money back, and the later one was never made.",
+    access: "staff",
+    permission: "transfer.lift_hold",
+    idempotent: true,
+    handle: async (call) => answer(await resolveRefundHoldAsMade(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, refundId: id(call) })),
   },
   {
     method: "POST",

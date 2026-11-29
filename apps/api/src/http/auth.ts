@@ -29,7 +29,7 @@ export const STAFF_PERMISSIONS = {
   "payout.requeue": ["administrator", "finance"],
   /** Send a refund again after fixing what stopped it. */
   "refund.requeue": ["administrator", "finance"],
-  /** Lift the hold on a payout or refund once the provider no longer says an earlier attempt was made. */
+  /** Lift or resolve the hold on a payout or refund, once reconciled with the provider. */
   "transfer.lift_hold": ["administrator", "finance"],
 } as const satisfies Record<string, readonly StaffRole[]>;
 

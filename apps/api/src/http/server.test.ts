@@ -302,6 +302,11 @@ describe("who may do what", () => {
     const notHeld = await lift("payouts", payoutId, "staff_1:finance");
     expect([notHeld.status, notHeld.body.code]).toEqual([409, "NOT_HELD"]);
     expect((await lift("refunds", crypto.randomUUID(), "staff_1:finance")).status).toBe(404);
+    // Resolving a hold as made: the same people, and only on one that is held.
+    const resolve = (kind: string, target: string, staff: string) => call("POST", `/v1/staff/${kind}/${target}/resolve-hold`, { staff, key: key() });
+    expect((await resolve("payouts", payoutId, "staff_2:support")).status).toBe(403);
+    expect((await resolve("payouts", payoutId, "staff_1:finance")).body.code).toBe("NOT_HELD");
+    expect((await resolve("refunds", crypto.randomUUID(), "staff_1:finance")).status).toBe(404);
     expect((await call("POST", `/v1/staff/payouts/${payoutId}/lift-hold`, { staff: "staff_1:finance" })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
   });
 

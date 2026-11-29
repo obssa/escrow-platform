@@ -147,8 +147,13 @@ export async function expireOverdueDeals(ctx: FundingContext, limit: number, onE
       onError?.(error);
       tally.error += 1;
       // Looked at again later, so a deal that keeps failing never holds up the others; reported if it goes on.
-      await ctx.pool.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [row.id, now + LOOK_AGAIN_MS]);
-      await reportIfLong(ctx.pool, ctx, row.id, now, "EXPIRY_FAILING");
+      try {
+        await ctx.pool.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [row.id, now + LOOK_AGAIN_MS]);
+        await reportIfLong(ctx.pool, ctx, row.id, now, "EXPIRY_FAILING");
+      } catch (second) {
+        // The database itself is failing: told once more, and the pass goes on to the next deal.
+        onError?.(second);
+      }
     }
   }
   return tally;
