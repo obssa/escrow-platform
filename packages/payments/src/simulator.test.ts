@@ -1,0 +1,374 @@
+import { type Currency, MAX_AMOUNT, type Money, unwrap } from "@escrow/domain";
+import { beforeEach, describe, expect, it } from "vitest";
+import type { Destination } from "./provider.js";
+import { sign, signatureMatches } from "./signature.js";
+import { SIGNATURE_HEADER, Simulator } from "./simulator.js";
+
+const santim = (amount: bigint): Money => ({ amount, currency: "ETB" });
+const birr = (amount: bigint): Money => santim(amount * 100n);
+const foreign: Money = { amount: 500n, currency: "USD" as Currency };
+const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
+
+const SECRET = "test-secret";
+const DAY_1 = Date.UTC(2026, 10, 29, 9, 0, 0);
+const seller: Destination = { kind: "bank", institution: "cbe", accountNumber: "1000123", accountName: "Abebe Kebede" };
+
+let now = DAY_1;
+let sim: Simulator;
+
+beforeEach(() => {
+  now = DAY_1;
+  sim = new Simulator({ secret: SECRET, now: () => now, accountNames: { "1000123": "ABEBE KEBEDE" } });
+});
+
+const open = async (reference = "pay_1", amount = birr(10_000n)) =>
+  unwrap(await sim.createCollection({ reference, amount, description: "Phone", expiresAt: DAY_1 + 3_600_000 }));
+const balance = async (): Promise<bigint> => unwrap(await sim.getBalance()).available.amount;
+
+describe("signatures", () => {
+  it("accepts only the signature of exactly these bytes", () => {
+    const body = bytes('{"a":1}');
+    const good = sign(SECRET, body);
+    expect(good).toMatch(/^[0-9a-f]{64}$/);
+    expect(signatureMatches(SECRET, body, good)).toBe(true);
+    expect(signatureMatches(SECRET, bytes('{"a": 1}'), good)).toBe(false);
+    expect(signatureMatches("other", body, good)).toBe(false);
+    expect(signatureMatches(SECRET, body, undefined)).toBe(false);
+    expect(signatureMatches(SECRET, body, "")).toBe(false);
+    expect(signatureMatches(SECRET, body, good.toUpperCase())).toBe(false);
+    expect(signatureMatches(SECRET, body, `${good}00`)).toBe(false);
+  });
+});
+
+describe("collecting a payment", () => {
+  it("opens a payment that waits for the customer", async () => {
+    const session = await open();
+    expect(session).toEqual({
+      reference: "pay_1",
+      providerReference: "simcol_1",
+      checkoutUrl: "https://pay.simulator.invalid/simcol_1",
+      expiresAt: DAY_1 + 3_600_000,
+    });
+    expect(unwrap(await sim.verifyCollection("pay_1"))).toEqual({
+      reference: "pay_1",
+      providerReference: "simcol_1",
+      state: "pending",
+      requested: birr(10_000n),
+      paid: santim(0n),
+      charge: santim(0n),
+    });
+    expect(sim.code).toBe("sim");
+  });
+
+  it("opening the same reference again returns the same payment, and a different amount is refused", async () => {
+    const first = await open();
+    expect(await open()).toEqual(first);
+    const other = await sim.createCollection({ reference: "pay_1", amount: birr(9_000n), description: "Phone", expiresAt: DAY_1 + 1 });
+    expect(other).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
+  });
+
+  it("when the customer pays, the provider keeps its charge and the rest reaches our balance", async () => {
+    await open();
+    expect(sim.customerPays("pay_1")).toEqual({ ok: true, value: "succeeded" });
+    const status = unwrap(await sim.verifyCollection("pay_1"));
+    expect(status.state).toBe("succeeded");
+    expect(status.paid).toEqual(birr(10_000n));
+    expect(status.charge).toEqual(birr(150n));
+    expect(await balance()).toBe(985_000n);
+  });
+
+  it("uses the charge and the code it is given", async () => {
+    const other = new Simulator({ secret: SECRET, now: () => now, code: "bank-x", collectionChargeBps: 0n, transferCharge: birr(5n) });
+    unwrap(await other.createCollection({ reference: "p", amount: birr(100n), description: "", expiresAt: DAY_1 + 1_000 }));
+    other.customerPays("p");
+    expect(other.code).toBe("bank-x");
+    expect(unwrap(await other.getBalance()).available).toEqual(birr(100n));
+    const sent = unwrap(await other.createTransfer({ reference: "po", amount: birr(50n), destination: seller }));
+    expect(sent.charge).toEqual(birr(5n));
+    expect(unwrap(await other.getBalance()).available).toEqual(birr(45n));
+    expect(await other.resolveAccountName(seller)).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
+  it("a customer can pay only once, only in the right currency, and only an open payment", async () => {
+    await open();
+    expect(sim.customerPays("pay_1", foreign)).toEqual({ ok: false, error: { code: "REJECTED", reason: "wrong currency" } });
+    sim.customerPays("pay_1");
+    expect(sim.customerPays("pay_1")).toEqual({ ok: false, error: { code: "REJECTED", reason: "the payment is succeeded" } });
+    expect(sim.customerFails("pay_1")).toEqual({ ok: false, error: { code: "REJECTED", reason: "the payment is succeeded" } });
+    expect(sim.customerPays("nope")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(sim.customerFails("nope")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await sim.verifyCollection("nope")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await balance()).toBe(985_000n);
+  });
+
+  it("a payment the customer gives up on is failed, and nothing arrives", async () => {
+    await open();
+    expect(sim.customerFails("pay_1")).toEqual({ ok: true, value: "failed" });
+    expect(unwrap(await sim.verifyCollection("pay_1")).state).toBe("failed");
+    expect(await balance()).toBe(0n);
+  });
+
+  it("a payment expires at its time, and cannot be paid after that", async () => {
+    await open();
+    now = DAY_1 + 3_600_000;
+    expect(unwrap(await sim.verifyCollection("pay_1")).state).toBe("expired");
+    expect(sim.customerPays("pay_1")).toEqual({ ok: false, error: { code: "REJECTED", reason: "the payment is expired" } });
+
+    await open("pay_2");
+    now += 3_600_000;
+    expect(sim.customerPays("pay_2")).toEqual({ ok: false, error: { code: "REJECTED", reason: "the payment is expired" } });
+  });
+});
+
+describe("callbacks", () => {
+  it("sends one signed callback that says only which reference to look at", async () => {
+    await open();
+    sim.customerPays("pay_1");
+    const [callback, ...rest] = sim.takeDueCallbacks();
+    expect(rest).toEqual([]);
+    if (callback === undefined) throw new Error("no callback");
+    expect(JSON.parse(new TextDecoder().decode(callback.rawBody))).toEqual({ event_id: "simevt_2", kind: "collection", reference: "pay_1" });
+    expect(sim.parseCallback(callback.rawBody, callback.headers)).toEqual({ ok: true, value: { eventId: "simevt_2", kind: "collection", reference: "pay_1" } });
+    expect(sim.takeDueCallbacks()).toEqual([]);
+  });
+
+  it("refuses a callback that is forged, altered or unsigned", async () => {
+    await open();
+    sim.customerPays("pay_1");
+    const [genuine] = sim.takeDueCallbacks();
+    if (genuine === undefined) throw new Error("no callback");
+    const bad = { ok: false, error: { code: "BAD_SIGNATURE" } };
+
+    const forged = sim.forgeCallback("collection", "pay_1");
+    expect(sim.parseCallback(forged.rawBody, forged.headers)).toEqual(bad);
+    const guessedWell = sim.forgeCallback("collection", "pay_1", SECRET);
+    expect(sim.parseCallback(guessedWell.rawBody, guessedWell.headers).ok).toBe(true);
+
+    const altered = bytes(new TextDecoder().decode(genuine.rawBody).replace("pay_1", "pay_2"));
+    expect(sim.parseCallback(altered, genuine.headers)).toEqual(bad);
+    expect(sim.parseCallback(genuine.rawBody, {})).toEqual(bad);
+    // The same content with different spacing is different bytes, so it is refused.
+    expect(sim.parseCallback(bytes(`${new TextDecoder().decode(genuine.rawBody)} `), genuine.headers)).toEqual(bad);
+  });
+
+  it("refuses a correctly signed callback it cannot read", () => {
+    const signed = (body: Uint8Array) => sim.parseCallback(body, { [SIGNATURE_HEADER]: sign(SECRET, body) });
+    const malformed = { ok: false, error: { code: "MALFORMED" } };
+    expect(signed(bytes("not json"))).toEqual(malformed);
+    expect(signed(bytes("null"))).toEqual(malformed);
+    expect(signed(new Uint8Array([0xff, 0xfe, 0xfd]))).toEqual(malformed);
+    expect(signed(bytes('{"event_id":"e","kind":"collection"}'))).toEqual(malformed);
+    expect(signed(bytes('{"event_id":7,"kind":"collection","reference":"r"}'))).toEqual(malformed);
+    expect(signed(bytes('{"event_id":"e","kind":"gift","reference":"r"}'))).toEqual(malformed);
+    expect(signed(bytes('{"event_id":"e","kind":"refund","reference":"r"}'))).toEqual({ ok: true, value: { eventId: "e", kind: "refund", reference: "r" } });
+  });
+
+  it("fault: a late callback arrives only after its delay", async () => {
+    sim.faults.callback = "late";
+    sim.faults.lateByMs = 5_000;
+    await open();
+    sim.customerPays("pay_1");
+    expect(sim.takeDueCallbacks()).toEqual([]);
+    expect(sim.pendingCallbacks).toBe(1);
+    now += 4_999;
+    expect(sim.takeDueCallbacks()).toEqual([]);
+    now += 1;
+    expect(sim.takeDueCallbacks()).toHaveLength(1);
+    expect(sim.pendingCallbacks).toBe(0);
+  });
+
+  it("fault: a duplicate callback arrives three times with the same event id", async () => {
+    sim.faults.callback = "duplicate";
+    await open();
+    sim.customerPays("pay_1");
+    const ids = sim.takeDueCallbacks().map((c) => unwrap(sim.parseCallback(c.rawBody, c.headers)).eventId);
+    expect(ids).toEqual(["simevt_2", "simevt_2", "simevt_2"]);
+  });
+
+  it("fault: a lost callback never arrives, but the provider still knows the payment", async () => {
+    sim.faults.callback = "lost";
+    await open();
+    sim.customerPays("pay_1");
+    now += 86_400_000;
+    expect(sim.takeDueCallbacks()).toEqual([]);
+    expect(unwrap(await sim.verifyCollection("pay_1")).state).toBe("succeeded");
+  });
+
+  it("hands over callbacks oldest first", async () => {
+    await open("pay_a");
+    await open("pay_b");
+    sim.faults.callback = "late";
+    sim.customerPays("pay_a");
+    sim.faults.callback = "normal";
+    sim.customerFails("pay_b");
+    now += 60_000;
+    const order = sim.takeDueCallbacks().map((c) => unwrap(sim.parseCallback(c.rawBody, c.headers)).reference);
+    expect(order).toEqual(["pay_b", "pay_a"]);
+  });
+});
+
+describe("paying out and refunding", () => {
+  beforeEach(async () => {
+    await open();
+    sim.customerPays("pay_1");
+    sim.takeDueCallbacks();
+  });
+
+  it("a payout leaves the balance at once and is confirmed when the provider processes it", async () => {
+    const sent = unwrap(await sim.createTransfer({ reference: "po_1", amount: birr(9_655n), destination: seller }));
+    expect(sent).toEqual({ reference: "po_1", providerReference: "simout_3", state: "pending", amount: birr(9_655n), charge: santim(0n), failureReason: null });
+    expect(await balance()).toBe(19_500n);
+    expect(sim.processOutgoing()).toBe(1);
+    expect(unwrap(await sim.verifyTransfer("po_1")).state).toBe("succeeded");
+    expect(sim.processOutgoing()).toBe(0);
+    const [callback] = sim.takeDueCallbacks();
+    if (callback === undefined) throw new Error("no callback");
+    expect(unwrap(sim.parseCallback(callback.rawBody, callback.headers))).toMatchObject({ kind: "transfer", reference: "po_1" });
+  });
+
+  it("the same payout reference sent twice pays once", async () => {
+    const first = unwrap(await sim.createTransfer({ reference: "po_1", amount: birr(1_000n), destination: seller }));
+    const again = unwrap(await sim.createTransfer({ reference: "po_1", amount: birr(1_000n), destination: seller }));
+    expect(again).toEqual(first);
+    expect(await balance()).toBe(885_000n);
+    expect(await sim.createTransfer({ reference: "po_1", amount: birr(2_000n), destination: seller })).toEqual({
+      ok: false,
+      error: { code: "REFERENCE_REUSED" },
+    });
+    expect(await sim.createRefund({ reference: "po_1", collectionReference: "pay_1", amount: birr(1_000n) })).toEqual({
+      ok: false,
+      error: { code: "REFERENCE_REUSED" },
+    });
+  });
+
+  it("refuses a payout larger than the balance, or one it cannot add up", async () => {
+    expect(await sim.createTransfer({ reference: "po_big", amount: birr(9_851n), destination: seller })).toEqual({
+      ok: false,
+      error: { code: "INSUFFICIENT_BALANCE" },
+    });
+    expect(await sim.createTransfer({ reference: "po_usd", amount: foreign, destination: seller })).toEqual({
+      ok: false,
+      error: { code: "REJECTED", reason: "the amount is not valid" },
+    });
+    const charging = new Simulator({ secret: SECRET, now: () => now, transferCharge: santim(MAX_AMOUNT) });
+    expect(await charging.createTransfer({ reference: "po", amount: santim(1n), destination: seller })).toEqual({
+      ok: false,
+      error: { code: "REJECTED", reason: "the amount is not valid" },
+    });
+    expect(await sim.verifyTransfer("po_big")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await balance()).toBe(985_000n);
+  });
+
+  it("fault: a failed payout puts the money back", async () => {
+    sim.faults.transfers = "fail";
+    unwrap(await sim.createTransfer({ reference: "po_1", amount: birr(9_000n), destination: seller }));
+    expect(await balance()).toBe(85_000n);
+    sim.processOutgoing();
+    expect(unwrap(await sim.verifyTransfer("po_1"))).toMatchObject({ state: "failed", failureReason: "the receiving bank refused it" });
+    expect(await balance()).toBe(985_000n);
+  });
+
+  it("fault: a payout can stay pending for as long as the test wants", async () => {
+    sim.faults.transfers = "stay_pending";
+    unwrap(await sim.createTransfer({ reference: "po_1", amount: birr(9_000n), destination: seller }));
+    expect(sim.processOutgoing()).toBe(0);
+    expect(unwrap(await sim.verifyTransfer("po_1")).state).toBe("pending");
+    sim.faults.transfers = "succeed";
+    expect(sim.processOutgoing()).toBe(1);
+  });
+
+  it("a refund comes out of our balance, and the provider does not give its charge back", async () => {
+    const refund = unwrap(await sim.createRefund({ reference: "rf_1", collectionReference: "pay_1", amount: birr(9_850n) }));
+    expect(refund.charge).toEqual(santim(0n));
+    expect(await balance()).toBe(0n);
+    // The customer paid 10,000.00 but only 9,850.00 reached us: refunding all of it needs our own money.
+    expect(await sim.createRefund({ reference: "rf_2", collectionReference: "pay_1", amount: birr(150n) })).toEqual({
+      ok: false,
+      error: { code: "INSUFFICIENT_BALANCE" },
+    });
+    sim.topUp(birr(150n));
+    unwrap(await sim.createRefund({ reference: "rf_2", collectionReference: "pay_1", amount: birr(150n) }));
+    sim.processOutgoing();
+    expect(unwrap(await sim.verifyRefund("rf_1")).state).toBe("succeeded");
+    expect(await sim.verifyRefund("po_x")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await sim.verifyTransfer("rf_1")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
+  it("refuses a refund of more than was paid, of an unpaid payment, or of an unknown one", async () => {
+    sim.topUp(birr(50_000n));
+    const tooMuch = { ok: false, error: { code: "REJECTED", reason: "more than was paid" } };
+    expect(await sim.createRefund({ reference: "rf_1", collectionReference: "pay_1", amount: birr(10_001n) })).toEqual(tooMuch);
+    expect(await sim.createRefund({ reference: "rf_1", collectionReference: "pay_1", amount: foreign })).toEqual(tooMuch);
+    unwrap(await sim.createRefund({ reference: "rf_1", collectionReference: "pay_1", amount: birr(6_000n) }));
+    expect(await sim.createRefund({ reference: "rf_2", collectionReference: "pay_1", amount: birr(4_001n) })).toEqual(tooMuch);
+    // Asking again for a refund already started returns it, even though the payment is now partly refunded.
+    expect(unwrap(await sim.createRefund({ reference: "rf_1", collectionReference: "pay_1", amount: birr(6_000n) })).state).toBe("pending");
+
+    await open("pay_2");
+    expect(await sim.createRefund({ reference: "rf_3", collectionReference: "pay_2", amount: birr(1n) })).toEqual({
+      ok: false,
+      error: { code: "REJECTED", reason: "the payment was not completed" },
+    });
+    expect(await sim.createRefund({ reference: "rf_4", collectionReference: "nope", amount: birr(1n) })).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
+  it("fault: a failed refund puts the money back and the payment can be refunded again", async () => {
+    sim.topUp(birr(150n));
+    sim.faults.transfers = "fail";
+    unwrap(await sim.createRefund({ reference: "rf_1", collectionReference: "pay_1", amount: birr(10_000n) }));
+    sim.processOutgoing();
+    expect(unwrap(await sim.verifyRefund("rf_1")).state).toBe("failed");
+    expect(await balance()).toBe(1_000_000n);
+    sim.faults.transfers = "succeed";
+    unwrap(await sim.createRefund({ reference: "rf_2", collectionReference: "pay_1", amount: birr(10_000n) }));
+    expect(sim.processOutgoing()).toBe(1);
+    expect(await balance()).toBe(0n);
+  });
+});
+
+describe("outages, reports and the name check", () => {
+  it("fault: during an outage nothing happens and the caller is told to ask again", async () => {
+    sim.faults.outages = 2;
+    const input = { reference: "pay_1", amount: birr(100n), description: "", expiresAt: DAY_1 + 1_000 };
+    expect(await sim.createCollection(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await sim.verifyCollection("pay_1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await sim.verifyCollection("pay_1")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(sim.faults.outages).toBe(0);
+  });
+
+  it("fault: the answer is lost but the payout was made, and asking again does not pay twice", async () => {
+    sim.topUp(birr(1_000n));
+    sim.faults.outages = 1;
+    sim.faults.outageAfterEffect = true;
+    const input = { reference: "po_1", amount: birr(400n), destination: seller };
+    expect(await sim.createTransfer(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await balance()).toBe(60_000n);
+    expect(unwrap(await sim.createTransfer(input)).state).toBe("pending");
+    expect(await balance()).toBe(60_000n);
+  });
+
+  it("reports each completed movement on the day it happened", async () => {
+    await open();
+    sim.customerPays("pay_1");
+    unwrap(await sim.createTransfer({ reference: "po_1", amount: birr(5_000n), destination: seller }));
+    now += 86_400_000;
+    sim.processOutgoing();
+    unwrap(await sim.createRefund({ reference: "rf_1", collectionReference: "pay_1", amount: birr(100n) }));
+    sim.processOutgoing();
+
+    expect(unwrap(await sim.fetchSettlementReport("2026-11-29"))).toEqual([
+      { kind: "collection", reference: "pay_1", providerReference: "simcol_1", amount: birr(10_000n), charge: birr(150n), at: DAY_1 },
+    ]);
+    const nextDay = unwrap(await sim.fetchSettlementReport("2026-11-30"));
+    expect(nextDay.map((line) => [line.kind, line.reference, line.amount.amount])).toEqual([
+      ["transfer", "po_1", 500_000n],
+      ["refund", "rf_1", 10_000n],
+    ]);
+    expect(unwrap(await sim.fetchSettlementReport("2026-12-01"))).toEqual([]);
+  });
+
+  it("gives the name the bank holds for an account, when it knows it", async () => {
+    expect(await sim.resolveAccountName(seller)).toEqual({ ok: true, value: "ABEBE KEBEDE" });
+    expect(await sim.resolveAccountName({ ...seller, accountNumber: "999" })).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+});

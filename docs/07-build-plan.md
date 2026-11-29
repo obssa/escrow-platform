@@ -37,7 +37,7 @@ Each release ends with something that works and a gate that must pass before the
 | 3   | `packages/domain`: state machines as transition tables with model-based tests, including the agreement steps | Done        |
 | 4   | Rules engine: versioned rule sets and decision records                                                       | Done        |
 | 5   | `packages/ledger`: journal, postings and the six checks on real PostgreSQL                                   | Done        |
-| 6   | `packages/payments`: provider interface and simulator with fault modes                                       | Not started |
+| 6   | `packages/payments`: provider interface and simulator with fault modes                                       | Done        |
 | 7   | API skeleton: one deal from proposal to release, with idempotency, outbox and inbox                          | Not started |
 | 8   | Technical tests: durable workflows, front-end framework; each ends in a decision record                      | Not started |
 | 9   | First real screens from the prototype's tokens; race tests; first load run                                   | Not started |
