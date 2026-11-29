@@ -17,6 +17,7 @@ import {
   unwrap,
 } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
+import { closeWorkFor } from "../backoffice/work.js";
 import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
@@ -177,6 +178,7 @@ export async function decideDispute(ctx: ReleaseContext, operatorId: string, inp
       await recordDecision(tx, deal.id, record, now);
       // Both sides are to be told the decision and its reasons, and until when they may appeal.
       await publish(tx, ctx.mode, "dispute.decided", { dealId: deal.id, disputeId: dispute.id, outcome: input.outcome });
+      await closeWorkFor(tx, ctx, { topic: "dispute.review_needed", key: "disputeId", subject: dispute.id, staffId: operatorId, note: "Decided the dispute." });
       return ok({ disputeId: dispute.id, state, outcome: input.outcome, appealUntil: decision.appealUntil });
     }),
   );
@@ -341,6 +343,13 @@ export async function decideAppealFinally(ctx: ReleaseContext, operatorId: strin
       );
       const final = unwrap(transition(disputeMachine, "APPEALED", "final_decision", "operator"));
       await recordDisputeEvent(tx, ctx, dispute.id, "final_decision", "APPEALED", final, "operator", operatorId);
+      await closeWorkFor(tx, ctx, {
+        topic: "dispute.appealed",
+        key: "disputeId",
+        subject: dispute.id,
+        staffId: operatorId,
+        note: "Decided the appeal finally.",
+      });
       // The record (rows only added) keeps the whole decision, the note both sides read included.
       const record = { ...decision, decided: { outcome: input.outcome, deciding: input.deciding, reason: input.reason, note, by: operatorId } };
       await recordDecision(tx, deal.id, record, now);

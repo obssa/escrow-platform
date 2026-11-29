@@ -58,7 +58,8 @@ export async function loader({ request, params }: { request: Request; params: { 
     throw data(problemMessage(deal.problem.code), { status: deal.problem.status });
   }
   const keys = Object.fromEntries(FORMS.map((name) => [name, randomUUID()])) as Record<(typeof FORMS)[number], string>;
-  return { deal: deal.value, keys, userId };
+  // The server's time, so deadlines on the page do not depend on the clock of the device that shows it.
+  return { deal: deal.value, keys, userId, now: Date.now() };
 }
 
 interface Payment {
@@ -184,7 +185,7 @@ function When({ at }: { readonly at: number }) {
 }
 
 /** What happens next, for this side, in this state. */
-function Next({ deal }: { readonly deal: DealView }) {
+function Next({ deal, now }: { readonly deal: DealView; readonly now: number }) {
   const buyer = deal.yourSide === "buyer";
   switch (deal.state) {
     case "PROPOSED":
@@ -255,7 +256,7 @@ function Next({ deal }: { readonly deal: DealView }) {
     case "DISPUTED":
       switch (deal.dispute?.state) {
         case "NEGOTIATING":
-          if (Date.now() >= deal.dispute.negotiationEndsAt) return <p>The money is frozen. The time to agree is over: a case handler takes the case now.</p>;
+          if (now >= deal.dispute.negotiationEndsAt) return <p>The money is frozen. The time to agree is over: a case handler takes the case now.</p>;
           return (
             <p>
               The money is frozen. You can agree an outcome together until <When at={deal.dispute.negotiationEndsAt} />; after that a case handler decides.
@@ -264,7 +265,7 @@ function Next({ deal }: { readonly deal: DealView }) {
         case "IN_REVIEW":
           return <p>The money is frozen. A case handler is deciding, using the agreed terms and what you both said.</p>;
         case "DECIDED":
-          if (Date.now() >= (deal.dispute.decision?.appealUntil ?? 0))
+          if (deal.dispute.decision !== null && now >= deal.dispute.decision.appealUntil)
             return <p>A case handler has decided, and the time to appeal is over: the decision is being carried out.</p>;
           return (
             <p>
@@ -309,7 +310,7 @@ function useWaitForPayment(waiting: boolean) {
 }
 
 export default function DealPage() {
-  const { deal, keys } = useLoaderData<typeof loader>();
+  const { deal, keys, now } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const navigation = useNavigation();
   const busy = navigation.state !== "idle";
@@ -353,7 +354,7 @@ export default function DealPage() {
         <p className="where">{where}</p>
         <div className="next">
           <p className="eyebrow">What happens next</p>
-          <Next deal={deal} />
+          <Next deal={deal} now={now} />
         </div>
       </section>
 
@@ -372,7 +373,9 @@ export default function DealPage() {
         </div>
       ) : null}
 
-      {deal.dispute !== null && (deal.state === "DISPUTED" || deal.dispute.state === "CLOSED") ? <DisputeCard deal={deal} keys={keys} busy={busy} /> : null}
+      {deal.dispute !== null && (deal.state === "DISPUTED" || deal.dispute.state === "CLOSED") ? (
+        <DisputeCard deal={deal} keys={keys} busy={busy} now={now} />
+      ) : null}
 
       {/* The other side asked to cancel: a decision for this person, so it comes first. */}
       {theyAsked ? (
@@ -654,7 +657,7 @@ export default function DealPage() {
       )}
 
       {/* Reporting a problem freezes the money: never the main action, and it says so first. */}
-      {canReport(deal) ? <ReportProblem deal={deal} keyValue={keys.openDispute} busy={busy} /> : null}
+      {canReport(deal, now) ? <ReportProblem deal={deal} keyValue={keys.openDispute} busy={busy} /> : null}
 
       {/* Cancelling is never the main action: folded away until asked for. */}
       {deal.state === "PROPOSED" || deal.state === "AGREED" ? (
@@ -695,11 +698,11 @@ export default function DealPage() {
 }
 
 /** Whether this side may report a problem now. The API decides; this only keeps the form away where it would be refused. */
-function canReport(deal: DealView): boolean {
+function canReport(deal: DealView, now: number): boolean {
   if (deal.dispute !== null && deal.dispute.state !== "CLOSED" && deal.dispute.state !== "WITHDRAWN") return false;
   if (["ACTIVE", "DELIVERED", "RETURNING"].includes(deal.state)) return true;
   // While checking, the buyer; after the checking time, where the money is not released by itself, either side.
-  return deal.state === "INSPECTING" && (deal.yourSide === "buyer" || (deal.inspectionEndsAt !== null && Date.now() >= deal.inspectionEndsAt));
+  return deal.state === "INSPECTING" && (deal.yourSide === "buyer" || (deal.inspectionEndsAt !== null && now >= deal.inspectionEndsAt));
 }
 
 function ReportProblem({ deal, keyValue, busy }: { readonly deal: DealView; readonly keyValue: string; readonly busy: boolean }) {
@@ -755,14 +758,24 @@ function ReportProblem({ deal, keyValue, busy }: { readonly deal: DealView; read
   );
 }
 
-function DisputeCard({ deal, keys, busy }: { readonly deal: DealView; readonly keys: Record<string, string>; readonly busy: boolean }) {
+function DisputeCard({
+  deal,
+  keys,
+  busy,
+  now,
+}: {
+  readonly deal: DealView;
+  readonly keys: Record<string, string>;
+  readonly busy: boolean;
+  readonly now: number;
+}) {
   const dispute = deal.dispute as NonNullable<DealView["dispute"]>;
   const mine = dispute.openedBy === deal.yourSide;
   const offer = dispute.offer;
   const theirOffer = offer !== null && offer.madeBy !== deal.yourSide;
-  const appealOpen = dispute.state === "DECIDED" && dispute.decision !== null && Date.now() < dispute.decision.appealUntil;
+  const appealOpen = dispute.state === "DECIDED" && dispute.decision !== null && now < dispute.decision.appealUntil;
   // Past the time to agree the API refuses offers; the worker sends the case to review at its next round.
-  const agreeing = dispute.state === "NEGOTIATING" && Date.now() < dispute.negotiationEndsAt;
+  const agreeing = dispute.state === "NEGOTIATING" && now < dispute.negotiationEndsAt;
   return (
     <section className="card" aria-labelledby="dispute-heading">
       <h2 id="dispute-heading">{dispute.state === "CLOSED" ? "The dispute, settled" : "The dispute"}</h2>

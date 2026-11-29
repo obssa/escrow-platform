@@ -27,6 +27,7 @@ import {
 } from "@escrow/domain";
 import { payoutConfirmed, payoutFailed, payoutSubmitted, post, type Queryable, releaseDecided } from "@escrow/ledger";
 import { confirmTransfer, type Destination } from "@escrow/payments";
+import { closeWorkFor } from "../backoffice/work.js";
 import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
@@ -619,6 +620,8 @@ export function approvePayout(
       if (decided.rows.length > 0) return err({ code: "SAME_PERSON" });
       const state = await movePayout(tx, ctx, current, "operator", operatorId, "approve");
       await publish(tx, ctx.mode, "payout.send", { payoutId: current.id, dealId: payout.deal_id });
+      // Its work item is settled with it.
+      await closeWorkFor(tx, ctx, { topic: "payout.approval_needed", key: "payoutId", subject: current.id, staffId: operatorId, note: "Approved the payout." });
       return ok({ payoutId: current.id, state });
     }),
   );

@@ -139,6 +139,14 @@ describe("a case handler decides", () => {
       by: "handler_1",
       outcome: "allow",
     });
+    // Deciding closes the case's work item.
+    expect(
+      (
+        await one("SELECT bool_and(done_at IS NOT NULL) AS closed FROM app.outbox WHERE topic = 'dispute.review_needed' AND payload ->> 'disputeId' = $1", [
+          disputeId,
+        ])
+      ).closed,
+    ).toBe(true);
     expect(await one("SELECT actor, actor_id FROM app.dispute_events WHERE dispute_id = $1 AND event = 'decide'", [disputeId])).toEqual({
       actor: "operator",
       actor_id: "handler_1",
@@ -271,6 +279,13 @@ describe("an appeal", () => {
       }),
     );
     expect(closed.response).toEqual({ disputeId, state: "CLOSED", outcome: "RELEASE", appealUntil: START + AGREE + APPEAL });
+    expect(
+      (
+        await one("SELECT bool_and(done_at IS NOT NULL) AS closed FROM app.outbox WHERE topic = 'dispute.appealed' AND payload ->> 'disputeId' = $1", [
+          disputeId,
+        ])
+      ).closed,
+    ).toBe(true);
     expect(
       value(
         await decideAppealFinally(context(), "handler_2", {

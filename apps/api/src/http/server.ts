@@ -1,7 +1,7 @@
 import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import { handleWork, listWork } from "../backoffice/work.js";
+import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
@@ -400,6 +400,15 @@ export const routes: readonly Route[] = [
           note: (call.body as z.infer<typeof handledBody>).note,
         }),
       ),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/work/:id/retry",
+    summary: "Put work the worker set aside back for it to try again (a payout or refund to send, a callback to handle).",
+    access: "staff",
+    permission: "work.handle",
+    idempotent: true,
+    handle: async (call) => answer(await retrySetAside(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, workId: id(call) })),
   },
   {
     method: "GET",
