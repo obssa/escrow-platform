@@ -6,6 +6,7 @@ import {
   checkDealLimits,
   checkPlatformCap,
   type DealLimitInputs,
+  decideCancel,
   decideExpiry,
   decideHandover,
   decideInspectionElapsed,
@@ -74,6 +75,43 @@ describe("deals that run out of time", () => {
     expect(decideExpiry(rules, { ...due, deal: "AGREED", openPayments: "pending", now: 1_001 + grace })).toMatchObject({ outcome: "allow" });
     // A proposal has no payments to wait for.
     expect(decideExpiry(rules, { ...due, deal: "PROPOSED", openPayments: "unanswered" })).toMatchObject({ outcome: "allow" });
+  });
+});
+
+describe("one side cancels before the deal is paid", () => {
+  it("either side may cancel a proposal or an agreed deal", () => {
+    for (const deal of ["PROPOSED", "AGREED"] as const) {
+      for (const side of ["buyer", "seller"] as const) {
+        expect(decideCancel(rules, { deal, side, openPayments: "none" })).toEqual({
+          kind: "deal_cancel",
+          ruleSetVersion: 1,
+          outcome: "allow",
+          reasons: [],
+          inputs: { deal, side, openPayments: "none" },
+          event: "cancel",
+        });
+        // The machine agrees: a side may apply the event from this state.
+        expect(transition(dealMachine, deal, "cancel", side)).toEqual({ ok: true, value: "CANCELLED" });
+      }
+    }
+  });
+
+  it("a payment the provider still shows in progress does not stop it; one the provider cannot say about does", () => {
+    expect(decideCancel(rules, { deal: "AGREED", side: "seller", openPayments: "pending" })).toMatchObject({ outcome: "allow", event: "cancel" });
+    expect(decideCancel(rules, { deal: "AGREED", side: "seller", openPayments: "unanswered" })).toMatchObject({
+      outcome: "deny",
+      reasons: ["PROVIDER_UNANSWERED"],
+      event: null,
+    });
+    // A proposal has no payments.
+    expect(decideCancel(rules, { deal: "PROPOSED", side: "buyer", openPayments: "unanswered" })).toMatchObject({ outcome: "allow" });
+  });
+
+  it("once the money is held, one side alone cannot cancel; after that, nothing can be cancelled", () => {
+    expect(decideCancel(rules, { deal: "ACTIVE", side: "buyer", openPayments: "none" })).toMatchObject({ outcome: "deny", reasons: ["NEEDS_BOTH_SIDES"] });
+    for (const deal of ["DRAFT", "DELIVERED", "INSPECTING", "RETURNING", "DISPUTED", "ACCEPTED", "COMPLETED", "CANCELLED", "EXPIRED"] as const) {
+      expect(decideCancel(rules, { deal, side: "seller", openPayments: "none" })).toMatchObject({ outcome: "deny", reasons: ["NOT_CANCELLABLE"], event: null });
+    }
   });
 });
 

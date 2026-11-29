@@ -208,6 +208,7 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/deals/{id}/key-points/{point}/confirm`   | A party             | Confirm one key point                                                    |
 | `POST /v1/deals/{id}/accept`                       | A party             | Accept the terms                                                         |
 | `POST /v1/deals/{id}/terms`                        | A party             | Ask for different terms                                                  |
+| `POST /v1/deals/{id}/cancel`                       | A party             | Cancel a deal not yet paid                                               |
 | `POST /v1/deals/{id}/payments`                     | The buyer           | Start or continue paying                                                 |
 | `POST /v1/deals/{id}/deliver`                      | The seller          | Mark delivered                                                           |
 | `POST /v1/deals/{id}/accept-delivery`              | The buyer           | Accept the delivery; the money is released                               |
