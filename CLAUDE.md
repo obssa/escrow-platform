@@ -14,7 +14,7 @@ This is an escrow platform that holds other people's money. Correctness comes be
 
 ## Never
 
-- Never mark a deal funded from anything except a signature-valid provider callback plus a provider verify call.
+- Never mark a deal funded from anything except a successful provider verify call that matches the expected reference, currency and amount. A callback, even a correctly signed one, only starts that check; so may the scheduled poll. Nothing is ever read from a callback except which reference to look at.
 - Never update or delete ledger or audit rows. Corrections are new reversing entries.
 - Never let a risk score, a name match or AI output move money. They route to a person.
 - Never log personal data or secrets. Never commit secrets; `.env` files stay local.

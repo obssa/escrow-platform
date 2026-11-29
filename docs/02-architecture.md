@@ -141,20 +141,45 @@ Rules that hold for every write:
 
 ```ts
 interface PaymentProvider {
-  createCollection(input): Promise<CollectionSession>; // hosted payment page or push prompt
-  verifyCollection(ref): Promise<CollectionStatus>; // server-to-server check
-  parseCallback(rawBody, headers): VerifiedCallback; // signature checked on raw bytes
-  createTransfer(input): Promise<TransferResult>; // payout, idempotent by our reference
-  verifyTransfer(ref): Promise<TransferStatus>;
-  createRefund(input): Promise<RefundResult>;
-  getBalance(): Promise<ProviderBalance>;
-  fetchSettlementReport(day): Promise<ReportLine[]>; // for reconciliation
-  resolveAccountName?(account): Promise<string>; // name check before payout, if offered
+  code: string; // "sim", or the real provider's short name
+  createCollection(input): Promise<Result<CollectionSession, ProviderError>>; // hosted payment page or push prompt
+  verifyCollection(reference): Promise<Result<CollectionStatus, ProviderError>>; // server-to-server check
+  parseCallback(rawBody, headers): Result<VerifiedCallback, CallbackError>; // signature checked on raw bytes
+  createTransfer(input): Promise<Result<TransferStatus, ProviderError>>; // payout, idempotent by our reference
+  verifyTransfer(reference): Promise<Result<TransferStatus, ProviderError>>;
+  createRefund(input): Promise<Result<TransferStatus, ProviderError>>;
+  verifyRefund(reference): Promise<Result<TransferStatus, ProviderError>>;
+  getBalance(): Promise<Result<ProviderBalance, ProviderError>>;
+  fetchSettlementReport(day): Promise<Result<ReportLine[], ProviderError>>; // for reconciliation
+  resolveAccountName?(account): Promise<Result<string, ProviderError>>; // name check before payout, if offered
 }
 ```
 
+The code is in `packages/payments`. Every call returns either a result or a named failure; nothing throws for an expected problem.
+
+**How far a provider is believed** (`packages/payments/src/confirm.ts`):
+
+1. A callback is only a hint. Its signature must be valid, and even then the only thing read from it is which reference to look at. The type that carries a verified callback has no amount and no status in it, so code cannot use them by mistake.
+2. What happened is always read from the provider with a verify call.
+3. The answer must match what we asked for: the same reference, currency and amount. Anything else is a mismatch for a person; it never becomes "funded" or "paid".
+4. When the provider cannot be reached, the answer is "try again with the same reference", never a guess.
+
+**The simulator** (`packages/payments/src/simulator.ts`) keeps a balance, takes its charge out of each payment, refuses a payout above the balance and does not return its charge on a refund. It can be told to misbehave:
+
+| Fault                         | What it does                                | What the tests prove                                    |
+| ----------------------------- | ------------------------------------------- | ------------------------------------------------------- |
+| Late callback                 | The callback arrives after a set delay      | Nothing is funded early; the payment is found when due  |
+| Duplicate callback            | The same callback arrives three times       | The same answer each time                               |
+| Lost callback                 | No callback at all                          | The poll still finds the payment                        |
+| Forged or altered callback    | Wrong signature, or a changed body          | Dropped; nothing changes                                |
+| Outage                        | Calls get no answer                         | The outcome is "try again"                              |
+| Outage after the work is done | The payout was made but the answer was lost | Asking again with the same reference does not pay twice |
+| Failed payout or refund       | The provider reports failure                | The money returns to the balance                        |
+| Stuck payout                  | The payout stays pending                    | It is never treated as confirmed                        |
+| Wrong amount paid             | The customer pays less or more than asked   | Mismatch, not funded                                    |
+
 - First real adapter: the provider you sign. A **simulator** adapter implements the same interface for tests, test mode and load tests, including faults (late callback, duplicate callback, lost callback, failed transfer).
-- A payment counts as received only after **both** a signature-valid callback and a successful `verifyCollection`. If the callback never arrives, a scheduled poll finds the payment.
+- A payment counts as received only after a successful `verifyCollection` that matches the reference, currency and amount we asked for. The check is started by a signature-valid callback, or by the scheduled poll when the callback never arrives.
 - Signatures are checked against the **raw request body**, not a re-serialised copy. Chapa's sample code re-serialises; do not copy that pattern. **[Confirmed]**
 - With Chapa specifically: transfers and refunds come out of the merchant balance, a transfer above the balance is rejected, and Chapa's own charges are not returned on refund. **[Confirmed]** Limits, holding terms and settlement timing are not published. **[Verify]** with the provider.
 
