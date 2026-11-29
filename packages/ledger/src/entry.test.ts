@@ -14,6 +14,9 @@ import {
   refundFailed,
   refundSubmitted,
   releaseDecided,
+  returnConfirmed,
+  returnFailed,
+  returnSubmitted,
   unmatchedPayment,
   unmatchedReceipt,
 } from "./events.js";
@@ -220,6 +223,25 @@ describe("the entry for each event", () => {
     expect(confirmed.postings).toEqual([debit(accounts.refundInTransit("rf_1"), birr(10_000n)), credit(accounts.providerBalance("sim"), birr(10_000n))]);
   });
 
+  it("returning unmatched money: submitted, failed and confirmed, under the refund keys", () => {
+    const step = { paymentId: "pay_1", refundId: "rf_1", attempt: 1, amount: birr(10_000n) };
+    const submitted = unwrap(returnSubmitted(step));
+    expect(submitted.idempotencyKey).toBe("refund_submitted:rf_1:1");
+    expect(submitted.reference).toBe("pay_1");
+    expect(submitted.postings).toEqual([debit(accounts.unallocatedReceipts, birr(10_000n)), credit(accounts.refundInTransit("rf_1"), birr(10_000n))]);
+    const failed = unwrap(returnFailed(step));
+    expect(failed.idempotencyKey).toBe("refund_failed:rf_1:1");
+    expect(failed.postings).toEqual([debit(accounts.refundInTransit("rf_1"), birr(10_000n)), credit(accounts.unallocatedReceipts, birr(10_000n))]);
+    const confirmed = unwrap(returnConfirmed({ paymentId: "pay_1", refundId: "rf_1", provider: "sim", amount: birr(10_000n), providerCharge: birr(5n) }));
+    expect(confirmed.idempotencyKey).toBe("refund_confirmed:rf_1");
+    expect(confirmed.postings).toEqual([
+      debit(accounts.refundInTransit("rf_1"), birr(10_000n)),
+      credit(accounts.providerBalance("sim"), birr(10_000n)),
+      debit(accounts.providerCharges, birr(5n)),
+      credit(accounts.providerBalance("sim"), birr(5n)),
+    ]);
+  });
+
   it("our own top-up and an unmatched receipt", () => {
     expect(unwrap(bufferToppedUp({ transferId: "t_1", provider: "sim", amount: birr(5_000n) })).postings).toEqual([
       debit(accounts.providerBalance("sim"), birr(5_000n)),
@@ -277,6 +299,9 @@ describe("the entry for each event", () => {
           refundSubmitted({ holdingId: "h", refundId: "rf", attempt: 1, amount: santim(a) }),
           refundFailed({ holdingId: "h", refundId: "rf", attempt: 1, amount: santim(a) }),
           refundConfirmed({ refundId: "rf", holdingId: "h", provider: "sim", amount: santim(a), providerCharge: santim(charge) }),
+          returnSubmitted({ paymentId: "p", refundId: "rf", attempt: 1, amount: santim(a) }),
+          returnFailed({ paymentId: "p", refundId: "rf", attempt: 1, amount: santim(a) }),
+          returnConfirmed({ paymentId: "p", refundId: "rf", provider: "sim", amount: santim(a), providerCharge: santim(charge) }),
           bufferToppedUp({ transferId: "t", provider: "sim", amount: santim(a) }),
           unmatchedReceipt({ receiptId: "rc", provider: "sim", amount: santim(a) }),
         ];

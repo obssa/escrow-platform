@@ -182,7 +182,14 @@ describe("finding 1: one bad item cannot hold up the others", () => {
     const { payoutId } = await released();
     await sendPayout(context(), payoutId);
     // A payment that has been paid, so the payment poll has something to ask the provider about.
-    sim.customerPays((await awaitingPayment()).payment.paymentId);
+    const paying = await awaitingPayment();
+    sim.customerPays(paying.payment.paymentId);
+    // A refund that was handed over, so the refund poll has something to ask about.
+    await db.owner.query(
+      `INSERT INTO app.refunds (deal_id, payment_id, source, state, provider, amount, currency, reason, created_at, updated_at)
+       VALUES ($1, $2, 'unallocated', 'SUBMITTED', 'sim', 100, 'ETB', 'TEST', now(), now())`,
+      [paying.deal.id, paying.payment.paymentId],
+    );
     // And its callback, so the inbox has something to handle.
     const { receiveProviderCallback } = await import("./funding-flow.js");
     for (const callback of sim.takeDueCallbacks()) await receiveProviderCallback(context(), callback.rawBody, callback.headers);
@@ -191,10 +198,13 @@ describe("finding 1: one bad item cannot hold up the others", () => {
     clock.now = START + 25 * HOUR;
     await publish(db.app, "test", "payout.send", { payoutId });
     const reject = () => Promise.reject(new Error("broken"));
-    const breaking = context({ ruleSets: null as never, provider: providerLike({ verifyTransfer: reject, verifyCollection: reject, createTransfer: reject }) });
+    const breaking = context({
+      ruleSets: null as never,
+      provider: providerLike({ verifyTransfer: reject, verifyCollection: reject, createTransfer: reject, verifyRefund: reject }),
+    });
     const steps: string[] = [];
     await round(breaking, { pass, onError: (step) => steps.push(step) }, true);
-    expect(new Set(steps)).toEqual(new Set(["inbox", "outbox", "poll_payments", "poll_payouts", "elapsed_inspections"]));
+    expect(new Set(steps)).toEqual(new Set(["inbox", "outbox", "poll_payments", "poll_payouts", "poll_refunds", "elapsed_inspections"]));
   });
 });
 

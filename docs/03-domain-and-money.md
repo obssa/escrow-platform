@@ -238,7 +238,7 @@ The code is `apps/api/src/deals/funding-flow.ts`.
 
 Tests cover each row, plus ten workers settling one payment at the same moment (recorded once) and the same callback arriving three times (stored once).
 
-Not built yet: sending unmatched money back. It is recorded and a `payment.unmatched` message is queued, but nothing acts on that message yet. Part payments and the expiry of unpaid deals are also still to come.
+Money that is collected but cannot be used is sent back automatically (section 4.3). Part payments and the expiry of unpaid deals are still to come.
 
 Every automatic action writes a **decision record**: trigger, inputs, rule set version, result. The back-office can show "why did this happen" for any movement.
 
@@ -266,7 +266,31 @@ The code is `apps/api/src/deals/release-flow.ts` and `worker.ts`.
 
 Tests cover each row, one whole deal with every balance checked at each stage, and ten workers sending or settling the same payout at the same moment.
 
-Not built yet: requeueing a payout that a person has looked at; the handover code; refunds; disputes; the back-office screens that read the queued messages; scheduling of the worker passes (decided in the next step).
+Not built yet: requeueing a payout that a person has looked at; the handover code; refunds out of a holding; disputes; the back-office screens that read the queued messages.
+
+### 4.3 Sending back money that could not be used (built)
+
+The code is `apps/api/src/deals/refund-flow.ts`.
+
+1. When a collected payment cannot fund its deal (section 4.1), the same transaction records it as owed back (`unallocated_receipts`), creates a refund for **everything the buyer paid**, and queues it. It cannot be recorded without its return being queued. A person is also told, because money that could not be used can point to a mistake.
+2. A refund follows the same steps as a payout (section 3.4). Its id is the reference given to the provider, and it names the payment it gives money back to, so the money returns the way it came. One payment has at most one such refund.
+3. A worker hands it to the provider. The ledger moves it from owed back to `refund_in_transit`. When the provider confirms it, by callback or by the poll, it leaves our balance.
+
+| Situation                                          | What happens                                                                     |
+| -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Payouts are paused                                 | Refunds are not sent either: the switch stops all money leaving                  |
+| The provider does not answer                       | It is sent again later with the same reference                                   |
+| The refund was made but the answer was lost        | Sending again returns the same refund; the money goes back once                  |
+| The provider refuses, and confirms it has none     | The money is owed back again in the ledger, and a message is queued for a person |
+| The provider refuses but says it has one           | Nothing is booked as failed; the refund is followed up as sent                   |
+| The provider or the bank could not make the refund | The money is owed back again, and a message is queued for a person               |
+| The provider's answer does not match what we sent  | It is never treated as returned. A message is queued for a person, once          |
+
+**Who bears the provider's charge.** The provider keeps its charge on the original payment and does not return it on a refund **[Confirmed]** for Chapa. For money that could not be used, the platform bears that charge and returns the whole amount: the person did not get a deal, and keeping part of it would need a disclosed rule that counsel has approved **[Counsel]**. The operating buffer (section 2.2) covers the difference. A refund the provider refuses because our balance is too low goes to a person.
+
+Tests cover each row, one return followed through every ledger balance, ten workers sending or settling the same refund at the same moment, and a second worker or a person changing a refund while the first waits for its lock.
+
+Not built yet: a person requeueing a refund (or payout) after fixing its cause.
 
 ## 5. Rules engine
 

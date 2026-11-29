@@ -16,8 +16,7 @@ Every change to the money paths (see `CLAUDE.md`, rule 2) is listed here when it
 | 2026-11-29 | #13          | `apps/api/src/http`: the HTTP layer (routes, request checks, sign-in boundary, staff permissions, error format, webhook intake). No money rule lives here, but it is the door to all of them                                                                | See below                                       | Not yet      |
 | 2026-11-29 | #14          | `apps/api/src/runtime` and `main.ts`: configuration, start-up, the worker loop and the test-mode sandbox (simulated provider, made-up people, test-only endpoints). Check that nothing here can be reached in live mode                                     | See below                                       | Not yet      |
 | 2026-11-29 | #19          | Fixes from the first independent review (below): ledger tamper detection, worker error isolation, version-bound acceptance, mode isolation, and the smaller items                                                                                           | Done, 29 Nov 2026 (the review that produced it) | Not yet      |
-
-| 2026-11-29 | #21 | `apps/api/src/deals/agreement-flow.ts` (the platform daily cap is now checked at the end of the transaction) and `worker.ts` (items of a pass handled eight at a time), after the first load run; race tests in `apps/api/src/deals/races.test.ts` | Not yet | Not yet |
+| 2026-11-29 | #21          | `apps/api/src/deals/agreement-flow.ts` (the platform daily cap is now checked at the end of the transaction) and `worker.ts` (items of a pass handled eight at a time), after the first load run; race tests in `apps/api/src/deals/races.test.ts`          | Not yet                                         | Not yet      |
 
 ## First independent review, 29 Nov 2026
 

@@ -177,6 +177,46 @@ export function unmatchedPayment(p: {
   ]);
 }
 
+interface ReturnStep {
+  /** The payment the money is given back to. */
+  readonly paymentId: string;
+  readonly refundId: string;
+  /** 1 for the first try, 2 for the first retry, and so on. */
+  readonly attempt: number;
+  readonly amount: Money;
+}
+
+/**
+ * Money owed back from an unmatched payment is handed to the provider to return to the payer.
+ * It shares the refund keys, so one refund can never be both a refund and a return.
+ */
+export function returnSubmitted(p: ReturnStep): Result<Entry, InvalidEntry> {
+  return build(`refund_submitted:${p.refundId}:${p.attempt}`, "return_submitted", p.paymentId, [
+    debit(accounts.unallocatedReceipts, p.amount),
+    credit(accounts.refundInTransit(p.refundId), p.amount),
+  ]);
+}
+
+/** The provider reported that the return did not go through. The money is owed back again. */
+export function returnFailed(p: ReturnStep): Result<Entry, InvalidEntry> {
+  return build(`refund_failed:${p.refundId}:${p.attempt}`, "return_failed", p.paymentId, [
+    debit(accounts.refundInTransit(p.refundId), p.amount),
+    credit(accounts.unallocatedReceipts, p.amount),
+  ]);
+}
+
+/** The provider confirmed the return. The money has left the provider. */
+export function returnConfirmed(
+  p: Omit<TransferConfirmed, "holdingId"> & { readonly paymentId: string; readonly refundId: string },
+): Result<Entry, InvalidEntry> {
+  return build(`refund_confirmed:${p.refundId}`, "return_confirmed", p.paymentId, [
+    debit(accounts.refundInTransit(p.refundId), p.amount),
+    credit(accounts.providerBalance(p.provider), p.amount),
+    debit(accounts.providerCharges, p.providerCharge),
+    credit(accounts.providerBalance(p.provider), p.providerCharge),
+  ]);
+}
+
 /** Money arrived at the provider that does not match any deal. It is owed back to whoever sent it. */
 export function unmatchedReceipt(p: { readonly receiptId: string; readonly provider: string; readonly amount: Money }): Result<Entry, InvalidEntry> {
   return build(`unmatched_receipt:${p.receiptId}`, "unmatched_receipt", "", [

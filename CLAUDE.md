@@ -32,4 +32,4 @@ This is an escrow platform that holds other people's money. Correctness comes be
 
 ## Current stage
 
-R0 (design) is complete. R1 is in progress; see the status table in `docs/07-build-plan.md`.
+R0 (design) and R1 (core skeleton) are complete. R2 is in progress; see the status tables in `docs/07-build-plan.md`.
