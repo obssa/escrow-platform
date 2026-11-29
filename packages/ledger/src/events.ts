@@ -144,6 +144,26 @@ export function bufferToppedUp(p: { readonly transferId: string; readonly provid
   ]);
 }
 
+/**
+ * A customer payment was collected but cannot be used for its deal: the amount was wrong, or the
+ * deal was no longer waiting for money. Everything paid is owed back to the customer; the
+ * provider's charge is our expense.
+ */
+export function unmatchedPayment(p: {
+  readonly paymentId: string;
+  readonly provider: string;
+  readonly paid: Money;
+  readonly providerCharge: Money;
+}): Result<Entry, InvalidEntry> {
+  const arrived = subtract(p.paid, p.providerCharge);
+  if (!arrived.ok) return err({ code: "INVALID_ENTRY", problems: ["the provider charge does not fit inside the payment"] });
+  return build(`unmatched_payment:${p.paymentId}`, "unmatched_payment", "", [
+    debit(accounts.providerBalance(p.provider), arrived.value),
+    debit(accounts.providerCharges, p.providerCharge),
+    credit(accounts.unallocatedReceipts, p.paid),
+  ]);
+}
+
 /** Money arrived at the provider that does not match any deal. It is owed back to whoever sent it. */
 export function unmatchedReceipt(p: { readonly receiptId: string; readonly provider: string; readonly amount: Money }): Result<Entry, InvalidEntry> {
   return build(`unmatched_receipt:${p.receiptId}`, "unmatched_receipt", "", [

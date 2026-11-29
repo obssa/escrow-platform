@@ -139,11 +139,11 @@ export function monthStart(now: number): number {
 
 /* ---- Rows ---- */
 
-const TS = (n: number): string => `to_timestamp($${n}::double precision / 1000)`;
-const MS = (column: string): string => `(extract(epoch FROM ${column}) * 1000)::bigint::text`;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const TS = (n: number): string => `to_timestamp($${n}::double precision / 1000)`;
+export const MS = (column: string): string => `(extract(epoch FROM ${column}) * 1000)::bigint::text`;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-interface DealRow {
+export interface DealRow {
   readonly id: string;
   readonly mode: Mode;
   readonly state: DealState;
@@ -156,7 +156,7 @@ interface DealRow {
   readonly funding_deadline: string | null;
 }
 
-async function loadDeal(tx: Queryable, ctx: Context, dealId: string, lock: boolean): Promise<DealRow | null> {
+export async function loadDeal(tx: Queryable, ctx: Context, dealId: string, lock: boolean): Promise<DealRow | null> {
   if (!UUID.test(dealId)) return null;
   const result = await tx.query(
     `SELECT id, mode, state, buyer_id, seller_id, rule_set_version, terms_version, agreement,
@@ -222,7 +222,7 @@ async function recordEvidence(
   );
 }
 
-async function recordEvent(
+export async function recordEvent(
   tx: Queryable,
   ctx: Context,
   dealId: string,
@@ -404,7 +404,12 @@ async function mustLoad(tx: Queryable, ctx: Context, dealId: string): Promise<Re
 }
 
 /** Loads and locks a deal for one of its two parties. Anyone else is told it does not exist. */
-async function asParty(tx: Queryable, ctx: Context, actor: Actor, dealId: string): Promise<Result<{ readonly deal: DealRow; readonly side: Side }, DealError>> {
+export async function asParty(
+  tx: Queryable,
+  ctx: Context,
+  actor: Actor,
+  dealId: string,
+): Promise<Result<{ readonly deal: DealRow; readonly side: Side }, DealError>> {
   const loaded = await mustLoad(tx, ctx, dealId);
   if (!loaded.ok) return loaded;
   const side = sideOf(loaded.value, actor);
@@ -542,7 +547,10 @@ export function requestTermsChange(
           "UPDATE app.holdings SET state = 'CLOSED', updated_at = $2::timestamptz WHERE deal_id = $1 AND state = 'UNFUNDED' RETURNING id",
           [deal.id, new Date(now).toISOString()],
         );
-        const open = await tx.query("SELECT 1 FROM app.holdings WHERE deal_id = $1 AND state <> 'CLOSED'", [deal.id]);
+        const open = await tx.query(
+          "SELECT 1 FROM app.holdings WHERE deal_id = $1 AND state <> 'CLOSED' UNION ALL SELECT 1 FROM app.payments WHERE deal_id = $1 AND state IN ('CREATED', 'PENDING')",
+          [deal.id],
+        );
         if (closed.rows.length !== 1 || open.rows.length > 0) return err({ code: "WRONG_STATE", state: deal.state });
         state = unwrap(transition(dealMachine, deal.state, "change_terms", side));
         await recordEvent(tx, ctx, deal.id, "change_terms", deal.state, state, side, actor.userId);

@@ -218,6 +218,28 @@ Our reference for a transfer is created once and reused on every retry, so the p
 
 AI may summarise evidence, translate and suggest a queue priority. It never changes a state.
 
+### 4.1 How a payment is recorded (built)
+
+The code is `apps/api/src/deals/funding-flow.ts`.
+
+1. The buyer asks to pay. A payment row is created for exactly the amount in the agreed terms. Its id is the reference given to the provider, so asking twice continues the same payment. A holding has one open payment at a time.
+2. The provider's callback is checked and stored. It only names a payment.
+3. A worker asks the provider what happened to that payment. A scheduled poll asks about every open payment too, which is how a payment with a lost callback is found.
+4. In one transaction, under the deal's lock: the payment is marked collected, the ledger entry is written, the holding becomes `FUNDED`, and when every holding of the deal is funded the deal becomes `ACTIVE`.
+
+| What the provider says                                    | What happens                                                                                                 |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Paid, exact amount, and the deal is waiting for money     | Funded. The deal becomes active                                                                              |
+| Paid, but a different amount                              | Not funded. The money is recorded as owed back (`unallocated_receipts`) and a message is queued for a person |
+| Paid, but the deal is no longer waiting (expired, closed) | Same: owed back, message queued                                                                              |
+| Failed or expired                                         | The payment is closed. The buyer can start another                                                           |
+| Still pending                                             | Nothing. It is asked again later                                                                             |
+| No answer                                                 | Nothing. It is asked again later                                                                             |
+
+Tests cover each row, plus ten workers settling one payment at the same moment (recorded once) and the same callback arriving three times (stored once).
+
+Not built yet: sending unmatched money back. It is recorded and a `payment.unmatched` message is queued, but nothing acts on that message yet. Part payments and the expiry of unpaid deals are also still to come.
+
 Every automatic action writes a **decision record**: trigger, inputs, rule set version, result. The back-office can show "why did this happen" for any movement.
 
 ## 5. Rules engine

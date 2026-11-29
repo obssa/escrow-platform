@@ -1,0 +1,86 @@
+import { KEY_POINTS, type Level, PLACEHOLDER_RULE_SET } from "@escrow/domain";
+import type { TestDatabase } from "@escrow/ledger/testing";
+import { Simulator } from "@escrow/payments";
+import { acceptTerms, confirmKeyPoint, type DealView, proposeDeal } from "../src/deals/agreement-flow.js";
+import type { FundingContext } from "../src/deals/funding-flow.js";
+import type { Terms } from "../src/deals/terms.js";
+
+/** Shared by the deal-flow tests: a clock the test controls, made-up people, a simulated provider and shortcuts to reach a state. */
+
+export const START = Date.UTC(2026, 10, 29, 9, 0, 0);
+export const HOUR = 3_600_000;
+export const DAY = 24 * HOUR;
+
+type Outcome<T, E> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: E };
+
+export function value<T, E>(result: Outcome<T, E>): T {
+  if (!result.ok) throw new Error(`expected a success, got ${JSON.stringify(result.error)}`);
+  return result.value;
+}
+
+export function failure<T, E>(result: Outcome<T, E>): E {
+  if (result.ok) throw new Error("expected a failure");
+  return result.error;
+}
+
+export const terms = (change: Partial<Terms> = {}): Terms => ({
+  category: "phone_electronics",
+  item: { title: "Samsung Galaxy A54, 128 GB, black", condition: "Used, like new", included: "Charger and box" },
+  price: { amount: "100000", currency: "ETB" },
+  feePayer: "seller",
+  delivery: { method: "in_person_code", deadline: START + 30 * DAY },
+  inspectionHours: 24,
+  acceptancePoints: ["Storage is 128 GB", "Screen has no cracks"],
+  returnRule: "return_for_refund",
+  ...change,
+});
+
+export function createKit(db: () => TestDatabase) {
+  const clock = { now: START };
+  let serial = 0;
+  const levels = new Map<string, Level>();
+  const sim = new Simulator({ secret: "kit-secret", now: () => clock.now });
+
+  const person = (level: Level = "L2"): string => {
+    serial += 1;
+    const id = `user_${serial}`;
+    levels.set(id, level);
+    return id;
+  };
+  const key = (): string => `key-${++serial}`;
+  const context = (change: Partial<FundingContext> = {}): FundingContext => ({
+    pool: db().app,
+    ruleSets: [PLACEHOLDER_RULE_SET],
+    mode: "test",
+    now: () => clock.now,
+    parties: { levelOf: (id) => Promise.resolve(levels.get(id) ?? null) },
+    provider: sim,
+    ...change,
+  });
+
+  /** A buyer proposes to a seller. */
+  const proposed = async (change: Partial<Terms> = {}): Promise<{ deal: DealView; buyer: string; seller: string }> => {
+    const buyer = person();
+    const seller = person();
+    const answer = value(
+      await proposeDeal(context(), { userId: buyer }, { idempotencyKey: key(), side: "buyer", counterpartyId: seller, terms: terms(change) }),
+    );
+    return { deal: answer.response, buyer, seller };
+  };
+
+  /** The given person confirms every key point and accepts. */
+  const agree = async (dealId: string, userId: string): Promise<DealView> => {
+    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId }, { idempotencyKey: key(), dealId, point }));
+    return value(await acceptTerms(context(), { userId }, { idempotencyKey: key(), dealId })).response;
+  };
+
+  /** A deal both sides have agreed, ready to be paid. */
+  const agreed = async (change: Partial<Terms> = {}): Promise<{ deal: DealView; buyer: string; seller: string; holdingId: string }> => {
+    const made = await proposed(change);
+    const deal = await agree(made.deal.id, made.seller);
+    if (deal.holding === null) throw new Error("an agreed deal must have a holding");
+    return { ...made, deal, holdingId: deal.holding.id };
+  };
+
+  return { clock, sim, levels, person, key, context, proposed, agree, agreed };
+}
