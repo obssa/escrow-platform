@@ -62,7 +62,8 @@ export type TransferOutcome =
   | { readonly outcome: "confirmed"; readonly amount: Money; readonly providerCharge: Money; readonly providerReference: string }
   | { readonly outcome: "not_yet" }
   | { readonly outcome: "failed"; readonly reason: string }
-  | { readonly outcome: "mismatch"; readonly reason: "AMOUNT" | "CURRENCY" | "REFERENCE" }
+  /** CHARGE: the provider reports a charge below zero or in another currency, which cannot be right. */
+  | { readonly outcome: "mismatch"; readonly reason: "AMOUNT" | "CURRENCY" | "REFERENCE" | "CHARGE" }
   | { readonly outcome: "retry"; readonly error: ProviderError };
 
 /** Asks the provider about one payout or refund and decides what it means. */
@@ -74,6 +75,8 @@ export async function confirmTransfer(provider: PaymentProvider, kind: "transfer
   if (status.reference !== expected.reference) return { outcome: "mismatch", reason: "REFERENCE" };
   if (status.amount.currency !== expected.amount.currency) return { outcome: "mismatch", reason: "CURRENCY" };
   if (status.amount.amount !== expected.amount.amount) return { outcome: "mismatch", reason: "AMOUNT" };
+  // Refused before it can reach the ledger, where it would stop the entry and leave the transfer stuck.
+  if (status.charge.currency !== expected.amount.currency || status.charge.amount < 0n) return { outcome: "mismatch", reason: "CHARGE" };
 
   if (status.state === "pending") return { outcome: "not_yet" };
   if (status.state === "failed") return { outcome: "failed", reason: status.failureReason ?? "no reason given" };

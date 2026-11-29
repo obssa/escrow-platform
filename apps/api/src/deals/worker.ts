@@ -1,5 +1,5 @@
 import type { Queryable } from "@escrow/ledger";
-import { backoffSeconds, failedOnce, finish, publish, type QueueName, retryLater, setAside, takeInbox, takeOutbox } from "../platform/queue.js";
+import { backoffSeconds, type Claim, failedOnce, finish, publish, type QueueName, retryLater, setAside, takeInbox, takeOutbox } from "../platform/queue.js";
 import { settlePayment } from "./funding-flow.js";
 import { sendRefund, settleRefund } from "./refund-flow.js";
 import { type ReleaseContext, sendPayout, settlePayout } from "./release-flow.js";
@@ -51,8 +51,7 @@ export function errorCode(error: unknown): string {
     : "ERROR_UNKNOWN";
 }
 
-interface Row {
-  readonly id: string;
+interface Row extends Claim {
   readonly failures: number;
 }
 
@@ -71,19 +70,19 @@ async function handle(
   try {
     const later = await run();
     if (later === null) {
-      await finish(db, queue, row.id);
+      await finish(db, queue, row);
       return "handled";
     }
-    await retryLater(db, queue, row.id, later, options.retrySeconds);
+    await retryLater(db, queue, row, later, options.retrySeconds);
     return "deferred";
   } catch (error) {
     options.onError?.(error);
     const code = errorCode(error);
     if (row.failures + 1 >= MAX_FAILURES) {
-      await setAside(db, queue, row.id, code);
-      await publish(db, ctx.mode, "worker.set_aside", { queue, rowId: row.id, code });
+      // Only the worker that still holds the row sets it aside and raises the alert.
+      if (await setAside(db, queue, row, code)) await publish(db, ctx.mode, "worker.set_aside", { queue, rowId: row.id, code });
     } else {
-      await failedOnce(db, queue, row.id, code, backoffSeconds(row.failures, options.retrySeconds));
+      await failedOnce(db, queue, row, code, backoffSeconds(row.failures, options.retrySeconds));
     }
     return "failed";
   }
@@ -117,6 +116,7 @@ const LATER: Readonly<Record<string, string>> = {
   not_yet: "NOT_YET",
   paused: "PAYOUTS_PAUSED",
   wait: "NOT_BEFORE",
+  busy: "SENDING_ELSEWHERE",
 };
 
 /**

@@ -42,9 +42,9 @@ async function runOutbox(): Promise<void> {
         const jobId = (message.payload as { jobId: string }).jobId;
         try {
           await wholeJob(job, jobId);
-          await finish(pool, "outbox", message.id);
+          await finish(pool, "outbox", message);
         } catch {
-          await retryLater(pool, "outbox", message.id, "FAILED", 1);
+          await retryLater(pool, "outbox", message, "FAILED", 1);
         }
       }),
     );

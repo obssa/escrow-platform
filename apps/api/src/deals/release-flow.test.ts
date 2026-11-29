@@ -216,7 +216,9 @@ describe("paying the seller", () => {
     const { holdingId, payoutId } = await released();
     const before = value(await sim.getBalance()).available.amount;
     const results = await Promise.all(Array.from({ length: 10 }, () => sendPayout(context(), payoutId)));
-    expect(new Set(results)).toEqual(new Set(["submitted"]));
+    // One sends at a time; the others find it being sent and wait, or send again under the same reference.
+    expect(results).toContain("submitted");
+    expect(results.every((r) => r === "submitted" || r === "busy")).toBe(true);
     expect(before - value(await sim.getBalance()).available.amount).toBe(97_700n);
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attempt: 1 });
     expect(await balanceOf(db.app, accounts.payoutInTransit(payoutId))).toBe(97_700n);

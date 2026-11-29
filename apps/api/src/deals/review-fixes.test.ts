@@ -10,6 +10,7 @@ import { round } from "../runtime/worker-loop.js";
 import { acceptTerms, confirmKeyPoint, getDeal, requestTermsChange } from "./agreement-flow.js";
 import { pollOpenPayments, settlePayment, startPayment } from "./funding-flow.js";
 import { acceptDelivery, markDelivered, pollSubmittedPayouts, releaseElapsedInspections, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
+import { SEND_CLAIM_MS } from "./sending.js";
 import { errorCode, MAX_FAILURES, processInbox, processOutbox } from "./worker.js";
 
 /**
@@ -407,5 +408,64 @@ describe("smaller findings", () => {
       reasons: [expect.objectContaining({ code: "OVER_DEAL_LIMIT", side: "buyer" }), expect.objectContaining({ code: "OVER_DEAL_LIMIT", side: "seller" })],
     });
     expect(value(await send("seller")).response.terms.quote.buyerPays.amount).toBe("10000000");
+  });
+});
+
+describe("review of #22: one worker at a time sends a payout", () => {
+  it("a slow worker whose refused send was overtaken by another worker's send books nothing", async () => {
+    const { holdingId, payoutId } = await released();
+    let overtaken: string | null = null;
+    const slow = context({
+      provider: providerLike({
+        createTransfer: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })),
+        verifyTransfer: async (reference) => {
+          // The provider has nothing under this reference yet...
+          const stale = await sim.verifyTransfer(reference);
+          // ...then this worker's claim runs out, and another worker sends the payout.
+          clock.now += SEND_CLAIM_MS + 1;
+          overtaken = await sendPayout(context(), payoutId);
+          return stale;
+        },
+      }),
+    });
+    expect(await sendPayout(slow, payoutId)).toBe("nothing_to_do");
+    expect(overtaken).toBe("submitted");
+    // Before the fix the payout was booked as failed and owed to the seller again, though the transfer went out.
+    expect(await one("SELECT state, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED", attention: null });
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("a second worker waits while the first is sending, and a claim left by a worker that died runs out", async () => {
+    const { payoutId } = await released();
+    let meanwhile: string | null = null;
+    const first = context({
+      provider: providerLike({
+        createTransfer: async (input) => {
+          meanwhile = await sendPayout(context(), payoutId);
+          return sim.createTransfer(input);
+        },
+      }),
+    });
+    expect(await sendPayout(first, payoutId)).toBe("submitted");
+    expect(meanwhile).toBe("busy");
+    expect(await one("SELECT sender FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ sender: null });
+
+    await db.owner.query("UPDATE app.payouts SET sender = uuidv7(), sender_until = to_timestamp($2 / 1000.0) WHERE id = $1", [payoutId, clock.now + 1_000]);
+    expect(await sendPayout(context(), payoutId)).toBe("busy");
+    clock.now += 1_001;
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+  });
+
+  it("a confirmation with a charge below zero is never booked; a person is told", async () => {
+    const { payoutId } = await released();
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    sim.processOutgoing();
+    const status = value(await sim.verifyTransfer(payoutId));
+    const odd = context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(ok({ ...status, charge: ETB(-5n) })) }) });
+    expect(await settlePayout(odd, payoutId)).toBe("mismatch");
+    expect(await one("SELECT state, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED", attention: "CHARGE_MISMATCH" });
   });
 });
