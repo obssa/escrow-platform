@@ -1,0 +1,90 @@
+import { PLACEHOLDER_RULE_SET } from "@escrow/domain";
+import { migrate } from "@escrow/ledger";
+import pg from "pg";
+import type { ReleaseContext } from "../deals/release-flow.js";
+import { testAuthenticator } from "../http/auth.js";
+import { buildServer } from "../http/server.js";
+import { allMigrations } from "../platform/migrations.js";
+import type { Config } from "./config.js";
+import { createSandbox } from "./sandbox.js";
+import { runWorker } from "./worker-loop.js";
+
+/**
+ * Starts the service: the HTTP server and the background worker, in one process.
+ *
+ * Only test mode exists so far. It runs against a real database, with the simulated payment
+ * provider and the placeholder rule set. Nothing here can touch real money.
+ */
+
+export interface Reporter {
+  /** Something worth knowing happened, such as "listening". Never personal data. */
+  info(event: string, details?: Readonly<Record<string, string | number>>): void;
+  /** Something went wrong in the named place. */
+  error(where: string, error: unknown): void;
+}
+
+export interface Running {
+  /** Where the server is listening, for example "http://127.0.0.1:8080". */
+  readonly url: string;
+  /** Stops taking requests, lets the round in progress finish, and closes the database connections. */
+  stop(): Promise<void>;
+}
+
+/** The application's connection pool. A connection that breaks while idle is reported and replaced; it must never crash the process. */
+export function connect(config: Pick<Config, "databaseUrl" | "poolSize">, report: Reporter): pg.Pool {
+  const pool = new pg.Pool({ connectionString: config.databaseUrl, max: config.poolSize });
+  pool.on("error", (error) => report.error("database_pool", error));
+  return pool;
+}
+
+export async function start(config: Config, report: Reporter): Promise<Running> {
+  if (config.migrationDatabaseUrl !== null) {
+    const owner = new pg.Client({ connectionString: config.migrationDatabaseUrl });
+    await owner.connect();
+    try {
+      const applied = await migrate(owner, allMigrations());
+      report.info("migrated", { applied: applied.length });
+    } finally {
+      await owner.end();
+    }
+  }
+
+  const pool = connect(config, report);
+
+  const now = (): number => Date.now();
+  const sandbox = createSandbox(now);
+  const ctx: ReleaseContext = {
+    pool,
+    ruleSets: [PLACEHOLDER_RULE_SET],
+    mode: config.mode,
+    now,
+    parties: sandbox.parties,
+    provider: sandbox.provider,
+    destinations: sandbox.destinations,
+  };
+
+  const app = buildServer({ ctx, auth: testAuthenticator(), testRoutes: sandbox.routes, onError: (error) => report.error("request", error) });
+  const url = await app.listen({ host: config.host, port: config.port });
+
+  const stopping = new AbortController();
+  const worker = runWorker(ctx, {
+    pass: { limit: 50, leaseSeconds: 60, retrySeconds: 5 },
+    intervalMs: config.workerIntervalMs,
+    pollEveryRounds: 10,
+    signal: stopping.signal,
+    onError: (step, error) => report.error(`worker.${step}`, error),
+    beforeRound: () => sandbox.pump(ctx),
+  });
+  report.info("listening", { url, mode: config.mode });
+
+  return {
+    url,
+    stop: async () => {
+      stopping.abort();
+      await app.close();
+      await worker;
+      await pool.end();
+      report.info("stopped");
+    },
+  };
+}

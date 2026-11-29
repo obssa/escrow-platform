@@ -225,7 +225,11 @@ How it behaves:
 - Staff permissions are checked in the API from the role table in `04-security-and-standards.md`.
 - The HTTP layer does not know how people sign in. It asks an authenticator who is calling. The only one so far trusts a test header, and the server refuses to start with it in live mode.
 
-Not built yet: real sign-in, API keys, rate limits, pagination and list endpoints, outgoing webhooks, and the process that starts the server and schedules the worker passes.
+**Running it.** `apps/api/src/runtime` starts the HTTP server and the background worker in one process (`pnpm sandbox`). Settings come from environment variables and are checked at start-up; a wrong value stops the process with a message. The worker does a round of every kind of background work, rests, and repeats; a failure in one kind is reported and does not stop the others. On a stop signal it finishes the round in progress and closes cleanly. Logs are one JSON line per event and carry the kind of error and where it happened, never its message.
+
+**Test mode (the sandbox).** The real API, worker, database and ledger run with a simulated payment provider inside the process, the placeholder rule set, and a directory in which any well-formed name is a verified person. Three extra endpoints under `/v1/test` play the buyer's part at the provider. The service cannot be configured for live mode at all yet, and the server refuses test sign-in or test endpoints in live mode.
+
+Not built yet: real sign-in, API keys, rate limits, pagination and list endpoints, outgoing webhooks, a compiled production build, and running the worker as a separate process.
 
 ## 9. Handling 30,000 people at once
 

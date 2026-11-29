@@ -30,6 +30,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   POINTS_NOT_CONFIRMED: [409, "Every key point must be confirmed before the terms can be accepted"],
   ACCEPTANCE_WINDOW_CLOSED: [409, "The time to accept these terms has passed"],
   FUNDING_WINDOW_CLOSED: [409, "The time to pay for this deal has passed"],
+  TEST_ACTION_REFUSED: [409, "The simulated provider refused this"],
 
   // The content is refused
   INVALID_TERMS: [422, "The terms are not valid"],

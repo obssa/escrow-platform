@@ -10,7 +10,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
-      exclude: ["src/**/*.test.ts", "src/index.ts"],
+      exclude: ["src/**/*.test.ts", "src/index.ts", "src/main.ts"],
       reporter: ["text-summary", "json-summary"],
       // API code moves money. These floors only ever go up.
       thresholds: { lines: 95, functions: 95, branches: 95, statements: 95 },

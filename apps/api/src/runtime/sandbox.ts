@@ -1,0 +1,88 @@
+import { randomBytes } from "node:crypto";
+import type { Level } from "@escrow/domain";
+import { type Destination, Simulator } from "@escrow/payments";
+import { z } from "zod";
+import type { PartyDirectory } from "../deals/agreement-flow.js";
+import { receiveProviderCallback } from "../deals/funding-flow.js";
+import type { ReleaseContext } from "../deals/release-flow.js";
+import { Refusal } from "../http/problem.js";
+import { money } from "../http/schemas.js";
+import type { Call, Route, RouteResponse } from "../http/server.js";
+
+/**
+ * The sandbox: everything test mode needs in place of the outside world.
+ *
+ * - A simulated payment provider, living in this process.
+ * - A directory in which every well-formed user id is a verified person with a made-up bank account.
+ * - Test-only endpoints that play the customer's part at the provider ("the buyer pays now").
+ *
+ * None of this can be reached in live mode: the server refuses to start with test routes there.
+ */
+
+const USER_ID = /^[A-Za-z0-9_-]{1,100}$/;
+const SANDBOX_LEVEL: Level = "L2";
+
+export interface Sandbox {
+  readonly provider: Simulator;
+  readonly parties: PartyDirectory;
+  readonly destinations: ReleaseContext["destinations"];
+  readonly routes: readonly Route[];
+  /** Does what the provider would do by itself: finishes waiting payouts and delivers its callbacks. Run before each worker pass. */
+  pump(ctx: ReleaseContext): Promise<void>;
+}
+
+const payAmountBody = z.object({ amount: money }).strict();
+
+export function createSandbox(now: () => number): Sandbox {
+  // The simulator lives in this process, so its signing secret never needs to leave it.
+  const provider = new Simulator({ secret: randomBytes(32).toString("hex"), now });
+
+  const act = (result: ReturnType<Simulator["customerPays"]>): RouteResponse => {
+    if (result.ok) return { status: 200, body: { state: result.value } };
+    if (result.error.code === "NOT_FOUND") throw new Refusal("NOT_FOUND");
+    throw new Refusal("TEST_ACTION_REFUSED", { reason: result.error.reason });
+  };
+  const paymentId = (call: Call): string => call.params["id"] as string;
+
+  const routes: Route[] = [
+    {
+      method: "POST",
+      path: "/v1/test/payments/:id/pay",
+      summary: "Test mode only: the customer pays this payment in full at the simulated provider.",
+      access: "user",
+      handle: (call) => Promise.resolve(act(provider.customerPays(paymentId(call)))),
+    },
+    {
+      method: "POST",
+      path: "/v1/test/payments/:id/pay-amount",
+      summary: "Test mode only: the customer pays a different amount, to see how a mismatch is handled.",
+      access: "user",
+      body: payAmountBody,
+      handle: (call) => {
+        const { amount } = call.body as z.infer<typeof payAmountBody>;
+        return Promise.resolve(act(provider.customerPays(paymentId(call), { amount: BigInt(amount.amount), currency: amount.currency })));
+      },
+    },
+    {
+      method: "POST",
+      path: "/v1/test/payments/:id/fail",
+      summary: "Test mode only: the customer gives up, or their bank declines.",
+      access: "user",
+      handle: (call) => Promise.resolve(act(provider.customerFails(paymentId(call)))),
+    },
+  ];
+
+  return {
+    provider,
+    parties: { levelOf: (userId) => Promise.resolve(USER_ID.test(userId) ? SANDBOX_LEVEL : null) },
+    destinations: {
+      payoutDestinationOf: (userId): Promise<Destination | null> =>
+        Promise.resolve(USER_ID.test(userId) ? { kind: "bank", institution: "sandbox-bank", accountNumber: `SBX-${userId}`, accountName: userId } : null),
+    },
+    routes,
+    pump: async (ctx) => {
+      provider.processOutgoing();
+      for (const callback of provider.takeDueCallbacks()) await receiveProviderCallback(ctx, callback.rawBody, callback.headers);
+    },
+  };
+}

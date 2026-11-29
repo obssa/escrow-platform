@@ -1,0 +1,73 @@
+import { pollOpenPayments } from "../deals/funding-flow.js";
+import { pollSubmittedPayouts, type ReleaseContext, releaseElapsedInspections } from "../deals/release-flow.js";
+import { type PassOptions, processInbox, processOutbox } from "../deals/worker.js";
+
+/**
+ * Runs the background work again and again. See docs/02-architecture.md, section 6.
+ *
+ * One round does every kind of work once. A failure in one kind is reported and does not stop
+ * the others or the next round: the work is still in the database and is picked up again.
+ * Several workers can run this at the same time.
+ */
+
+export interface WorkerOptions {
+  readonly pass: PassOptions;
+  /** How long to rest between rounds. */
+  readonly intervalMs: number;
+  /** Ask the provider about open payments and payouts every this-many rounds. Callbacks cover the rest. */
+  readonly pollEveryRounds: number;
+  /** Stops the loop after the round in progress. */
+  readonly signal: AbortSignal;
+  /** Told about anything that went wrong, with the name of the step. */
+  readonly onError: (step: string, error: unknown) => void;
+  /** Extra work to do at the start of each round. The sandbox uses it to play the provider's part. */
+  readonly beforeRound?: () => Promise<void>;
+  /** How to wait. Tests replace it so they do not have to. */
+  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+}
+
+/** Waits `ms`, or less if the signal fires first. */
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const done = (): void => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done);
+  });
+}
+
+/** Does every kind of background work once. `polling` adds the steps that ask the provider about open payments and payouts. */
+export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "pass" | "onError" | "beforeRound">, polling: boolean): Promise<void> {
+  const steps: readonly [name: string, run: (() => Promise<unknown>) | undefined][] = [
+    ["before_round", options.beforeRound],
+    ["inbox", () => processInbox(ctx, options.pass)],
+    ["outbox", () => processOutbox(ctx, options.pass)],
+    ["poll_payments", polling ? () => pollOpenPayments(ctx, options.pass.limit) : undefined],
+    ["poll_payouts", polling ? () => pollSubmittedPayouts(ctx, options.pass.limit) : undefined],
+    ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit)],
+  ];
+  for (const [name, run] of steps) {
+    if (run === undefined) continue;
+    try {
+      await run();
+    } catch (error) {
+      options.onError(name, error);
+    }
+  }
+}
+
+/** Runs rounds until the signal fires. Returns how many rounds it did. */
+export async function runWorker(ctx: ReleaseContext, options: WorkerOptions): Promise<number> {
+  const wait = options.sleep ?? sleep;
+  let rounds = 0;
+  while (!options.signal.aborted) {
+    await round(ctx, options, rounds % options.pollEveryRounds === 0);
+    rounds += 1;
+    await wait(options.intervalMs, options.signal);
+  }
+  return rounds;
+}

@@ -29,24 +29,47 @@ Every screen with sample data, in English and Amharic, light and dark, on phone 
 
 ## Run it locally
 
-Requires Node 24.
+Requires Node 24 and, for anything beyond the prototype, Docker.
 
 ```
 corepack enable
 pnpm install
-pnpm serve:prototype     # http://127.0.0.1:4173
+pnpm serve:prototype     # the clickable design prototype at http://127.0.0.1:4173
 pnpm lint
-pnpm test:prototype      # on Windows: set PW_CHANNEL=msedge to use installed Edge
+pnpm typecheck
+pnpm test                # every unit and database test; starts a PostgreSQL in Docker
+pnpm test:prototype      # browser tests; on Windows set PW_CHANNEL=msedge to use installed Edge
 ```
+
+### The sandbox: the real service with a simulated payment provider
+
+Test mode runs the real API, worker, database and ledger. Only the payment provider and the people are made up. No real money can be involved.
+
+```
+copy .env.example .env   # on macOS or Linux: cp .env.example .env
+pnpm sandbox:db          # start PostgreSQL in Docker, on 127.0.0.1:54329
+pnpm sandbox             # start the service on http://127.0.0.1:8080 (leave it running)
+pnpm sandbox:demo        # in a second terminal: run one whole deal and print each step
+```
+
+- The API description is at `http://127.0.0.1:8080/openapi.json`.
+- In test mode a request says who it is from with a header: `X-Test-User: any_name` for a customer, `X-Test-Staff: any_name:finance` for staff. Any well-formed name is a verified person. This is not security; it exists so the flows can be tried, and the service refuses to start this way in live mode.
+- `POST /v1/test/payments/{id}/pay` plays the buyer paying at the provider. There are also `/pay-amount` and `/fail`.
+- Stop the database with `docker compose -f infra/local/compose.yaml stop`. Add `down -v` instead of `stop` to delete its data.
 
 ## Repository layout
 
 ```
-prototype/   Clickable design prototype and design tokens
-docs/        Design pack
-tests/       Browser tests for the prototype
-scripts/     Small Node scripts
-.github/     CI/CD pipeline
+apps/api/           The API and background worker
+packages/domain/    Money, state machines, rules and fees (pure logic)
+packages/ledger/    Double-entry ledger on PostgreSQL
+packages/payments/  Payment provider interface and simulator
+prototype/          Clickable design prototype and design tokens
+infra/local/        Local database for development
+docs/               Design pack and decision records
+tests/              Browser tests for the prototype
+scripts/            Small Node scripts
+.github/            CI/CD pipeline
 ```
 
 ## Licence

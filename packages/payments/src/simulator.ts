@@ -64,6 +64,9 @@ export interface SimulatorOptions {
   readonly accountNames?: Readonly<Record<string, string>>;
 }
 
+/** Why the simulated customer could not do something at the provider. */
+export type CustomerRefusal = { readonly code: "NOT_FOUND" } | { readonly code: "REJECTED"; readonly reason: string };
+
 interface Collection {
   readonly input: CollectionInput;
   readonly providerReference: string;
@@ -206,7 +209,7 @@ export class Simulator implements PaymentProvider {
   /* ---- What the customer and the provider do, driven by the test ---- */
 
   /** The customer pays on the provider's page. By default the full amount; a test can make them pay a different one. */
-  customerPays(reference: string, amount?: Money): Result<CollectionStatus["state"], ProviderError> {
+  customerPays(reference: string, amount?: Money): Result<CollectionStatus["state"], CustomerRefusal> {
     const collection = this.#collections.get(reference);
     if (collection === undefined) return err({ code: "NOT_FOUND" });
     this.#expireIfDue(collection);
@@ -224,7 +227,7 @@ export class Simulator implements PaymentProvider {
   }
 
   /** The customer gives up, or their bank declines. */
-  customerFails(reference: string): Result<CollectionStatus["state"], ProviderError> {
+  customerFails(reference: string): Result<CollectionStatus["state"], CustomerRefusal> {
     const collection = this.#collections.get(reference);
     if (collection === undefined) return err({ code: "NOT_FOUND" });
     if (collection.state !== "pending") return err({ code: "REJECTED", reason: `the payment is ${collection.state}` });
