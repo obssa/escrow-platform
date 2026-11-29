@@ -9,7 +9,6 @@ import { allMigrations } from "../platform/migrations.js";
 import { receiveProviderCallback, settlePayment, startPayment } from "./funding-flow.js";
 import { pollSubmittedRefunds, queueReturn, sendRefund, settleRefund } from "./refund-flow.js";
 import { setPayoutsPaused } from "./release-flow.js";
-import { SEND_CLAIM_MS } from "./sending.js";
 import { processInbox, processOutbox } from "./worker.js";
 
 let db: TestDatabase;
@@ -359,8 +358,11 @@ function unwrapStatus(result: Awaited<ReturnType<typeof sim.verifyRefund>>): Tra
   return result.value;
 }
 
-describe("review of #22: one worker at a time sends a refund, and odd answers are refused", () => {
-  it("a slow worker whose refused send was overtaken by another worker's send books nothing", async () => {
+describe("reviews of #22 and #24: one worker at a time sends a refund, a slow one is harmless, and odd answers are refused", () => {
+  /** As if this worker's claim had run out: the claim is timed by the database's clock. */
+  const claimRunsOut = (refundId: string) => db.owner.query("UPDATE app.refunds SET sender_until = now() - interval '1 second' WHERE id = $1", [refundId]);
+
+  it("a slow first send that was refused, overtaken by another worker's send, books nothing", async () => {
     const { paymentId, refundId } = await unmatched();
     let overtaken: string | null = null;
     const slow = context({
@@ -368,7 +370,7 @@ describe("review of #22: one worker at a time sends a refund, and odd answers ar
         createRefund: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })),
         verifyRefund: async (reference) => {
           const stale = await sim.verifyRefund(reference);
-          clock.now += SEND_CLAIM_MS + 1;
+          await claimRunsOut(refundId);
           overtaken = await sendRefund(context(), refundId);
           return stale;
         },
@@ -384,7 +386,31 @@ describe("review of #22: one worker at a time sends a refund, and odd answers ar
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
 
-  it("a second worker waits while the first is sending, and a claim left by a worker that died runs out", async () => {
+  it("a refused resend, while a slow first send is still at the provider, books nothing and tells a person", async () => {
+    const { paymentId, refundId } = await unmatched();
+    let resend: string | null = null;
+    const slow = context({
+      provider: providerLike({
+        createRefund: async (input) => {
+          await claimRunsOut(refundId);
+          resend = await sendRefund(
+            context({ provider: providerLike({ createRefund: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })) }) }),
+            refundId,
+          );
+          return sim.createRefund(input);
+        },
+      }),
+    });
+    expect(await sendRefund(slow, refundId)).toBe("submitted");
+    expect(resend).toBe("refused");
+    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: "RESEND_REFUSED_INSUFFICIENT_BALANCE" });
+    expect(await owedBack(paymentId)).toBe(0n);
+    sim.processOutgoing();
+    expect(await settleRefund(context(), refundId)).toBe("confirmed");
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("a second worker waits while the first is sending; a claim left by a worker that died runs out", async () => {
     const { refundId } = await unmatched();
     let meanwhile: string | null = null;
     const first = context({
@@ -398,9 +424,18 @@ describe("review of #22: one worker at a time sends a refund, and odd answers ar
     expect(await sendRefund(first, refundId)).toBe("submitted");
     expect(meanwhile).toBe("busy");
 
-    await db.owner.query("UPDATE app.refunds SET sender = uuidv7(), sender_until = to_timestamp($2 / 1000.0) WHERE id = $1", [refundId, clock.now + 1_000]);
+    await db.owner.query("UPDATE app.refunds SET sender = uuidv7(), sender_until = now() + interval '1 hour' WHERE id = $1", [refundId]);
     expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
-    clock.now += 1_001;
+    await claimRunsOut(refundId);
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+  });
+
+  it("a provider call that throws still gives up the claim", async () => {
+    const { paymentId, refundId } = await unmatched();
+    const breaking = context({ provider: providerLike({ createRefund: () => Promise.reject(new Error("socket hang up")) }) });
+    await expect(sendRefund(breaking, refundId)).rejects.toThrow("socket hang up");
+    expect((await db.app.query("SELECT sender FROM app.refunds WHERE id = $1", [refundId])).rows).toEqual([{ sender: null }]);
+    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED" });
     expect(await sendRefund(context(), refundId)).toBe("submitted");
   });
 
@@ -416,16 +451,13 @@ describe("review of #22: one worker at a time sends a refund, and odd answers ar
   });
 
   it("a request that never arrived at the provider is sent again", async () => {
-    const { paymentId, refundId } = await unmatched();
-    // Nothing reaches the provider during an outage; the next send makes the refund.
+    const { refundId } = await unmatched();
     Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
     expect(await sendRefund(context(), refundId)).toBe("retry");
     expect(await sim.verifyRefund(refundId)).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
     expect(await sendRefund(context(), refundId)).toBe("submitted");
     sim.processOutgoing();
     expect(await settleRefund(context(), refundId)).toBe("confirmed");
-
-    expect(paymentId).toBeDefined();
   });
 
   it("a refund for more than its payment brought in is refused by the ledger before anything reaches the provider", async () => {
