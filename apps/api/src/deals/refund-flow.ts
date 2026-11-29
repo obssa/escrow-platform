@@ -474,7 +474,13 @@ async function bookReturned(tx: Queryable, ctx: FundingContext, current: RefundR
   // A refund out of a holding: the holding is now refunded.
   if (current.holding_id !== null) {
     const refunded = unwrap(transition(holdingMachine, "REFUND_PENDING", "refund_confirmed", "system"));
-    await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [current.holding_id, refunded, ctx.now()]);
+    const moved = await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1 AND state = 'REFUND_PENDING' RETURNING 1`, [
+      current.holding_id,
+      refunded,
+      ctx.now(),
+    ]);
+    // Its refund was queued as it became REFUND_PENDING, and only this confirms it: anything else is a bug, and stops here.
+    if (moved.rows.length !== 1) throw new Error(`holding ${current.holding_id} is not waiting for its refund`);
   }
 }
 

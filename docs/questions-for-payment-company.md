@@ -56,3 +56,8 @@ Take this list to each provider you speak to. The answers set real limits in the
 29. If we send a refund or a transfer again with the same reference (because your answer to the first request was lost), do you treat it as the same refund or transfer, and never make it twice? Does your status call show a refund or transfer as soon as it has been accepted?
 30. Once you have reported a refund or transfer as failed, can a new request with the same reference ever make a new one? Or does the same reference always return that failure?
 31. If a request to make a transfer or refund reaches you late (for example two minutes after we sent it, because of a network fault), can you still make it? How long after we send a request can it still take effect?
+
+## 9. Added 30 Nov 2026
+
+32. When we open a payment with an expiry time, does your checkout (and any payment request already sent to the customer's phone) stop accepting payment at that time? If not, how long after it can the customer still pay? We keep watching a closed payment for three days after its expiry time, so this decides whether that is long enough.
+33. How long after a customer's payment can we still refund it to the same account or wallet? A deal can stay open for weeks before it is cancelled. If a refund is refused because the payment is too old, what is the other way to return the money?

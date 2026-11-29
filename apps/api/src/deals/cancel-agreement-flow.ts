@@ -8,6 +8,7 @@ import {
   ok,
   type Result,
   ruleSetVersion,
+  type Side,
   transition,
   unwrap,
 } from "@escrow/domain";
@@ -40,7 +41,9 @@ export type CancelRequestError =
   | { readonly code: "REQUEST_NOT_FOUND" }
   | { readonly code: "REQUEST_CLOSED" }
   | { readonly code: "ONLY_THE_OTHER_SIDE_ANSWERS" }
-  | { readonly code: "ONLY_THE_ASKER_WITHDRAWS" };
+  | { readonly code: "ONLY_THE_ASKER_WITHDRAWS" }
+  /** Part of the money is not simply held (frozen, part paid): cancelling by agreement does not touch it. */
+  | { readonly code: "MONEY_NOT_SIMPLY_HELD" };
 
 interface RequestRow {
   readonly id: string;
@@ -82,7 +85,8 @@ export function askToCancel(
           actor.userId,
           ctx.now(),
         ]);
-        // The other side is to be told (by message, once notifications are built).
+        // Who asked, in the deal's history (which nobody can change), and the other side is to be told.
+        await recordEvent(tx, ctx, deal.id, "cancel_requested", deal.state, deal.state, side, actor.userId);
         await publish(tx, ctx.mode, "deal.cancel_requested", { dealId: deal.id, by: side });
       }
       return ok(await view(tx, deal, side));
@@ -107,6 +111,7 @@ export function withdrawCancelRequest(
       if (request.asked_by !== side) return err({ code: "ONLY_THE_ASKER_WITHDRAWS" });
       if (request.state !== "OPEN") return err({ code: "REQUEST_CLOSED" });
       await closeRequest(tx, ctx, request.id, "WITHDRAWN", actor.userId);
+      await recordEvent(tx, ctx, deal.id, "cancel_withdrawn", deal.state, deal.state, side, actor.userId);
       return ok(await view(tx, deal, side));
     }),
   );
@@ -137,10 +142,11 @@ export function answerCancelRequest(
       if (request.state !== "OPEN") return err({ code: "REQUEST_CLOSED" });
       if (!input.agree) {
         await closeRequest(tx, ctx, request.id, "DECLINED", actor.userId);
+        await recordEvent(tx, ctx, deal.id, "cancel_declined", deal.state, deal.state, side, actor.userId);
         await publish(tx, ctx.mode, "deal.cancel_declined", { dealId: deal.id, by: side });
         return ok(await view(tx, deal, side));
       }
-      const cancelled = await cancelByAgreement(tx, ctx, deal);
+      const cancelled = await cancelByAgreement(tx, ctx, deal, side, actor.userId);
       if (!cancelled.ok) return cancelled;
       await closeRequest(tx, ctx, request.id, "ACCEPTED", actor.userId);
       return ok(await view(tx, cancelled.value, side));
@@ -149,15 +155,25 @@ export function answerCancelRequest(
 }
 
 /** Refunds every funded holding of the deal and cancels it. Under the deal's lock, inside the caller's transaction. */
-async function cancelByAgreement(tx: Queryable, ctx: FundingContext, deal: DealRow): Promise<Result<DealRow, CancelRequestError>> {
+async function cancelByAgreement(
+  tx: Queryable,
+  ctx: FundingContext,
+  deal: DealRow,
+  agreedBy: Side,
+  agreedById: string,
+): Promise<Result<DealRow, CancelRequestError>> {
   // A request open when the deal moved on has lapsed already; this guards the money all the same.
   if (deal.state !== "ACTIVE") return err({ code: "WRONG_STATE", state: deal.state });
   const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
   if (!rules.ok) return err({ code: "RULES_UNAVAILABLE" });
   const now = ctx.now();
 
-  const holdings = await tx.query("SELECT id FROM app.holdings WHERE deal_id = $1 AND state = 'FUNDED' ORDER BY id FOR UPDATE", [deal.id]);
-  for (const holding of holdings.rows as { id: string }[]) {
+  // Every holding with money in it must be simply held. One frozen or part paid is not this tool's to touch, and a deal
+  // is never cancelled with money left in it (review of #39).
+  const holdings = await tx.query("SELECT id, state FROM app.holdings WHERE deal_id = $1 AND state <> 'CLOSED' ORDER BY id FOR UPDATE", [deal.id]);
+  const rows = holdings.rows as { id: string; state: string }[];
+  if (rows.some((holding) => holding.state !== "FUNDED")) return err({ code: "MONEY_NOT_SIMPLY_HELD" });
+  for (const holding of rows) {
     // The payment that funded it. Part payments are not built: a funded holding has exactly one.
     const funding = await tx.query("SELECT id FROM app.payments WHERE holding_id = $1 AND result = 'funded'", [holding.id]);
     if (funding.rows.length !== 1) throw new Error(`holding ${holding.id} has ${funding.rows.length} funding payments; expected one`);
@@ -174,9 +190,10 @@ async function cancelByAgreement(tx: Queryable, ctx: FundingContext, deal: DealR
 
     // The money goes back to the payment it came from, by the same steps as any money owed back.
     const refundId = await queueHoldingRefund(tx, ctx, { dealId: deal.id, holdingId: holding.id, paymentId, amount: amounts.toBuyer });
+    // A funded holding has never been refunded, so its refund is always new.
+    if (refundId === null) throw new Error(`holding ${holding.id} already has a refund`);
     unwrap(await post(tx, unwrap(heldOwedBack({ holdingId: holding.id, paymentId, amount: amounts.toBuyer }))));
-    if (amounts.kept.amount > 0n)
-      unwrap(await post(tx, unwrap(refundChargeKept({ holdingId: holding.id, refundId: refundId as string, amount: amounts.kept }))));
+    if (amounts.kept.amount > 0n) unwrap(await post(tx, unwrap(refundChargeKept({ holdingId: holding.id, refundId, amount: amounts.kept }))));
     const pending = unwrap(transition(holdingMachine, "FUNDED", "decide_refund", "system"));
     await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [holding.id, pending, now]);
     await recordDecision(tx, deal.id, decision, now);
@@ -184,7 +201,8 @@ async function cancelByAgreement(tx: Queryable, ctx: FundingContext, deal: DealR
 
   const next = unwrap(transition(dealMachine, deal.state, "mutual_cancel", "system"));
   await tx.query(`UPDATE app.deals SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [deal.id, next, now]);
-  await recordEvent(tx, ctx, deal.id, "mutual_cancel", deal.state, next, "system", "");
+  // The side that agreed, and who, in the deal's history; the side that asked is in its "cancel_requested" event.
+  await recordEvent(tx, ctx, deal.id, "mutual_cancel", deal.state, next, agreedBy, agreedById);
   // Both sides are to be told (by message, once notifications are built).
   await publish(tx, ctx.mode, "deal.cancelled", { dealId: deal.id, by: "both" });
   return ok({ ...deal, state: next });

@@ -197,3 +197,76 @@ describe("a holding the code cannot account for", () => {
     expect((await one("SELECT state FROM app.deals WHERE id = $1", [deal.id])).state).toBe("ACTIVE");
   });
 });
+
+describe("review of #39", () => {
+  it("money not simply held (frozen) is never touched: the deal is not cancelled", async () => {
+    const { deal, buyer, seller, holdingId } = await active();
+    const requestId = await requestOf(buyer, deal.id);
+    await db.owner.query("UPDATE app.holdings SET state = 'FROZEN' WHERE id = $1", [holdingId]);
+    expect(failure(await answer(seller, deal.id, requestId, true))).toEqual({ code: "MONEY_NOT_SIMPLY_HELD" });
+    expect((await one("SELECT state FROM app.deals WHERE id = $1", [deal.id])).state).toBe("ACTIVE");
+    expect(await balanceOf(db.app, accounts.dealHeld(holdingId))).toBe(100_000n);
+    expect((await db.app.query("SELECT 1 FROM app.refunds WHERE deal_id = $1", [deal.id])).rows).toHaveLength(0);
+  });
+
+  it("who asked, withdrew, declined and agreed is in the deal's history, which nobody can change", async () => {
+    const { deal, buyer, seller } = await active();
+    const first = await requestOf(seller, deal.id);
+    value(await withdraw(seller, deal.id, first));
+    const second = await requestOf(seller, deal.id);
+    value(await answer(buyer, deal.id, second, false));
+    const third = await requestOf(seller, deal.id);
+    value(await answer(buyer, deal.id, third, true));
+    const history = await db.app.query(
+      "SELECT event, from_state, to_state, actor, actor_id FROM app.deal_events WHERE deal_id = $1 AND event LIKE '%cancel%' ORDER BY id",
+      [deal.id],
+    );
+    expect(history.rows).toEqual([
+      { event: "cancel_requested", from_state: "ACTIVE", to_state: "ACTIVE", actor: "seller", actor_id: seller },
+      { event: "cancel_withdrawn", from_state: "ACTIVE", to_state: "ACTIVE", actor: "seller", actor_id: seller },
+      { event: "cancel_requested", from_state: "ACTIVE", to_state: "ACTIVE", actor: "seller", actor_id: seller },
+      { event: "cancel_declined", from_state: "ACTIVE", to_state: "ACTIVE", actor: "buyer", actor_id: buyer },
+      { event: "cancel_requested", from_state: "ACTIVE", to_state: "ACTIVE", actor: "seller", actor_id: seller },
+      { event: "mutual_cancel", from_state: "ACTIVE", to_state: "CANCELLED", actor: "buyer", actor_id: buyer },
+    ]);
+  });
+
+  it("the handover code first: the request lapses; agreeing first: the code no longer works", async () => {
+    const codeFirst = await active(inPerson);
+    const lapsing = await requestOf(codeFirst.seller, codeFirst.deal.id);
+    const code = value(await issueHandoverCode(context(), { userId: codeFirst.buyer }, { idempotencyKey: key(), dealId: codeFirst.deal.id })).code as string;
+    expect(
+      value(await enterHandoverCode(context(), { userId: codeFirst.seller }, { idempotencyKey: key(), dealId: codeFirst.deal.id, code })).response.accepted,
+    ).toBe(true);
+    expect(failure(await answer(codeFirst.buyer, codeFirst.deal.id, lapsing, true))).toEqual({ code: "REQUEST_CLOSED" });
+
+    const agreedFirst = await active(inPerson);
+    const request = await requestOf(agreedFirst.seller, agreedFirst.deal.id);
+    const later = value(await issueHandoverCode(context(), { userId: agreedFirst.buyer }, { idempotencyKey: key(), dealId: agreedFirst.deal.id }))
+      .code as string;
+    value(await answer(agreedFirst.buyer, agreedFirst.deal.id, request, true));
+    const entered = await enterHandoverCode(context(), { userId: agreedFirst.seller }, { idempotencyKey: key(), dealId: agreedFirst.deal.id, code: later });
+    expect(entered.ok).toBe(false);
+    expect((await db.app.query("SELECT 1 FROM app.payouts WHERE deal_id = $1", [agreedFirst.deal.id])).rows).toHaveLength(0);
+  });
+
+  it("states that cannot happen stop with an error instead of moving money: a second refund, a holding not waiting", async () => {
+    const twice = await active();
+    const requestId = await requestOf(twice.buyer, twice.deal.id);
+    const paymentId = (await one("SELECT id FROM app.payments WHERE holding_id = $1", [twice.holdingId])).id as string;
+    await db.owner.query(
+      `INSERT INTO app.refunds (deal_id, payment_id, holding_id, source, state, provider, amount, currency, reason, created_at, updated_at)
+       VALUES ($1, $2, $3, 'cancelled', 'QUEUED', 'sim', 1, 'ETB', 'TEST', now(), now())`,
+      [twice.deal.id, paymentId, twice.holdingId],
+    );
+    await expect(answer(twice.seller, twice.deal.id, requestId, true)).rejects.toThrow(/already has a refund/);
+
+    const moved = await active();
+    value(await answer(moved.seller, moved.deal.id, await requestOf(moved.buyer, moved.deal.id), true));
+    const refundId = (await one("SELECT id FROM app.refunds WHERE holding_id = $1", [moved.holdingId])).id as string;
+    await db.owner.query("UPDATE app.holdings SET state = 'FUNDED' WHERE id = $1", [moved.holdingId]);
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+    sim.processOutgoing();
+    await expect(settleRefund(context(), refundId)).rejects.toThrow(/not waiting for its refund/);
+  });
+});
