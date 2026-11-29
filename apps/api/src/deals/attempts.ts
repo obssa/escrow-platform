@@ -26,19 +26,38 @@ export async function recordAttempt(tx: Queryable, kind: AttemptKind, ownerId: s
   );
 }
 
-/** A person requeued it under a new reference, or its failure was booked: the reference is given up, and watched. */
+/**
+ * A person requeued it under a new reference, or its failure was booked: the reference is given up, and watched.
+ * Each time, the watch runs from now, so a requeue days after the failure was booked still watches the old reference
+ * while the new one is out (fix from the independent review of #34). An attempt booked as the one that paid is never
+ * given up again.
+ */
 export async function giveUpAttempt(tx: Queryable, kind: AttemptKind, reference: string, now: number): Promise<void> {
-  await tx.query(`UPDATE app.transfer_attempts SET given_up_at = ${TS(3)}, watch_until = ${TS(4)} WHERE reference = $1 AND kind = $2 AND given_up_at IS NULL`, [
+  await tx.query(
+    `UPDATE app.transfer_attempts SET given_up_at = coalesce(given_up_at, ${TS(3)}), watch_until = greatest(watch_until, ${TS(4)})
+      WHERE reference = $1 AND kind = $2 AND booked_as_made_at IS NULL`,
+    [reference, kind, now, now + GIVEN_UP_WATCH_MS],
+  );
+}
+
+/**
+ * A person resolved a hold: this attempt was the one that paid, and is booked so. It is no longer watched, and no
+ * longer a given-up attempt, so a later callback about it reaches the confirmed payout or refund and changes nothing.
+ */
+export async function bookAttemptAsMade(tx: Queryable, kind: AttemptKind, reference: string, now: number): Promise<void> {
+  await tx.query(`UPDATE app.transfer_attempts SET booked_as_made_at = ${TS(3)}, watch_until = NULL WHERE reference = $1 AND kind = $2`, [
     reference,
     kind,
     now,
-    now + GIVEN_UP_WATCH_MS,
   ]);
 }
 
 /** The payout or refund a given-up reference belonged to, or null when it is not one. */
 export async function ownerOfGivenUp(db: Queryable, kind: AttemptKind, reference: string): Promise<string | null> {
-  const found = await db.query("SELECT owner_id FROM app.transfer_attempts WHERE reference = $1 AND kind = $2 AND given_up_at IS NOT NULL", [reference, kind]);
+  const found = await db.query(
+    "SELECT owner_id FROM app.transfer_attempts WHERE reference = $1 AND kind = $2 AND given_up_at IS NOT NULL AND booked_as_made_at IS NULL",
+    [reference, kind],
+  );
   return (found.rows[0] as { owner_id: string } | undefined)?.owner_id ?? null;
 }
 

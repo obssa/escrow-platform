@@ -292,6 +292,9 @@ describe("refunds", () => {
     expect(await balanceOf(db.app, accounts.owedBack(paymentId))).toBe(0n);
     expect(await balanceOf(db.app, accounts.refundInTransit(refundId))).toBe(0n);
     expect(failure(await resolveRefundHoldAsMade(made("not_found"), "finance_1", { idempotencyKey: key(), refundId }))).toEqual({ code: "NOT_HELD" });
+    // A later callback or question about the attempt that gave the money back finds the confirmed refund: no new hold.
+    expect(await settleRefund(made("not_found"), refundId)).toBe("already_settled");
+    expect(await refundOf(refundId)).toMatchObject({ state: "CONFIRMED", hold: null });
     expect((await checkLedger(db.app)).ok).toBe(true);
 
     const second = await requeuedRefund("never_arrived");
@@ -447,7 +450,7 @@ describe("the refund corners", () => {
 });
 
 describe("review of #33: watching after a resolve, outages, and races", () => {
-  it("once a hold is resolved as made, the earlier attempt is no longer watched, so the hold never comes back", async () => {
+  it("once a hold is resolved as made, neither the poll nor a later callback about that attempt brings the hold back", async () => {
     const { payoutId, r1, r1Status } = await requeuedPayout("never_arrived");
     await unansweredLongAgo("payouts", payoutId);
     const provider = sayingMade(r1, r1Status, "not_found");
@@ -456,6 +459,12 @@ describe("review of #33: watching after a resolve, outages, and races", () => {
     await db.owner.query("UPDATE app.transfer_attempts SET watch_asked_at = NULL");
     await pollSubmittedPayouts(provider, 4);
     expect(await payoutOf(payoutId)).toMatchObject({ state: "CONFIRMED", hold: null });
+    // The provider sends one more callback about the attempt that paid (a resend, or a second event).
+    const again = sim.forgeCallback("transfer", r1, "kit-secret");
+    await receiveProviderCallback(context(), again.rawBody, again.headers);
+    expect(await processInbox(provider, pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
+    expect(await settlePayout(provider, r1)).toBe("already_settled");
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "CONFIRMED", hold: null, attention: null });
   });
 
   it("a late 'made' about the attempt whose failure was booked holds the payout, so a person can resolve it", async () => {
@@ -520,6 +529,63 @@ describe("review of #33: watching after a resolve, outages, and races", () => {
       }),
     });
     expect(await settlePayout(replacing, r2)).toBe("mismatch");
+    expect((await payoutOf(payoutId)).hold).toBe("PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE");
+  });
+});
+
+describe("review of #34 and #35", () => {
+  const DAY = 24 * 3_600_000;
+
+  /** A payout sent once and still in progress; contexts whose provider says its first attempt failed, or was made. */
+  async function sentPayout() {
+    const deal = await active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    const payoutId = (await one("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).id as string;
+    sim.faults.transfers = "stay_pending";
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    sim.faults.transfers = "succeed";
+    const status = value(await sim.verifyTransfer(payoutId));
+    const saying = (state: "failed" | "succeeded") =>
+      context({
+        provider: providerLike({
+          verifyTransfer: (reference) => (reference === payoutId ? Promise.resolve(ok({ ...status, state })) : sim.verifyTransfer(reference)),
+        }),
+      });
+    return { payoutId, failed: saying("failed"), made: saying("succeeded") };
+  }
+
+  it("a callback about the attempt booked as made, after its failure was booked and the hold resolved, changes nothing", async () => {
+    const { payoutId, failed, made } = await sentPayout();
+    expect(await settlePayout(failed, payoutId)).toBe("failed");
+    const late = sim.forgeCallback("transfer", payoutId, "kit-secret");
+    await receiveProviderCallback(context(), late.rawBody, late.headers);
+    await processInbox(made, pass);
+    expect((await payoutOf(payoutId)).hold).toBe("PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE");
+    expect(value(await resolvePayoutHoldAsMade(made, "finance_1", { idempotencyKey: key(), payoutId })).response.state).toBe("CONFIRMED");
+
+    const again = sim.forgeCallback("transfer", payoutId, "kit-secret");
+    await receiveProviderCallback(context(), again.rawBody, again.headers);
+    expect(await processInbox(made, pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "CONFIRMED", hold: null, attention: null });
+    // Never given up again, by anything.
+    expect((await one("SELECT watch_until FROM app.transfer_attempts WHERE reference = $1", [payoutId])).watch_until).toBeNull();
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("a requeue days after the failure was booked watches the old reference again, from the time of the requeue", async () => {
+    const { payoutId, failed, made } = await sentPayout();
+    expect(await settlePayout(failed, payoutId)).toBe("failed");
+    clock.now = START + 4 * DAY;
+    value(await requeuePayout(failed, "finance_1", { idempotencyKey: key(), payoutId, reason: "PROVIDER_ISSUE_RESOLVED" }));
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    const watched = await one("SELECT (extract(epoch FROM watch_until) * 1000)::bigint::text AS until FROM app.transfer_attempts WHERE reference = $1", [
+      payoutId,
+    ]);
+    expect(Number(watched.until)).toBe(START + 7 * DAY);
+    // The provider now says the first attempt was made after all: the poll finds it, and the payout is held.
+    await db.owner.query("UPDATE app.payouts SET asked_at = now() + interval '1 year' WHERE id = $1", [payoutId]);
+    await pollSubmittedPayouts(made, 4);
     expect((await payoutOf(payoutId)).hold).toBe("PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE");
   });
 });

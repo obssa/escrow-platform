@@ -288,7 +288,10 @@ export default function DealPage() {
           ) : result?.handoverCode === null ? (
             <p className="muted">This request was answered already. Ask for a new code.</p>
           ) : null}
-          <p className="muted">The code is shown once. Asking again gives a new code and the old one stops working.</p>
+          <p className="muted">
+            The code is shown once: keep this page open, or write the code down, until the seller has entered it. Asking again gives a new code and the old one
+            stops working. A deal can have up to ten codes.
+          </p>
           <Form method="post" replace>
             <input type="hidden" name="intent" value="handoverCode" />
             <input type="hidden" name="idempotencyKey" value={keys.handoverCode} />
