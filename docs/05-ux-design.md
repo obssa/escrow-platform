@@ -87,6 +87,26 @@ Light and dark themes are both defined. Dark follows the device setting unless t
 
 New components: plain-words block, confirmation card, progress bar, version comparison table, agreement record, checklist row, tabs, countdown, sticky action bar, feedback message, confirmation sheet, bar chart, permission table.
 
+## 5a. Screens built in the real app
+
+`apps/web` (React Router 8, rendered on the server; ADR 0003) has the first real screens, built from the same tokens as the prototype:
+
+| Screen       | What it does                                                                                                                                                                                              |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Home         | What escrow is in one sentence; start a deal; open a deal you were sent                                                                                                                                   |
+| Sign in      | Test mode only: choose a name. Real sign-in (passkey or PIN) replaces it before live mode                                                                                                                 |
+| Start a deal | Guided terms: buying or selling, the other person, exactly what is sold, price, deadline, who pays the fee, checking time, points to check (suggested by kind of deal), what happens if a point fails     |
+| The deal     | Money box with status and what happens next; the one main action for this side; the terms in plain words with the money breakdown; the six key points to confirm; accept; pay; deliver; release; progress |
+
+How they follow the principles above:
+
+- Every action is a real form with its own idempotency key, so a tap counts before scripts load, with JavaScript off, and when sent twice (principle 9). A browser test agrees a deal with JavaScript turned off.
+- Confirming and accepting carry the version of the terms on screen. If the other side changed the terms in the meantime, the person is told and shown the new version.
+- Every date is shown in both calendars, in Addis Ababa time.
+- Measured on the first build: about 121 KB of compressed script on the first page, inside the 150 KB budget.
+
+Not built yet in the real app: Amharic, the "how escrow works" introduction, changing terms from the screen, the handover code, disputes, the business and back-office screens.
+
 ## 6. Language
 
 - Amharic and English at launch. The structure is ready for Afaan Oromo, Tigrinya and Somali.

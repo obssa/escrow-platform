@@ -44,6 +44,8 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - name: Prototype tests (every screen, two languages, two themes, phone and desktop)
         run: pnpm test:prototype
+      - name: Web app in a real browser against the real API, worker and database
+        run: pnpm --filter @escrow/web test:e2e
 
   secrets:
     name: Secret scan

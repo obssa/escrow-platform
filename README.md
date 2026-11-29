@@ -50,8 +50,10 @@ copy .env.example .env   # on macOS or Linux: cp .env.example .env
 pnpm sandbox:db          # start PostgreSQL in Docker, on 127.0.0.1:54329
 pnpm sandbox             # start the service on http://127.0.0.1:8080 (leave it running)
 pnpm sandbox:demo        # in a second terminal: run one whole deal and print each step
+pnpm sandbox:web         # in another terminal: the web app at http://127.0.0.1:5173
 ```
 
+- In the web app, sign in with any name, start a deal, then sign in with the other name in a second browser (or a private window) to play the other side.
 - The API description is at `http://127.0.0.1:8080/openapi.json`.
 - In test mode a request says who it is from with a header: `X-Test-User: any_name` for a customer, `X-Test-Staff: any_name:finance` for staff. Any well-formed name is a verified person. This is not security; it exists so the flows can be tried, and the service refuses to start this way in live mode.
 - `POST /v1/test/payments/{id}/pay` plays the buyer paying at the provider. There are also `/pay-amount` and `/fail`.
@@ -61,6 +63,7 @@ pnpm sandbox:demo        # in a second terminal: run one whole deal and print ea
 
 ```
 apps/api/           The API and background worker
+apps/web/           The customer web app (React Router 8, rendered on the server)
 packages/domain/    Money, state machines, rules and fees (pure logic)
 packages/ledger/    Double-entry ledger on PostgreSQL
 packages/payments/  Payment provider interface and simulator
