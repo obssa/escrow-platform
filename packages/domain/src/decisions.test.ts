@@ -6,6 +6,7 @@ import {
   checkDealLimits,
   checkPlatformCap,
   type DealLimitInputs,
+  decideExpiry,
   decideHandover,
   decideInspectionElapsed,
   decideUnmatchedReturn,
@@ -34,6 +35,46 @@ const deal = (change: Partial<DealLimitInputs> = {}): DealLimitInputs => ({
   seller: fresh("L1"),
   platformToday: birr(0n),
   ...change,
+});
+
+describe("deals that run out of time", () => {
+  const due = { deadline: 1_000, now: 1_001, openPayments: "none" } as const;
+  const grace = rules.timers.paymentGraceMinutes * 60_000;
+
+  it("a proposal nobody accepted, and an agreed deal nobody paid, expire once their time has passed", () => {
+    expect(decideExpiry(rules, { ...due, deal: "PROPOSED" })).toEqual({
+      kind: "deal_expiry",
+      ruleSetVersion: 1,
+      outcome: "allow",
+      reasons: [],
+      inputs: { ...due, deal: "PROPOSED" },
+      event: "acceptance_elapsed",
+    });
+    expect(decideExpiry(rules, { ...due, deal: "AGREED" })).toMatchObject({ outcome: "allow", event: "funding_elapsed" });
+    // At the deadline itself there is still time.
+    expect(decideExpiry(rules, { ...due, deal: "PROPOSED", now: 1_000 })).toMatchObject({ outcome: "deny", reasons: ["NOT_YET_DUE"], event: null });
+    expect(decideExpiry(rules, { ...due, deal: "AGREED", deadline: null })).toMatchObject({ outcome: "deny", reasons: ["NOT_YET_DUE"] });
+  });
+
+  it("a deal that is no longer waiting never expires", () => {
+    for (const deal of ["ACTIVE", "COMPLETED", "EXPIRED", "CANCELLED"] as const) {
+      expect(decideExpiry(rules, { ...due, deal })).toMatchObject({ outcome: "deny", reasons: ["NOT_WAITING"], event: null });
+    }
+  });
+
+  it("a buyer who may have paid in time keeps the deal: while the provider cannot say, and within the grace time", () => {
+    expect(decideExpiry(rules, { ...due, deal: "AGREED", openPayments: "unanswered", now: 1_000 + 10 * grace })).toMatchObject({
+      outcome: "deny",
+      reasons: ["PROVIDER_UNANSWERED"],
+    });
+    expect(decideExpiry(rules, { ...due, deal: "AGREED", openPayments: "pending", now: 1_000 + grace })).toMatchObject({
+      outcome: "deny",
+      reasons: ["PAYMENT_MAY_STILL_ARRIVE"],
+    });
+    expect(decideExpiry(rules, { ...due, deal: "AGREED", openPayments: "pending", now: 1_001 + grace })).toMatchObject({ outcome: "allow" });
+    // A proposal has no payments to wait for.
+    expect(decideExpiry(rules, { ...due, deal: "PROPOSED", openPayments: "unanswered" })).toMatchObject({ outcome: "allow" });
+  });
 });
 
 describe("money that could not be used goes back", () => {

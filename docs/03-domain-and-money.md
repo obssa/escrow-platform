@@ -249,7 +249,7 @@ The code is `apps/api/src/deals/funding-flow.ts`.
 
 Tests cover each row, plus ten workers settling one payment at the same moment (recorded once) and the same callback arriving three times (stored once).
 
-Money that is collected but cannot be used is sent back automatically (section 4.3). Part payments and the expiry of unpaid deals are still to come.
+Money that is collected but cannot be used is sent back automatically (section 4.3). Deals nobody paid in time expire (section 4.4). Part payments are still to come.
 
 Every automatic action writes a **decision record**: trigger, inputs, rule set version, result. The back-office can show "why did this happen" for any movement.
 
@@ -309,18 +309,36 @@ Tests cover each row, one return followed through every ledger balance, ten work
 
 A person can requeue a refund that waits for them, as for a payout (section 3.4).
 
+### 4.4 Deals that run out of time (built)
+
+The code is `apps/api/src/deals/expiry-flow.ts`; the decision is `decideExpiry` in `packages/domain/src/decisions.ts`. A worker step looks for overdue deals every round.
+
+| Deal       | Expires when                                                                           | Event                |
+| ---------- | -------------------------------------------------------------------------------------- | -------------------- |
+| `PROPOSED` | The time to accept (rule set: `acceptanceHours`) has passed                            | `acceptance_elapsed` |
+| `AGREED`   | The time to pay (rule set: `fundingHours`) has passed, and no payment may still arrive | `funding_elapsed`    |
+
+1. Before an agreed deal expires, every payment of it still in progress is settled with the provider. A buyer who paid in time gets the deal, even if the provider's message was lost.
+2. It does not expire while the provider cannot say whether the buyer paid, nor within the grace time (rule set: `paymentGraceMinutes`, 30 in the placeholder) while the provider still shows a payment in progress. Such a deal is looked at again a minute later, so it never crowds out the others.
+3. Under the deal's lock: payments still shown as in progress are closed on our side, the empty holding closes, the deal becomes `EXPIRED` with a decision record (`deal_expiry`), and a message is queued so both people can be told. An expired deal no longer counts against anyone's limits.
+4. A payment closed this way is still asked about for three days. If the provider reports it paid after all, it is recorded as owed back and sent back automatically (section 4.3). After that, the daily reconciliation is the safety net.
+
+A payment and the expiry at the same instant are serialised by the deal's lock: the deal ends up either active, or expired with the money owed back, never both. Tests cover each row and that race.
+
+How long the provider's checkout stays open after its expiry time decides the right grace time **[Verify]**.
+
 ## 5. Rules engine
 
 Limits, fees and timers are data, not code. A **rule set** is a versioned, dated table. A deal stores the rule set version it was created under and keeps it for its whole life.
 
-| Rule group        | Examples of what it sets                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------- |
-| Limits            | Largest deal, daily and monthly totals, per verification level and category                             |
-| Fees              | Percentage tiers, minimum and maximum, who pays, VAT treatment                                          |
-| Timers            | Acceptance window, funding window, delivery deadline, inspection period, auto-release on or off         |
-| Review thresholds | Amount above which a payout needs approval or a delay; amount that requires a higher verification level |
-| Launch caps       | Hard ceiling per deal and per day for the whole platform                                                |
-| Dispute           | Who may open one and when, negotiation length, appeal allowed or not                                    |
+| Rule group        | Examples of what it sets                                                                                                                |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Limits            | Largest deal, daily and monthly totals, per verification level and category                                                             |
+| Fees              | Percentage tiers, minimum and maximum, who pays, VAT treatment                                                                          |
+| Timers            | Acceptance window, funding window, payment grace after the funding window, delivery deadline, inspection period, auto-release on or off |
+| Review thresholds | Amount above which a payout needs approval or a delay; amount that requires a higher verification level                                 |
+| Launch caps       | Hard ceiling per deal and per day for the whole platform                                                                                |
+| Dispute           | Who may open one and when, negotiation length, appeal allowed or not                                                                    |
 
 Actual limits by verification level are **[Counsel]**; the system ships with placeholders and refuses to go live until an operator has signed off a rule set.
 
@@ -354,12 +372,15 @@ Each automatic choice is made by a pure function of its inputs and one rule set.
 | `deny`   | Refuse, and show the reasons    |
 | `review` | Stop and put it before a person |
 
-| Decision             | Question                                                                                        | Possible outcomes   |
-| -------------------- | ----------------------------------------------------------------------------------------------- | ------------------- |
-| `deal_limits`        | May this deal be created, given both sides' levels and what they and the platform already used? | allow, deny         |
-| `payout_review`      | May this payout be sent without a person, and after what delay?                                 | allow, review       |
-| `inspection_elapsed` | The checking time ended. May the deal be accepted automatically?                                | allow, deny, review |
-| `handover_code`      | The correct code was entered. Release at once, or start the checking time?                      | allow, deny         |
+| Decision             | Question                                                                                        | Possible outcomes            |
+| -------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------- |
+| `deal_limits`        | May this deal be created, given both sides' levels and what they and the platform already used? | allow, deny                  |
+| `payout_review`      | May this payout be sent without a person, and after what delay?                                 | allow, review                |
+| `inspection_elapsed` | The checking time ended. May the deal be accepted automatically?                                | allow, deny, review          |
+| `handover_code`      | The correct code was entered. Release at once, or start the checking time?                      | allow, deny                  |
+| `platform_daily_cap` | Is the platform still within its daily cap, this deal included? Checked exactly, last           | allow (a refusal rolls back) |
+| `unmatched_return`   | Money that could not fund its deal: how much goes back?                                         | allow                        |
+| `deal_expiry`        | Has the time to accept or to pay run out, with no payment that may still arrive?                | allow, deny                  |
 
 A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
 
