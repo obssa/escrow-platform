@@ -1,0 +1,76 @@
+import type { Json } from "../platform/idempotency.js";
+
+/**
+ * Errors as RFC 9457 problem details. See docs/02-architecture.md, section 8.
+ *
+ * Every refusal the system can give has a stable `code` that client software can act on, an HTTP
+ * status, and a short title for people. Nothing else is ever sent: no stack traces, no SQL, no
+ * internal messages.
+ */
+
+const STATUS: Readonly<Record<string, readonly [status: number, title: string]>> = {
+  // The request itself
+  INVALID_REQUEST: [400, "The request is not in the expected form"],
+  IDEMPOTENCY_KEY_INVALID: [400, "An Idempotency-Key header of 1 to 200 printable characters is required"],
+  UNAUTHENTICATED: [401, "Sign-in is required"],
+  CALLBACK_REJECTED: [401, "The callback could not be verified"],
+  FORBIDDEN: [403, "You are not allowed to do this"],
+  ONLY_THE_BUYER_PAYS: [403, "Only the buyer can pay for this deal"],
+  ONLY_THE_SELLER_DELIVERS: [403, "Only the seller can mark this deal delivered"],
+  ONLY_THE_BUYER_ACCEPTS: [403, "Only the buyer can accept the delivery"],
+  NOT_FOUND: [404, "Not found"],
+  UNSUPPORTED_MEDIA_TYPE: [415, "Send the request body as application/json"],
+  PAYLOAD_TOO_LARGE: [413, "The request body is too large"],
+
+  // The request is well formed but cannot be carried out as things stand
+  IDEMPOTENCY_KEY_REUSED: [409, "This Idempotency-Key was already used for a different request"],
+  WRONG_STATE: [409, "The deal is not in a state that allows this"],
+  WRONG_PAYOUT_STATE: [409, "The payout is not in a state that allows this"],
+  ALREADY_ACCEPTED: [409, "You have already accepted this version of the terms"],
+  POINTS_NOT_CONFIRMED: [409, "Every key point must be confirmed before the terms can be accepted"],
+  ACCEPTANCE_WINDOW_CLOSED: [409, "The time to accept these terms has passed"],
+  FUNDING_WINDOW_CLOSED: [409, "The time to pay for this deal has passed"],
+
+  // The content is refused
+  INVALID_TERMS: [422, "The terms are not valid"],
+  UNKNOWN_KEY_POINT: [422, "That is not one of the key points"],
+  SAME_PARTY: [422, "The buyer and the seller must be different people"],
+  UNKNOWN_PARTY: [422, "The other party could not be found"],
+  OVER_LIMITS: [422, "The deal is over a limit"],
+  QUOTE_REFUSED: [422, "The price does not work with the fee"],
+  SAME_TERMS: [422, "The new terms are the same as the current ones"],
+  EMPTY_FINGERPRINT: [422, "The terms are empty"],
+
+  // Our side
+  PROVIDER_REFUSED: [502, "The payment provider refused the request"],
+  RULES_UNAVAILABLE: [503, "The service is not ready to take this request"],
+  PROVIDER_UNAVAILABLE: [503, "The payment provider did not answer. Try again"],
+  NOT_READY: [503, "The service is not ready"],
+  INTERNAL: [500, "Something went wrong on our side"],
+};
+
+export interface Problem {
+  readonly status: number;
+  readonly body: { readonly [key: string]: Json };
+}
+
+/** Details that are safe and useful to send back with a refusal. Anything else in an error is dropped. */
+const DETAILS = ["problems", "reasons", "missing", "state", "side", "reason", "issues"] as const;
+
+export function problem(error: { readonly code: string } & Readonly<Record<string, unknown>>): Problem {
+  const [status, title] = STATUS[error.code] ?? (STATUS["INTERNAL"] as readonly [number, string]);
+  const code = error.code in STATUS ? error.code : "INTERNAL";
+  const details: Record<string, Json> = {};
+  if (code !== "INTERNAL") for (const name of DETAILS) if (error[name] !== undefined) details[name] = error[name] as Json;
+  return { status, body: { type: `urn:escrow:problem:${code.toLowerCase()}`, title, status, code, ...details } };
+}
+
+/** Thrown inside a request to stop it with a problem response. */
+export class Refusal extends Error {
+  readonly error: { readonly code: string } & Readonly<Record<string, unknown>>;
+
+  constructor(code: string, details: Readonly<Record<string, unknown>> = {}) {
+    super(code);
+    this.error = { ...details, code };
+  }
+}

@@ -16,6 +16,9 @@
       "recommended": true,
       "style": {
         "noDescendingSpecificity": "off"
+      },
+      "complexity": {
+        "useLiteralKeys": "off"
       }
     }
   }

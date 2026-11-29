@@ -37,7 +37,7 @@ flowchart LR
 ```mermaid
 flowchart TB
   LB[Load balancer, TLS] --> WEB[Web app server x3<br/>React, server-rendered public pages]
-  LB --> API[API x3<br/>NestJS on Fastify]
+  LB --> API[API x3<br/>Fastify]
   LBP[Private entry, VPN] --> BO[Back-office app]
   BO --> API
   WEB --> API
@@ -196,6 +196,37 @@ The code is in `packages/payments`. Every call returns either a result or a name
 - Webhooks out: signed with timestamp and replay protection (Standard Webhooks format), retried with backoff, with a delivery log and manual resend.
 - Our own web app uses the same endpoints with session authentication. There is no private shortcut API.
 
+### 8.1 What is built
+
+The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS; the reasons are in `docs/adr/0001-http-framework.md`.
+
+| Endpoint                                           | Who                 | What it does                                       |
+| -------------------------------------------------- | ------------------- | -------------------------------------------------- |
+| `POST /v1/deals`                                   | Customer            | Propose a deal                                     |
+| `GET /v1/deals/{id}`                               | A party to the deal | The deal as that party sees it                     |
+| `POST /v1/deals/{id}/key-points/{point}/confirm`   | A party             | Confirm one key point                              |
+| `POST /v1/deals/{id}/accept`                       | A party             | Accept the terms                                   |
+| `POST /v1/deals/{id}/terms`                        | A party             | Ask for different terms                            |
+| `POST /v1/deals/{id}/payments`                     | The buyer           | Start or continue paying                           |
+| `POST /v1/deals/{id}/deliver`                      | The seller          | Mark delivered                                     |
+| `POST /v1/deals/{id}/accept-delivery`              | The buyer           | Accept the delivery; the money is released         |
+| `POST /v1/webhooks/providers/{code}`               | A payment provider  | Callback; the signature is checked on the raw body |
+| `GET /v1/staff/deals/{id}/agreement`               | Staff with the role | The full record of how a deal was agreed           |
+| `POST /v1/staff/payouts/{id}/approve`              | Staff with the role | Approve a payout that is waiting for a person      |
+| `PUT /v1/staff/switches/payouts-paused`            | Staff with the role | Pause or resume all payouts                        |
+| `GET /healthz`, `GET /readyz`, `GET /openapi.json` | Anyone              | Health, readiness, and the API description         |
+
+How it behaves:
+
+- Every write needs an `Idempotency-Key` header, except starting a payment, which is safe to repeat by itself. A repeat is answered with the stored response and the header `Idempotent-Replayed: true`.
+- A body with an unknown field, a wrong type or invalid JSON is refused before anything is done, with a list of what is wrong.
+- Every refusal is an RFC 9457 problem with a stable `code`. An unexpected failure tells the caller nothing and reports the error to the operator.
+- Someone who is not a party to a deal is told it does not exist.
+- Staff permissions are checked in the API from the role table in `04-security-and-standards.md`.
+- The HTTP layer does not know how people sign in. It asks an authenticator who is calling. The only one so far trusts a test header, and the server refuses to start with it in live mode.
+
+Not built yet: real sign-in, API keys, rate limits, pagination and list endpoints, outgoing webhooks, and the process that starts the server and schedules the worker passes.
+
 ## 9. Handling 30,000 people at once
 
 **Load estimate.** 30,000 active people, each causing about one request every 20 seconds, is about 1,500 requests per second at peak, of which roughly 150 are writes. Money events (fundings, releases, payouts) are in the low tens per second. A single PostgreSQL primary on a well-sized server handles several thousand simple transactions per second, so writes still fit on one primary with headroom, provided reads are moved off it. This estimate is an assumption until the R6 load test proves it.
@@ -299,7 +330,7 @@ flowchart TB
 
 ```
 apps/
-  api/            NestJS app; starts as API or as Worker
+  api/            Fastify app; starts as API or as Worker
   web/            React app: web, installable app, Telegram Mini App, hosted checkout
   backoffice/     React app for operators
   bot/            grammY bot (webhook handler mounted in api)
@@ -319,6 +350,7 @@ docs/             This design pack, decision records, runbooks
 ## 14. Decisions to record as ADRs in R1
 
 1. Modular monolith and module boundary rules
+   - Recorded so far: `docs/adr/0001-http-framework.md` (Fastify without NestJS)
 2. PostgreSQL-backed durable workflows (DBOS versus pg-boss), after the test
 3. Front-end framework (React Router framework mode versus TanStack Start), after the test **[Verify]** current stable versions
 4. Object storage (SeaweedFS versus Garage); MinIO is ruled out because its community edition was archived in Feb 2026 **[Confirmed]**

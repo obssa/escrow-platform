@@ -1,0 +1,67 @@
+import type { Mode } from "@escrow/domain";
+import type { Actor } from "../deals/agreement-flow.js";
+
+/**
+ * Who is calling. See docs/04-security-and-standards.md.
+ *
+ * The HTTP layer does not know how people sign in. It asks an `Authenticator` who the request is
+ * from. The real one (passkeys, sessions, API keys) arrives with sign-in. Until then the only
+ * authenticator is the test one below, and the server refuses to start with it in live mode.
+ */
+
+export const STAFF_ROLES = ["administrator", "support", "identity_reviewer", "dispute_handler", "finance", "compliance"] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
+
+export interface Staff {
+  readonly staffId: string;
+  readonly role: StaffRole;
+}
+
+/** What a staff member may do through the API. From the table in docs/04; this is where it is enforced. */
+export const STAFF_PERMISSIONS = {
+  /** Read how a deal was agreed, when handling a case. */
+  "agreement.read": ["administrator", "support", "dispute_handler", "compliance"],
+  /** Approve a payout that is waiting for a person. */
+  "payout.approve": ["administrator", "finance"],
+  /** Stop or allow all payouts. */
+  "payouts.pause": ["administrator", "finance"],
+} as const satisfies Record<string, readonly StaffRole[]>;
+
+export type StaffPermission = keyof typeof STAFF_PERMISSIONS;
+
+export function allowed(staff: Staff, permission: StaffPermission): boolean {
+  return (STAFF_PERMISSIONS[permission] as readonly StaffRole[]).includes(staff.role);
+}
+
+export type RequestHeaders = Readonly<Record<string, string | undefined>>;
+
+export interface Authenticator {
+  /** Modes this authenticator may be used in. */
+  readonly modes: readonly Mode[];
+  /** The signed-in customer, or null. */
+  user(headers: RequestHeaders): Promise<Actor | null>;
+  /** The signed-in staff member, or null. */
+  staff(headers: RequestHeaders): Promise<Staff | null>;
+}
+
+const ID = /^[A-Za-z0-9_-]{1,100}$/;
+
+/**
+ * For tests and test mode only: trusts a header naming the caller.
+ * `X-Test-User: user_1` for a customer, `X-Test-Staff: staff_1:finance` for staff.
+ * It offers no security at all, which is why it declares that it may only be used in test mode.
+ */
+export function testAuthenticator(): Authenticator {
+  return {
+    modes: ["test"],
+    user: (headers) => {
+      const id = headers["x-test-user"];
+      return Promise.resolve(id !== undefined && ID.test(id) ? { userId: id } : null);
+    },
+    staff: (headers) => {
+      const [staffId, role, extra] = (headers["x-test-staff"] ?? "").split(":");
+      const known = STAFF_ROLES.find((r) => r === role);
+      return Promise.resolve(staffId !== undefined && ID.test(staffId) && known !== undefined && extra === undefined ? { staffId, role: known } : null);
+    },
+  };
+}

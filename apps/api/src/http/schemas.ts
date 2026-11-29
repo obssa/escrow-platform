@@ -1,0 +1,49 @@
+import { CATEGORIES, FEE_PAYERS } from "@escrow/domain";
+import { z } from "zod";
+import { DELIVERY_METHODS, LIMITS, RETURN_RULES } from "../deals/terms.js";
+
+/**
+ * The shape of each request body. Anything not listed here is refused, so a typo in a field name
+ * is an error instead of being silently ignored. The business rules (limits, dates, the rule set)
+ * are checked afterwards by the deal code; these schemas only check the form.
+ */
+
+/** An amount of money: whole santim as a string of digits, never a number. */
+export const money = z
+  .object({
+    amount: z.string().regex(/^\d{1,18}$/, "must be whole santim as a string of digits"),
+    currency: z.literal("ETB"),
+  })
+  .strict();
+
+export const terms = z
+  .object({
+    category: z.enum(CATEGORIES),
+    item: z
+      .object({
+        title: z.string().max(LIMITS.title),
+        condition: z.string().max(LIMITS.condition),
+        included: z.string().max(LIMITS.included),
+      })
+      .strict(),
+    price: money,
+    feePayer: z.enum(FEE_PAYERS),
+    delivery: z.object({ method: z.enum(DELIVERY_METHODS), deadline: z.number().int().positive() }).strict(),
+    inspectionHours: z.number().int(),
+    acceptancePoints: z.array(z.string().max(LIMITS.point)).max(LIMITS.maxPoints),
+    returnRule: z.enum(RETURN_RULES),
+  })
+  .strict();
+
+export const proposeBody = z
+  .object({
+    /** Which side the caller is. */
+    side: z.enum(["buyer", "seller"]),
+    counterpartyId: z.string().min(1).max(100),
+    terms,
+  })
+  .strict();
+
+export const changeTermsBody = z.object({ terms, reason: z.string().max(500) }).strict();
+
+export const pauseBody = z.object({ paused: z.boolean() }).strict();
