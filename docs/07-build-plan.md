@@ -32,7 +32,7 @@ Each release ends with something that works and a gate that must pass before the
 
 | #   | Step                                                                                                         | State       |
 | --- | ------------------------------------------------------------------------------------------------------------ | ----------- |
-| 1   | Monorepo scaffold: workspace packages, strict TypeScript, Vitest; CI gains type check and unit tests         | Not started |
+| 1   | Monorepo scaffold: workspace packages, strict TypeScript, Vitest; CI gains type check and unit tests         | Done        |
 | 2   | `packages/domain`: the `Money` type with property tests                                                      | Not started |
 | 3   | `packages/domain`: state machines as transition tables with model-based tests, including the agreement steps | Not started |
 | 4   | Rules engine: versioned rule sets and decision records                                                       | Not started |
