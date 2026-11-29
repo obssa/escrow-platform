@@ -16,7 +16,7 @@ export function meta() {
   return [{ title: "Your deal" }];
 }
 
-const FORMS = ["confirm", "accept", "pay", "testPay", "deliver", "acceptDelivery"] as const;
+const FORMS = ["confirm", "accept", "pay", "testPay", "deliver", "acceptDelivery", "handoverCode", "handover"] as const;
 
 export async function loader({ request, params }: { request: Request; params: { id?: string } }) {
   const userId = await requireUser(request);
@@ -36,7 +36,13 @@ interface Payment {
   readonly checkoutUrl: string | null;
 }
 
-type ActionResult = { readonly error?: string; readonly payment?: Payment; readonly paid?: boolean };
+type ActionResult = {
+  readonly error?: string;
+  readonly payment?: Payment;
+  readonly paid?: boolean;
+  /** The handover code, shown to the buyer once. Null when the same request was answered before (ask again). */
+  readonly handoverCode?: string | null;
+};
 
 export async function action({ request, params }: { request: Request; params: { id?: string } }): Promise<ActionResult> {
   const userId = await requireUser(request);
@@ -69,6 +75,26 @@ export async function action({ request, params }: { request: Request; params: { 
     case "acceptDelivery":
       result = await call(`/v1/deals/${id}/accept-delivery`);
       break;
+    case "handoverCode": {
+      const issued = await api<{ readonly code: string | null }>("POST", `/v1/deals/${id}/handover-code`, { user: userId, idempotencyKey: key });
+      return issued.ok ? { handoverCode: issued.value.code } : { error: problemMessage(issued.problem.code) };
+    }
+    case "handover": {
+      const entered = await api<{ readonly accepted: boolean; readonly triesLeft?: number }>("POST", `/v1/deals/${id}/handover`, {
+        user: userId,
+        idempotencyKey: key,
+        body: { code: String(form.get("code") ?? "").trim() },
+      });
+      if (!entered.ok) return { error: entered.problem.status === 400 ? "Enter the six digits of the buyer's code." : problemMessage(entered.problem.code) };
+      if (entered.value.accepted) return {};
+      const left = entered.value.triesLeft ?? 0;
+      return {
+        error:
+          left > 0
+            ? `That is not the buyer's code. ${left} ${left === 1 ? "try" : "tries"} left.`
+            : "That was the last try. The code is locked: the buyer can get a new one.",
+      };
+    }
     default:
       return { error: "That action is not available." };
   }
@@ -116,6 +142,13 @@ function Next({ deal }: { readonly deal: DealView }) {
         </p>
       );
     case "ACTIVE":
+      if (deal.terms.document.delivery.method === "in_person_code") {
+        return buyer ? (
+          <p>The money is held. Meet the seller. Give your handover code only when you have the item and it is as agreed.</p>
+        ) : (
+          <p>The money is held. Hand the item over. When the buyer is happy, they give you a code to enter here.</p>
+        );
+      }
       return buyer ? (
         <p>The money is held. Wait for the seller to deliver.</p>
       ) : (
@@ -180,6 +213,7 @@ export default function DealPage() {
   useWaitForPayment(waitingForPayment);
 
   const held = ["ACTIVE", "DELIVERED", "INSPECTING", "RETURNING", "DISPUTED"].includes(deal.state);
+  const inPerson = d.delivery.method === "in_person_code";
   const where = held ? "Held for this deal" : deal.state === "ACCEPTED" || deal.state === "COMPLETED" ? "Released to the seller" : "Not paid yet";
 
   return (
@@ -237,7 +271,61 @@ export default function DealPage() {
         )
       ) : null}
 
-      {deal.state === "ACTIVE" && !buyer ? (
+      {deal.state === "ACTIVE" && inPerson && buyer ? (
+        <section className="card" aria-labelledby="code-heading">
+          <h2 id="code-heading">Your handover code</h2>
+          <p className="banner warn" role="note">
+            Give this code to the seller only when you have the item and every point below is true. Giving it releases the money to the seller.
+          </p>
+          {result?.handoverCode ? (
+            <p className="handover-code">
+              {/* Read out digit by digit, not as one large number. */}
+              <span className="visually-hidden">Your handover code: {result.handoverCode.split("").join(" ")}</span>
+              <span aria-hidden="true" data-handover-code>
+                {result.handoverCode}
+              </span>
+            </p>
+          ) : result?.handoverCode === null ? (
+            <p className="muted">This request was answered already. Ask for a new code.</p>
+          ) : null}
+          <p className="muted">The code is shown once. Asking again gives a new code and the old one stops working.</p>
+          <Form method="post" replace>
+            <input type="hidden" name="intent" value="handoverCode" />
+            <input type="hidden" name="idempotencyKey" value={keys.handoverCode} />
+            {/* Once a code is shown, asking again cancels it: a plain button, not the main action. */}
+            <button type="submit" className={result?.handoverCode ? "btn btn-block" : "btn btn-primary btn-block"} disabled={busy}>
+              {result?.handoverCode ? "Get a new code" : "Show my handover code"}
+            </button>
+          </Form>
+        </section>
+      ) : null}
+
+      {deal.state === "ACTIVE" && inPerson && !buyer ? (
+        <Form method="post" replace className="card">
+          <h2>Enter the buyer's code</h2>
+          <p className="muted">The buyer gives you the code when they have the item and it is as agreed. Entering it releases the money to you.</p>
+          <label className="field">
+            <span>The buyer's handover code</span>
+            <input
+              name="code"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]{6}"
+              minLength={6}
+              maxLength={6}
+              required
+              className="input code-input"
+            />
+          </label>
+          <input type="hidden" name="intent" value="handover" />
+          <input type="hidden" name="idempotencyKey" value={keys.handover} />
+          <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+            Confirm the handover
+          </button>
+        </Form>
+      ) : null}
+
+      {deal.state === "ACTIVE" && !inPerson && !buyer ? (
         <Form method="post" replace className="card">
           <input type="hidden" name="intent" value="deliver" />
           <input type="hidden" name="idempotencyKey" value={keys.deliver} />

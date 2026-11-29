@@ -84,6 +84,13 @@ export function problemMessage(code: string): string {
     ONLY_THE_BUYER_ACCEPTS: "Only the buyer can accept the delivery.",
     UNAUTHENTICATED: "Sign in again.",
     NOT_FOUND: "This deal could not be found.",
+    HANDOVER_LOCKED: "Too many wrong codes. The buyer needs to get a new code.",
+    HANDOVER_CODES_EXHAUSTED: "Too many codes were asked for on this deal. We will look at it and contact you.",
+    NO_CODE_ISSUED: "The buyer has not got a handover code yet.",
+    USE_THE_HANDOVER_CODE: "This deal is handed over in person: enter the buyer's code instead.",
+    NOT_IN_PERSON: "This deal is not handed over in person.",
+    ONLY_THE_BUYER_GETS_THE_CODE: "Only the buyer can get the handover code.",
+    ONLY_THE_SELLER_ENTERS_THE_CODE: "Only the seller can enter the handover code.",
   };
   return messages[code] ?? "Something went wrong. Try again.";
 }

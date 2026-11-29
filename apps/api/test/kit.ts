@@ -29,7 +29,7 @@ export const terms = (change: Partial<Terms> = {}): Terms => ({
   item: { title: "Samsung Galaxy A54, 128 GB, black", condition: "Used, like new", included: "Charger and box" },
   price: { amount: "100000", currency: "ETB" },
   feePayer: "seller",
-  delivery: { method: "in_person_code", deadline: START + 30 * DAY },
+  delivery: { method: "shipped", deadline: START + 30 * DAY },
   inspectionHours: 24,
   acceptancePoints: ["Storage is 128 GB", "Screen has no cracks"],
   returnRule: "return_for_refund",
