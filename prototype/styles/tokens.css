@@ -1,0 +1,133 @@
+/*
+  Design tokens: the single source of truth for colour, type, spacing and shape.
+  The production UI kit (packages/ui) imports these same values.
+  Rule: components use tokens only, never raw colour or pixel values.
+*/
+
+:root {
+  /* Type. System fonts first so nothing has to download on a slow network. */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Noto Sans Ethiopic", "Nyala", "Kefa", "Abyssinica SIL", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-3xl: 2.25rem;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  /* Ethiopic script needs more line height than Latin. */
+  --leading-ethiopic: 1.7;
+
+  /* Spacing: a 4px scale. */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+
+  /* Shape */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-full: 999px;
+
+  /* Sizes */
+  --tap: 44px; /* smallest touch target */
+  --content: 720px;
+  --wide: 1120px;
+  --sidebar: 248px;
+
+  /* Colour: light theme */
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #eef0f3;
+  --border: #dfe3e8;
+  --border-strong: #c3cad3;
+  --text: #111827;
+  --text-2: #465161;
+  --text-3: #667180;
+
+  --primary: #0b6b5c;
+  --primary-hover: #095548;
+  --on-primary: #ffffff;
+  --primary-soft: #e2f1ee;
+  --focus: #1d4ed8;
+
+  /* Money states. Each has a text colour and a soft background. */
+  --held: #92400e;
+  --held-soft: #fdf0c8;
+  --ok: #166534;
+  --ok-soft: #dcf5e4;
+  --danger: #b42318;
+  --danger-soft: #fde4e1;
+  --info: #1e4fc2;
+  --info-soft: #dfe9fc;
+  --muted-soft: #e9ecf0;
+
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-2: 0 6px 20px rgba(16, 24, 40, 0.1);
+}
+
+/* Colour: dark theme. Applied by the system setting unless the viewer chose light. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d1117;
+    --surface: #151b23;
+    --surface-2: #1c232d;
+    --border: #2a323d;
+    --border-strong: #3b4553;
+    --text: #e6eaf0;
+    --text-2: #aab4c1;
+    --text-3: #8b96a5;
+    --primary: #34b9a1;
+    --primary-hover: #55c9b3;
+    --on-primary: #04201b;
+    --primary-soft: #12322d;
+    --focus: #8ab4ff;
+    --held: #fbbf24;
+    --held-soft: #36290a;
+    --ok: #4ade80;
+    --ok-soft: #0f2c1b;
+    --danger: #f8837a;
+    --danger-soft: #3a1512;
+    --info: #93b8fd;
+    --info-soft: #14264a;
+    --muted-soft: #222a35;
+    --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0d1117;
+  --surface: #151b23;
+  --surface-2: #1c232d;
+  --border: #2a323d;
+  --border-strong: #3b4553;
+  --text: #e6eaf0;
+  --text-2: #aab4c1;
+  --text-3: #8b96a5;
+  --primary: #34b9a1;
+  --primary-hover: #55c9b3;
+  --on-primary: #04201b;
+  --primary-soft: #12322d;
+  --focus: #8ab4ff;
+  --held: #fbbf24;
+  --held-soft: #36290a;
+  --ok: #4ade80;
+  --ok-soft: #0f2c1b;
+  --danger: #f8837a;
+  --danger-soft: #3a1512;
+  --info: #93b8fd;
+  --info-soft: #14264a;
+  --muted-soft: #222a35;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-2: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
