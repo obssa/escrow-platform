@@ -375,10 +375,14 @@ describe("review of #28: expiry is never early, never stuck in silence, and neve
     await pollOpenPayments(wrong, 4);
     expect((await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'payment.attention' AND payload ->> 'paymentId' = $1", [odd])).rows).toHaveLength(1);
     expect((await one("SELECT watch_until FROM app.payments WHERE id = $1", [odd])).watch_until).toBeNull();
-    // Payments that are no longer watched, or never paid, are asked "not paid" and are finished with.
+    // "Never heard of it" is not proof it will never be paid: a request to open it may still have been in flight when it
+    // was closed (review of #37). The watch runs its course, and ends when its time is over.
     const notFound = context({ provider: providerLike({ verifyCollection: () => Promise.resolve({ ok: false, error: { code: "NOT_FOUND" } }) }) });
     const third = watched[2] as string;
     await db.owner.query("UPDATE app.payments SET watch_asked_at = NULL WHERE id = $1", [third]);
+    await pollOpenPayments(notFound, 4);
+    expect((await one("SELECT watch_until FROM app.payments WHERE id = $1", [third])).watch_until).not.toBeNull();
+    clock.now = base + 3 * day + 1;
     await pollOpenPayments(notFound, 4);
     expect((await one("SELECT watch_until FROM app.payments WHERE id = $1", [third])).watch_until).toBeNull();
   });

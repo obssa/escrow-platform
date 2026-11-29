@@ -146,11 +146,19 @@ export async function startPayment(ctx: FundingContext, actor: Actor, dealId: st
 
   // 3. Record where the buyer pays. If another copy of this request got here first, this changes nothing.
   const pending = advance("CREATED", "submit");
-  await ctx.pool.query(
-    `UPDATE app.payments SET state = $2, provider_reference = $3, checkout_url = $4, updated_at = ${TS(5)} WHERE id = $1 AND state = 'CREATED'`,
+  const recorded = await ctx.pool.query(
+    `UPDATE app.payments SET state = $2, provider_reference = $3, checkout_url = $4, updated_at = ${TS(5)} WHERE id = $1 AND state = 'CREATED' RETURNING 1`,
     [payment.id, pending, session.value.providerReference, session.value.checkoutUrl, ctx.now()],
   );
-  return ok(paymentView({ ...payment, state: pending, checkout_url: session.value.checkoutUrl }));
+  if (recorded.rows.length === 1) return ok(paymentView({ ...payment, state: pending, checkout_url: session.value.checkoutUrl }));
+  // Not recorded: another copy opened it first, or the payment was closed meanwhile (the deal was cancelled or expired
+  // while the provider was opening it). The buyer is given somewhere to pay only while the payment is open.
+  const now = await ctx.pool.query(
+    `SELECT ${PAYMENT_COLUMNS_JOINED}, d.state AS deal_state FROM app.payments p JOIN app.deals d ON d.id = p.deal_id WHERE p.id = $1`,
+    [payment.id],
+  );
+  const current = now.rows[0] as PaymentRow & { deal_state: DealState };
+  return current.state === "PENDING" ? ok(paymentView(current)) : err({ code: "WRONG_STATE", state: current.deal_state });
 }
 
 /**
@@ -207,7 +215,8 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
   } as const);
   if (outcome.outcome === "not_yet") return closed ? "already_settled" : "not_yet";
   if (outcome.outcome === "retry") {
-    if (closed && outcome.error.code === "NOT_FOUND") await endWatch(ctx, payment.id);
+    // Never heard of: not proof it will never be paid. A request to open it may still have been in flight when it was
+    // closed (review of #37), so the watch runs its course.
     if (closed) return "already_settled";
     // The provider has never heard of a payment we have not finished opening: the buyer cannot have paid it.
     return outcome.error.code === "NOT_FOUND" && payment.state === "CREATED" ? "not_yet" : "retry";
