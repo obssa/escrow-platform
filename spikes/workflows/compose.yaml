@@ -1,0 +1,31 @@
+# Throwaway environment for the background-job test. Not used by the product.
+# PostgreSQL on 127.0.0.1:54339, and PgBouncer in transaction mode in front of it on 127.0.0.1:64339.
+services:
+  postgres:
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    environment:
+      POSTGRES_USER: bench
+      POSTGRES_PASSWORD: bench
+      POSTGRES_DB: bench
+    command: ["postgres", "-c", "max_connections=300"]
+    ports:
+      - "127.0.0.1:54339:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bench -d bench"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  pgbouncer:
+    image: edoburu/pgbouncer@sha256:8638aa563607256d3c7440437534195f1066a92b68015d89ae9d6b935b444a6d
+    environment:
+      DATABASE_URL: postgres://bench:bench@postgres:5432/bench
+      AUTH_TYPE: scram-sha-256
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "1000"
+      DEFAULT_POOL_SIZE: "40"
+    ports:
+      - "127.0.0.1:64339:5432"
+    depends_on:
+      postgres:
+        condition: service_healthy

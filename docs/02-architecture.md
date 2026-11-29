@@ -133,7 +133,7 @@ Rules that hold for every write:
 | Durable workflows    | Payout, refund, funding expiry, inspection timer, auto-release, dispute deadlines, reconciliation | Each step runs exactly once; survives a crash and resumes                          |
 | Rate-limited queues  | Provider API calls, SMS, Telegram messages, partner webhooks                                      | Stay under each provider's limit; retry with backoff; dead-letter queue with alert |
 
-**Workflow engine choice.** Durable workflows run on a library that stores its state in our PostgreSQL (first choice DBOS Transact; fallback pg-boss with our own step table). Reason: one operator should not run a separate workflow cluster. **[Verify]** DBOS's behaviour under our load and with PgBouncer, in a short test during R1. The deal and funds state machines remain the source of truth, so the engine can be replaced without touching business rules.
+**Workflow engine choice.** Background work runs on our own outbox, callback inbox and worker loop, all in our PostgreSQL. pg-boss is the fallback. DBOS was tested and not chosen. The test and the reasons are in `docs/adr/0002-background-jobs.md`; in short, all three moved money exactly once in every run, all three work through PgBouncer in transaction mode, and only ours and pg-boss finished the work of a worker that was replaced by another. The deal and funds state machines remain the source of truth, so the engine can be replaced without touching business rules.
 
 **How the outbox and inbox hand out work** (`apps/api/src/platform`). A worker takes rows oldest first and holds each for a set time (a lease). Finished rows are marked done. If a worker dies, its lease runs out and another worker takes the row, so every row is handled at least once and every handler must be safe to run twice. Two workers never hold the same row at the same time. A failed row waits before its next try and keeps a short error code, never a message that could contain personal data. A callback is stored only after its signature has been checked, and the same notification is stored once however many times it arrives.
 
@@ -355,7 +355,7 @@ docs/             This design pack, decision records, runbooks
 
 1. Modular monolith and module boundary rules
    - Recorded so far: `docs/adr/0001-http-framework.md` (Fastify without NestJS)
-2. PostgreSQL-backed durable workflows (DBOS versus pg-boss), after the test
+2. PostgreSQL-backed durable workflows: recorded in `docs/adr/0002-background-jobs.md` (our own outbox; pg-boss as fallback; DBOS not chosen)
 3. Front-end framework (React Router framework mode versus TanStack Start), after the test **[Verify]** current stable versions
 4. Object storage (SeaweedFS versus Garage); MinIO is ruled out because its community edition was archived in Feb 2026 **[Confirmed]**
 5. Sign-in library (Better Auth versus Ory Kratos)

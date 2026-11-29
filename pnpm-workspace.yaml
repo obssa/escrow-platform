@@ -1,6 +1,7 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "spikes/*"
 
 # Supply-chain guard: do not install a package version until it has been public for 7 days.
 # `node scripts/safe-version.mjs <name>` prints the newest version this rule accepts.
