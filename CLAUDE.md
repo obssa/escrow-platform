@@ -1,0 +1,34 @@
+# Working rules for this repository
+
+This is an escrow platform that holds other people's money. Correctness comes before speed. Read `docs/01-system-overview.md` first, then the document for the area you are changing.
+
+## Always
+
+1. **Work in small steps.** One focused change per pull request, with tests. Stop and report at the end of each step in `docs/07-build-plan.md`; do not start the next one without the owner's go-ahead.
+2. **Money paths are special.** Code in `packages/domain`, `packages/ledger`, `packages/payments` and any `funds` module needs tests, an idempotency key on every write, an audit record, and the owner's review of the diff.
+3. **Follow the design pack.** `docs/02` (architecture), `docs/03` (deals and money), `docs/04` (security), `docs/05` (UX), `docs/06` (engineering practices). If the code must differ, change the document in the same pull request and say why.
+4. **Never guess a law, limit, fee or API behaviour.** Claims are tagged Confirmed, Verify or Counsel. Check a Verify claim against a primary source before relying on it and record the source and date. Counsel items go to the owner as open questions.
+5. **Use design tokens.** UI code takes colour, type, spacing and shape from the tokens only.
+6. **All amounts are whole santim** in `bigint`, handled only through the `Money` type. No floating point.
+7. **Report honestly.** If a test fails or a step was skipped, say so with the output.
+
+## Never
+
+- Never mark a deal funded from anything except a signature-valid provider callback plus a provider verify call.
+- Never update or delete ledger or audit rows. Corrections are new reversing entries.
+- Never let a risk score, a name match or AI output move money. They route to a person.
+- Never log personal data or secrets. Never commit secrets; `.env` files stay local.
+- Never add AI co-author lines or bot commits. The owner is the sole commit author. Use Conventional Commits.
+- Never use crypto, stablecoins or Telegram Stars for holding or settling funds.
+- Never add a dependency with a version range, a pre-release on a money path, or a version less than seven days old.
+
+## Environment
+
+- Windows 11, Docker Desktop with WSL2. Scripts must be Node or pnpm tasks, not bash-only.
+- Node 24, pnpm pinned in `package.json` (`corepack enable`).
+- Commands: `pnpm lint`, `pnpm format`, `pnpm test:prototype`, `pnpm serve:prototype`.
+- Browser tests on Windows: set `PW_CHANNEL=msedge`.
+
+## Current stage
+
+R0 (design) is under review. The next work is R1 in `docs/07-build-plan.md`.

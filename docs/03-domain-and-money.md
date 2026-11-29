@@ -1,0 +1,252 @@
+# 03 · Deals and money
+
+Status: draft for review · Last checked: 29 Nov 2026
+
+This is the part of the system that must never be wrong. All amounts in examples are illustrations, not real fees or limits.
+
+---
+
+## 1. Money rules
+
+- Every amount is a whole number of **santim** stored as `bigint`, with the currency code `ETB`. No decimals, no floating point, anywhere.
+- One `Money` type in `packages/domain` is the only way to add, subtract, split or compare amounts.
+- **Splitting** (fees, commission, milestones) uses largest-remainder allocation: parts always add up exactly to the whole, and leftover santim go to a named party by rule.
+- **Rounding** of fee and VAT follows Ethiopian invoice rules. **[Counsel]** Until confirmed, round half up to the santim.
+- Every calculation is a pure function with property tests proving that parts sum to the total and nothing is negative.
+
+## 2. The ledger
+
+A double-entry ledger, append-only. A **journal entry** records one business event and has two or more **postings** whose debits equal credits.
+
+### 2.1 Accounts
+
+| Account                         | Type      | Meaning                                                                          |
+| ------------------------------- | --------- | -------------------------------------------------------------------------------- |
+| `provider_balance:<provider>`   | Asset     | Money sitting at the payment provider                                            |
+| `provider_pending:<provider>`   | Asset     | Confirmed by the provider but not yet available, if the provider separates these |
+| `operating_buffer:<provider>`   | Equity    | Our own money kept at the provider to cover its charges                          |
+| `deal_held:<holding_id>`        | Liability | Held for a deal; belongs to neither party yet                                    |
+| `seller_payable:<holding_id>`   | Liability | Released to the seller, not yet sent                                             |
+| `payout_in_transit:<payout_id>` | Liability | Transfer submitted, not yet confirmed                                            |
+| `refund_in_transit:<refund_id>` | Liability | Refund submitted, not yet confirmed                                              |
+| `unallocated_receipts`          | Liability | Money received that does not match a deal yet                                    |
+| `vat_payable`                   | Liability | VAT collected on our fee                                                         |
+| `fee_revenue`                   | Revenue   | Our escrow fee                                                                   |
+| `provider_charges`              | Expense   | What the provider charges us                                                     |
+
+### 2.2 Example entries (deal of 10,000.00; our fee 300.00 paid by the seller; VAT 45.00; provider charge 150.00)
+
+| Event                                             | Debit                                                   | Credit                                                                 |
+| ------------------------------------------------- | ------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Funding confirmed                                 | `provider_balance` 9,850.00 · `provider_charges` 150.00 | `deal_held` 10,000.00                                                  |
+| Release decided                                   | `deal_held` 10,000.00                                   | `seller_payable` 9,655.00 · `fee_revenue` 300.00 · `vat_payable` 45.00 |
+| Payout submitted                                  | `seller_payable` 9,655.00                               | `payout_in_transit` 9,655.00                                           |
+| Payout confirmed                                  | `payout_in_transit` 9,655.00                            | `provider_balance` 9,655.00                                            |
+| Payout failed                                     | `payout_in_transit` 9,655.00                            | `seller_payable` 9,655.00                                              |
+| Refund decided and submitted (instead of release) | `deal_held` 10,000.00                                   | `refund_in_transit` 10,000.00                                          |
+| Refund confirmed                                  | `refund_in_transit` 10,000.00                           | `provider_balance` 10,000.00                                           |
+| Unmatched money arrives                           | `provider_balance`                                      | `unallocated_receipts`                                                 |
+
+**Why the operating buffer exists.** In the example the provider keeps 150.00, so only 9,850.00 arrives while we owe 10,000.00. On a release our fee covers the gap. On a refund it does not, and Chapa does not return its charge on refunds **[Confirmed]**. So we keep our own money at the provider as a buffer, and the rule set decides who finally bears provider charges on a refund (for example a disclosed non-refundable processing charge). Whether such a charge is allowed is **[Counsel]**.
+
+### 2.3 Checks that must always hold
+
+| #   | Check                                                                           | When                                     |
+| --- | ------------------------------------------------------------------------------- | ---------------------------------------- |
+| 1   | Every journal entry balances                                                    | Database constraint, on every insert     |
+| 2   | All accounts together sum to zero (trial balance)                               | After every test; hourly in production   |
+| 3   | No `deal_held`, `seller_payable` or in-transit account is ever negative         | Database constraint                      |
+| 4   | For each holding: held = funded − released − refunded                           | Property test; nightly                   |
+| 5   | **Coverage:** the provider's reported balance ≥ all customer liabilities        | Daily, against the provider's own report |
+| 6   | Ledger `provider_balance` equals the provider's report after timing differences | Daily reconciliation                     |
+
+If check 2, 3, 5 or 6 fails, payouts pause automatically and you are alerted.
+
+### 2.4 Performance
+
+Balances of per-deal accounts are kept in a row updated in the same transaction, under the deal's lock. Balances of shared accounts (`provider_balance`, `fee_revenue` and others) are **not** updated on the write path; a background job rolls them up from the journal. This removes the one row every payment would otherwise queue behind.
+
+### 2.5 Reconciliation
+
+Every day a workflow pulls the provider's report and matches each line to a ledger entry by provider reference. Results: matched, missing in ledger, missing at provider, amount differs. Unmatched lines go to the back-office queue with their age. Nothing is auto-corrected; a person posts the correcting entry with a reason.
+
+## 3. State machines
+
+There are five. Each is a table of allowed transitions in `packages/domain`, with the actor allowed to trigger it and the conditions that must hold. A transition not in the table is rejected.
+
+### 3.1 Deal
+
+```mermaid
+stateDiagram-v2
+  [*] --> DRAFT
+  DRAFT --> PROPOSED: creator sends
+  PROPOSED --> AGREED: other party accepts
+  PROPOSED --> DRAFT: other party asks for changes
+  PROPOSED --> EXPIRED: not accepted in time
+  AGREED --> ACTIVE: required holding funded
+  AGREED --> EXPIRED: not funded in time
+  ACTIVE --> DELIVERED: seller marks delivered or handover code used
+  DELIVERED --> INSPECTING: inspection period starts
+  INSPECTING --> ACCEPTED: buyer accepts or timer ends with no dispute
+  INSPECTING --> RETURNING: buyer rejects, return agreed
+  RETURNING --> CANCELLED: seller confirms return received
+  ACCEPTED --> COMPLETED: all holdings released
+  DRAFT --> CANCELLED: creator cancels
+  PROPOSED --> CANCELLED: either party cancels
+  AGREED --> CANCELLED: either party cancels before funding
+  ACTIVE --> CANCELLED: both agree, or seller misses deadline
+  ACTIVE --> DISPUTED: either party
+  DELIVERED --> DISPUTED: either party
+  INSPECTING --> DISPUTED: buyer
+  RETURNING --> DISPUTED: either party
+  DISPUTED --> ACCEPTED: decision for seller
+  DISPUTED --> CANCELLED: decision for buyer
+  DISPUTED --> COMPLETED: split decision carried out
+  COMPLETED --> [*]
+  CANCELLED --> [*]
+  EXPIRED --> [*]
+```
+
+The terms of a deal are versioned. Any change after the first acceptance returns the deal to `PROPOSED` and both parties must accept again. The accepted terms are stored as a canonical document with its SHA-256 hash, time, and device details, as evidence of the agreement.
+
+For milestone deals each milestone has its own cycle: `PENDING → IN_PROGRESS → SUBMITTED → INSPECTING → ACCEPTED`, with `REJECTED` returning to `IN_PROGRESS`. The deal completes when every milestone is accepted or cancelled.
+
+### 3.2 Holding (the money inside a deal)
+
+```mermaid
+stateDiagram-v2
+  [*] --> UNFUNDED
+  UNFUNDED --> PART_FUNDED: payment below the required amount
+  PART_FUNDED --> FUNDED: remaining amount paid
+  UNFUNDED --> FUNDED: full amount paid
+  PART_FUNDED --> REFUND_PENDING: funding window ends
+  FUNDED --> FROZEN: dispute opened or compliance hold
+  FROZEN --> FUNDED: hold lifted
+  FUNDED --> RELEASE_PENDING: release decided
+  FROZEN --> RELEASE_PENDING: decision for seller
+  FUNDED --> REFUND_PENDING: refund decided
+  FROZEN --> REFUND_PENDING: decision for buyer
+  FROZEN --> SPLIT_PENDING: split decision
+  RELEASE_PENDING --> RELEASED: payout confirmed
+  REFUND_PENDING --> REFUNDED: refund confirmed
+  SPLIT_PENDING --> SETTLED: payout and refund confirmed
+  RELEASED --> [*]
+  REFUNDED --> [*]
+  SETTLED --> [*]
+```
+
+### 3.3 Payment attempt
+
+`CREATED → PENDING → SUCCEEDED | FAILED | EXPIRED`. A succeeded attempt is then classified:
+
+| Case                                         | Handling                                                                               |
+| -------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Exact amount                                 | Allocated to the holding                                                               |
+| Underpaid                                    | Holding becomes `PART_FUNDED`; buyer is asked for the rest                             |
+| Overpaid                                     | Required amount allocated; the excess is refunded automatically                        |
+| Paid after the deal expired or was cancelled | Goes to `unallocated_receipts`, then refunded automatically                            |
+| Paid twice                                   | Second payment refunded automatically                                                  |
+| Payer name does not match the buyer          | Allocated but the holding is frozen for review, if the provider reports the payer name |
+
+### 3.4 Payout and refund
+
+`QUEUED → AWAITING_APPROVAL (if over threshold) → SUBMITTED → CONFIRMED | FAILED → QUEUED (retry) | NEEDS_ATTENTION (after N failures or account rejected)`.
+
+Our reference for a transfer is created once and reused on every retry, so the provider treats retries as the same transfer.
+
+### 3.5 Dispute
+
+`OPEN → NEGOTIATING → IN_REVIEW → DECIDED → CLOSED`, with `WITHDRAWN` from `OPEN` or `NEGOTIATING`, one `APPEALED → FINAL` step where the rule set allows, and `REFERRED_EXTERNAL` for arbitration or court.
+
+### 3.6 Rules across machines
+
+- A deal becomes `ACTIVE` only when its required holding is `FUNDED`.
+- Opening a dispute freezes every holding of the deal that is not already released.
+- A release needs the deal in `ACCEPTED`, or the milestone in `ACCEPTED`, and the holding in `FUNDED`.
+- A frozen holding can leave `FROZEN` only by a recorded decision.
+- Nothing may move after `RELEASED`, `REFUNDED` or `SETTLED`. A later problem is a new case, never an edit.
+
+## 4. What may move money automatically
+
+| Trigger                                                    | Condition                                                                                   | Automatic?                               |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| Funding recorded                                           | Valid callback and provider verify call both succeed                                        | Yes                                      |
+| Release                                                    | Buyer taps release and confirms with passkey or PIN                                         | Yes                                      |
+| Release                                                    | Correct handover code entered                                                               | Yes                                      |
+| Release                                                    | Inspection timer ended, no dispute, auto-release allowed for the category                   | Yes                                      |
+| Refund                                                     | Funding window ended on a part-funded holding; overpayment; duplicate; payment after expiry | Yes                                      |
+| Refund                                                     | Both parties agree to cancel                                                                | Yes                                      |
+| Release or refund                                          | Dispute decision                                                                            | Only after a person records the decision |
+| Payout over the review threshold                           | —                                                                                           | Needs approval                           |
+| Anything flagged by risk rules, name mismatch or screening | —                                                                                           | Never; goes to a person                  |
+
+AI may summarise evidence, translate and suggest a queue priority. It never changes a state.
+
+Every automatic action writes a **decision record**: trigger, inputs, rule set version, result. The back-office can show "why did this happen" for any movement.
+
+## 5. Rules engine
+
+Limits, fees and timers are data, not code. A **rule set** is a versioned, dated table. A deal stores the rule set version it was created under and keeps it for its whole life.
+
+| Rule group        | Examples of what it sets                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------- |
+| Limits            | Largest deal, daily and monthly totals, per verification level and category                             |
+| Fees              | Percentage tiers, minimum and maximum, who pays, VAT treatment                                          |
+| Timers            | Acceptance window, funding window, delivery deadline, inspection period, auto-release on or off         |
+| Review thresholds | Amount above which a payout needs approval or a delay; amount that requires a higher verification level |
+| Launch caps       | Hard ceiling per deal and per day for the whole platform                                                |
+| Dispute           | Who may open one and when, negotiation length, appeal allowed or not                                    |
+
+Actual limits by verification level are **[Counsel]**; the system ships with placeholders and refuses to go live until an operator has signed off a rule set.
+
+Changing a rule set: draft → preview against the last 30 days of deals (what would have changed) → activate with a start date → logged.
+
+## 6. Verification levels
+
+| Level | Who                      | Requires                                                                |
+| ----- | ------------------------ | ----------------------------------------------------------------------- |
+| L0    | Anyone                   | Phone number confirmed. Can browse and draft, cannot move money         |
+| L1    | Individual               | Fayda identity check with consent                                       |
+| L2    | Individual, larger deals | L1 plus source of funds and address                                     |
+| B1    | Business                 | Trade licence, tax number, the people who own and control it each at L1 |
+| B2    | Business, larger deals   | B1 plus enhanced checks                                                 |
+
+Payouts go only to an account in the verified person's or business's own name. Changing a payout account needs passkey or PIN confirmation and starts a waiting period before the new account can receive money.
+
+## 7. Handover code
+
+For in-person delivery. When the holding is funded the buyer gets a 6-digit code and a QR code. At handover, if satisfied, the buyer shows it; the seller enters or scans it. Rules:
+
+- Stored hashed; five wrong tries lock it and alert both parties.
+- The buyer's screen says plainly: give this code only when you have the item and are satisfied.
+- Using the code marks the deal delivered and, by rule set, either releases at once or starts a short inspection period.
+- A new code can be issued by the buyer after passkey or PIN confirmation.
+
+## 8. Disputes
+
+1. **Open.** Either party, inside the allowed window, picks a reason and adds evidence. Holdings freeze.
+2. **Negotiate.** Structured offers only: full release, full refund, a split with amounts, or return then refund. Accepting an offer is a decision both parties made; it executes automatically.
+3. **Review.** If no agreement by the deadline, a case handler reviews. The case screen shows the agreed terms, the timeline, all evidence with hashes, and each side's statement.
+4. **Decide.** The handler records the outcome and written reasons from a template. Only then does money move.
+5. **Escalate.** Large or contested cases can be referred to arbitration or court; money stays frozen until a final outcome.
+
+Evidence cannot be edited or deleted once submitted. Who may decide disputes, and whether our decision binds the parties, is **[Counsel]**.
+
+## 9. Running safely with one operator
+
+Two-person approval is impossible while one person runs the platform. Until staff join:
+
+- Platform-wide hard caps per deal and per day, set low.
+- Payouts over a threshold wait for a set delay and need your approval with passkey.
+- A "pause all payouts" switch, and automatic pause on any failed ledger check.
+- Every back-office action is in the hash-chained audit log, including your own.
+
+When a second approver exists, two-person approval turns on for large payouts, manual ledger entries, rule set changes and limit overrides. The person who creates an action cannot approve it.
+
+## 10. Tests this document requires
+
+- Every allowed transition is tested; every disallowed pair is tested to be rejected.
+- Model-based tests run thousands of random sequences of actions against the machines and the ledger and assert the checks in 2.3 after each step.
+- Race tests: two releases at once; release and dispute in the same instant; the same callback twice; two fundings at once.
+- Each payment case in 3.3 has a test.
+- Mutation testing on `packages/domain` and `packages/ledger`.

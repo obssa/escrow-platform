@@ -1,0 +1,69 @@
+# 07 · Build plan
+
+Status: draft for review · Last checked: 29 Nov 2026
+
+Each release ends with something that works and a gate that must pass before the next one starts. Security, tests, localisation and monitoring are part of every release.
+
+---
+
+## Releases
+
+| Release                    | Outcome                                                                                                              | Gate to pass                                               |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| **R0 Design**              | Design pack, clickable prototype, repository, CI/CD                                                                  | Owner approves the design and prototype                    |
+| **R1 Core skeleton**       | One deal end to end on the simulated provider: ledger, state machines, rules, minimal screens                        | Ledger checks proven by property tests; race tests pass    |
+| **R2 Standalone app**      | Real payment provider, Fayda identity check, handover code, disputes, one-operator back-office, SMS; live under caps | Security review; restore drill; provider answers received  |
+| **R3 Business**            | Organisations, payment links, hosted checkout, statements and export                                                 | Tenant isolation tests; checkout journey tested end to end |
+| **R4 Developer platform**  | Public API, webhooks, SDK, test mode, commission split                                                               | Contract tests; API security checklist                     |
+| **R5 Telegram**            | Bot, in-Telegram app; ad and channel deals after their technical tests                                               | Telegram tests pass on a test bot                          |
+| **R6 Scale and assurance** | Load test at 30,000 users, failure injection, penetration test, staff roles and two-person approval                  | All targets in `02-architecture.md` met; findings closed   |
+
+## R0 status
+
+| Item                                        | State                                                             |
+| ------------------------------------------- | ----------------------------------------------------------------- |
+| `docs/01` to `docs/07`                      | Written, awaiting review                                          |
+| Clickable prototype, 34 screens             | Built; tested in browser at two widths, two languages, two themes |
+| Public repository with CI/CD                | Live                                                              |
+| Claims register (`docs/claims-register.md`) | Not written yet                                                   |
+| Amharic text review by a native speaker     | Not done                                                          |
+| Colour contrast measurement                 | Not done                                                          |
+
+## R1 steps (each one a small pull request)
+
+1. Monorepo scaffold: workspace packages, TypeScript strict, Vitest, shared config; CI adds type check and unit tests.
+2. `packages/domain`: `Money` type with property tests.
+3. `packages/ledger`: accounts, journal, postings, the six checks, on PostgreSQL through Testcontainers.
+4. `packages/domain`: the five state machines as transition tables, with model-based tests.
+5. Rules engine: versioned rule sets and decision records.
+6. `packages/payments`: provider interface and simulator, including fault modes.
+7. API skeleton: one deal from create to release over HTTP, with idempotency, outbox and inbox.
+8. Durable workflow test: DBOS against pg-boss on the payout flow; record the decision.
+9. Front-end framework test: React Router framework mode against TanStack Start on two screens; record the decision.
+10. Minimal web screens for the walking skeleton, built from the prototype's tokens.
+11. Race tests and the first nightly load run.
+
+## Technical tests that gate later features
+
+| Question                                                                               | Needed for                 | When      |
+| -------------------------------------------------------------------------------------- | -------------------------- | --------- |
+| Does DBOS hold up under our payout load and work with PgBouncer?                       | Everything asynchronous    | R1        |
+| Which front-end framework?                                                             | All screens                | R1        |
+| Can a bot reliably tell that a channel post is still up and unedited?                  | Telegram ad deals          | Before R5 |
+| What exactly does Telegram require for ownership transfer, and can the bot confirm it? | Channel sale deals         | Before R5 |
+| What are the provider's real limits, holding terms and settlement timing?              | Deal size caps, fee policy | Before R2 |
+
+## What comes from the ground work
+
+See `questions-for-payment-company.md`. R1 does not depend on any of it. R2 cannot go live without it.
+
+## Risks
+
+| Risk                                                           | Effect                                 | Response                                                                            |
+| -------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------- |
+| Provider will not allow funds to be held for days              | The custody model fails                | Ask first; keep the provider interface so a bank or another provider can replace it |
+| Regulator requires a licence or sandbox entry before any pilot | Launch delayed                         | Build continues on the simulator; pilot scope set by the regulator's answer         |
+| Wallet limits make large deals impractical                     | "Any deal size" is limited in practice | Multi-part funding and bank transfer; caps shown before agreement                   |
+| One operator is a single point of failure                      | Disputes and approvals stall           | Caps, automation of provable cases, staff roles ready to switch on                  |
+| A money bug written by an agent                                | Loss of customer funds                 | Ledger checks, reconciliation, caps, payout pause, owner reads every money diff     |
+| Single data centre                                             | Outage or data loss                    | Second-location backups from day one; standby site decided in R6                    |

@@ -1,0 +1,299 @@
+# 02 · Architecture
+
+Status: draft for review · Last checked: 29 Nov 2026
+
+Read `01-system-overview.md` first. Claim tags ([Confirmed], [Verify], [Counsel]) are defined there.
+
+---
+
+## 1. System context
+
+```mermaid
+flowchart LR
+  subgraph People
+    B[Buyers and sellers]
+    O[Organisations and their staff]
+    OP[Operators]
+  end
+  subgraph Partner systems
+    SHOP[Shops and marketplaces]
+    ERP[Accounting and ERP]
+  end
+  CORE[["[PRODUCT_NAME] escrow core"]]
+  B -->|Web app, Telegram, payment links| CORE
+  O -->|Business dashboard| CORE
+  OP -->|Back-office, private network| CORE
+  SHOP -->|REST API, checkout button| CORE
+  CORE -->|Webhooks, exports| SHOP
+  CORE -->|Statements, exports| ERP
+  CORE <-->|Collect, verify, transfer, refund, reports| PSP[Licensed payment provider]
+  CORE <-->|Identity verification| FAYDA[Fayda national ID]
+  CORE -->|SMS| SMS[SMS gateway]
+  CORE <-->|Bot API| TG[Telegram]
+```
+
+## 2. Runtime parts
+
+```mermaid
+flowchart TB
+  LB[Load balancer, TLS] --> WEB[Web app server x3<br/>React, server-rendered public pages]
+  LB --> API[API x3<br/>NestJS on Fastify]
+  LBP[Private entry, VPN] --> BO[Back-office app]
+  BO --> API
+  WEB --> API
+  API --> PGB[PgBouncer]
+  WRK[Worker x3<br/>durable workflows, queues] --> PGB
+  PGB --> PG[(PostgreSQL primary)]
+  PG -. synchronous replication .-> PGS[(PostgreSQL standby)]
+  PG -. asynchronous replication .-> PGR[(Read replica<br/>dashboards, exports)]
+  API --> VK[(Valkey<br/>rate limits, pub/sub)]
+  WRK --> VK
+  API --> OBJ[(Object storage<br/>evidence, documents)]
+  WRK --> EXT[Payment provider, SMS, Telegram, partner webhooks]
+  API --> KMS[OpenBao<br/>keys, field encryption]
+  WRK --> KMS
+```
+
+Two deployable processes carry the product: **API** and **Worker**. They are the same codebase started in two modes. The web server and back-office are thin clients.
+
+## 3. Modules
+
+A modular monolith with enforced boundaries. A module may call another module only through its exported interface, never its tables. A lint rule and a dependency test enforce this.
+
+| Module          | Owns                                                                        | Depends on                     |
+| --------------- | --------------------------------------------------------------------------- | ------------------------------ |
+| `identity`      | Users, sessions, devices, passkeys, PINs                                    | —                              |
+| `organisations` | Organisations, members, roles, API keys, branding, test/live mode           | identity                       |
+| `verification`  | Verification levels, Fayda checks, business checks, screening results       | identity, organisations        |
+| `rules`         | Versioned rule sets: limits, fees, timers, thresholds; decision log         | —                              |
+| `deals`         | Deals, parties, terms versions, milestones, delivery, handover codes        | identity, organisations, rules |
+| `funds`         | Holdings, releases, refunds, payouts, payout accounts                       | deals, ledger, rules           |
+| `ledger`        | Accounts, journal entries, postings, balances, invariants                   | —                              |
+| `payments`      | Provider adapters, payment attempts, callback inbox, reconciliation         | ledger, funds                  |
+| `disputes`      | Disputes, evidence, offers, decisions                                       | deals, funds                   |
+| `notifications` | Templates, delivery by SMS, Telegram, email, in-app                         | identity                       |
+| `integrations`  | Public API surface, webhooks out, checkout sessions, payment links, exports | deals, funds, organisations    |
+| `telegram`      | Bot, deal cards, Mini App session validation                                | deals, notifications           |
+| `backoffice`    | Work queue, case tools, approvals, audit views                              | all, read-mostly               |
+| `audit`         | Hash-chained audit log                                                      | —                              |
+
+Inside each module: `domain/` (pure logic, no I/O) → `application/` (use cases, transactions) → `adapters/` (database, HTTP, external services).
+
+## 4. How a write request flows
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant A as API
+  participant D as PostgreSQL
+  participant W as Worker
+  participant P as Payment provider
+  C->>A: POST /v1/deals/{id}/release (Idempotency-Key)
+  A->>A: Authenticate, authorise, validate (Zod)
+  A->>D: BEGIN
+  A->>D: Idempotency key: insert or return stored result
+  A->>D: Lock this deal's holding row
+  A->>D: Rules check (rule set version recorded)
+  A->>D: State transition + ledger entry + audit record + outbox event
+  A->>D: COMMIT
+  A-->>C: 200 with new state
+  W->>D: Read outbox, start payout workflow
+  W->>P: Transfer (idempotent reference)
+  P-->>A: Signed callback
+  A->>D: Store raw callback in inbox, reply 200
+  W->>D: Process inbox: verify with provider, settle ledger, emit events
+  W-->>C: Live status update, notification, partner webhook
+```
+
+Rules that hold for every write:
+
+- **One transaction** covers the state change, the ledger entry, the audit record and the outbox event. Either all happen or none.
+- **Idempotency key required** on every write endpoint. The key and the stored response live in the same transaction.
+- **Locks are per deal.** Nothing shared by all deals is ever locked.
+- **External calls never happen inside a database transaction.** They run in the worker, from the outbox.
+
+## 5. Data architecture
+
+- **One PostgreSQL cluster**, one schema per module.
+- **IDs:** UUIDv7 (time-ordered), with human-friendly deal codes for sharing.
+- **Tenant isolation:** row-level security on every table that carries an `organisation_id`. The API sets the organisation and mode with `SET LOCAL` at the start of each transaction, which works with PgBouncer transaction pooling.
+- **Test and live modes:** each row carries a `mode`. Test-mode data uses the simulated provider and can never reach a real one.
+- **Ledger tables:** insert-only. The application's database role has no UPDATE or DELETE permission on them; a trigger rejects both as a second guard.
+- **Partitioning:** journal, audit log, callback inbox and outbox are partitioned by month.
+- **Sensitive fields** (ID numbers, bank and wallet numbers, documents) are encrypted per field with keys held in OpenBao; a keyed hash is stored beside them for lookup.
+- **Evidence and documents** go to object storage with a virus scan; the database stores the SHA-256 hash, uploader and time.
+- **Reporting** reads from a replica so dashboards never slow down money writes.
+
+## 6. Asynchronous work
+
+| Mechanism            | Used for                                                                                          | Guarantee                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Transactional outbox | Publishing events after a commit                                                                  | No event lost, none published for a rolled-back change                             |
+| Callback inbox       | Provider callbacks, Telegram updates, partner calls                                               | Stored first, processed once, duplicates ignored by provider reference             |
+| Durable workflows    | Payout, refund, funding expiry, inspection timer, auto-release, dispute deadlines, reconciliation | Each step runs exactly once; survives a crash and resumes                          |
+| Rate-limited queues  | Provider API calls, SMS, Telegram messages, partner webhooks                                      | Stay under each provider's limit; retry with backoff; dead-letter queue with alert |
+
+**Workflow engine choice.** Durable workflows run on a library that stores its state in our PostgreSQL (first choice DBOS Transact; fallback pg-boss with our own step table). Reason: one operator should not run a separate workflow cluster. **[Verify]** DBOS's behaviour under our load and with PgBouncer, in a short test during R1. The deal and funds state machines remain the source of truth, so the engine can be replaced without touching business rules.
+
+**Timers** are rows with a due time, not in-memory timers. A missed tick is picked up on the next poll.
+
+## 7. Payment layer
+
+```ts
+interface PaymentProvider {
+  createCollection(input): Promise<CollectionSession>; // hosted payment page or push prompt
+  verifyCollection(ref): Promise<CollectionStatus>; // server-to-server check
+  parseCallback(rawBody, headers): VerifiedCallback; // signature checked on raw bytes
+  createTransfer(input): Promise<TransferResult>; // payout, idempotent by our reference
+  verifyTransfer(ref): Promise<TransferStatus>;
+  createRefund(input): Promise<RefundResult>;
+  getBalance(): Promise<ProviderBalance>;
+  fetchSettlementReport(day): Promise<ReportLine[]>; // for reconciliation
+  resolveAccountName?(account): Promise<string>; // name check before payout, if offered
+}
+```
+
+- First real adapter: the provider you sign. A **simulator** adapter implements the same interface for tests, test mode and load tests, including faults (late callback, duplicate callback, lost callback, failed transfer).
+- A payment counts as received only after **both** a signature-valid callback and a successful `verifyCollection`. If the callback never arrives, a scheduled poll finds the payment.
+- Signatures are checked against the **raw request body**, not a re-serialised copy. Chapa's sample code re-serialises; do not copy that pattern. **[Confirmed]**
+- With Chapa specifically: transfers and refunds come out of the merchant balance, a transfer above the balance is rejected, and Chapa's own charges are not returned on refund. **[Confirmed]** Limits, holding terms and settlement timing are not published. **[Verify]** with the provider.
+
+## 8. Public API
+
+- REST over HTTPS, JSON, OpenAPI 3.1 generated from the Zod contracts. Path version `/v1`.
+- Resources: `deals`, `milestones`, `holdings`, `payment_sessions`, `payouts`, `refunds`, `disputes`, `payment_links`, `checkout_sessions`, `events`, `webhook_endpoints`, `exports`.
+- Authentication: secret API keys per organisation and mode, with scopes; stored hashed. OAuth 2 client credentials with sender-constrained tokens for larger partners later.
+- Idempotency keys on every POST. Errors as RFC 9457 problem details. Cursor pagination. Rate-limit headers.
+- Webhooks out: signed with timestamp and replay protection (Standard Webhooks format), retried with backoff, with a delivery log and manual resend.
+- Our own web app uses the same endpoints with session authentication. There is no private shortcut API.
+
+## 9. Handling 30,000 people at once
+
+**Load estimate.** 30,000 active people, each causing about one request every 20 seconds, is about 1,500 requests per second at peak, of which roughly 150 are writes. Money events (fundings, releases, payouts) are in the low tens per second. A single PostgreSQL primary on a well-sized server handles several thousand simple transactions per second, so writes still fit on one primary with headroom, provided reads are moved off it. This estimate is an assumption until the R6 load test proves it.
+
+**What 30,000 changes compared with a smaller start:** three app servers instead of two; a read replica from day one, not later; 30,000 open live-status connections (about 10,000 per app server), which needs raised connection limits on the servers and the load balancer; and the load test must run at 30,000 simulated users before launch.
+
+**Where the real limits are:** the payment provider's API, the SMS gateway and Telegram (about 30 messages per second to different users without paid broadcast **[Confirmed]**).
+
+| Concern                 | Design                                                                                                                                    |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| API capacity            | Stateless replicas behind the load balancer; add replicas to scale                                                                        |
+| Database connections    | PgBouncer in transaction mode; small fixed pool per process                                                                               |
+| Lock contention         | Per-deal row locks only; ledger is insert-only; shared-account balances are rolled up in the background, not on the write path            |
+| Bursts of callbacks     | Inbox: store, reply, process from queue                                                                                                   |
+| Slow outside services   | Every outside call is queued, rate-limited, retried, and has a timeout and circuit breaker                                                |
+| Double taps and retries | Idempotency keys; unique constraints on provider references                                                                               |
+| Live deal status        | Server-sent events fed by Valkey pub/sub, about 10,000 connections per app server; falls back to polling every 15 s                       |
+| Heavy reads             | Read replica from day one for dashboards, exports, lists and back-office; the primary serves writes and read-your-own-write requests only |
+| Abuse                   | Token-bucket limits per IP, user, organisation and API key                                                                                |
+| Static assets           | Long-lived caching, compressed, served from the web servers or a local CDN                                                                |
+
+**Performance targets**
+
+| Measure                                        | Target                                                |
+| ---------------------------------------------- | ----------------------------------------------------- |
+| Read requests, 95th percentile, in-country     | under 300 ms                                          |
+| Write requests, 95th percentile                | under 500 ms                                          |
+| Provider callback to "funded", 99th percentile | under 5 s                                             |
+| Lost or duplicated money events                | zero                                                  |
+| Availability                                   | 99.9%                                                 |
+| Ledger data loss on a single failure           | none                                                  |
+| Recovery time after losing the primary site    | under 1 hour                                          |
+| First page load on a slow 3G phone             | under 3 s; initial JavaScript under 150 KB compressed |
+
+**Proof, not assumption:** nightly k6 load runs against the simulator; race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
+
+**Growth path beyond 30,000:** more API and worker replicas → more read replicas → separate worker pool per provider → reporting moved to its own database → only then consider splitting modules into services.
+
+## 10. Deployment
+
+```mermaid
+flowchart TB
+  subgraph DC[Data centre in Addis Ababa]
+    subgraph APP1[VM app-1]
+      a1[API, Web, Worker]
+      e1[etcd]
+    end
+    subgraph APP2[VM app-2]
+      a2[API, Web, Worker]
+      e2[etcd]
+    end
+    subgraph APP3[VM app-3]
+      a3[API, Web, Worker]
+      e3[etcd]
+    end
+    subgraph DB1[VM db-1]
+      p1[(PostgreSQL primary<br/>Patroni, PgBouncer)]
+    end
+    subgraph DB2[VM db-2]
+      p2[(PostgreSQL standby<br/>Patroni)]
+    end
+    subgraph SVC[VM svc-1]
+      p3[(Read replica)]
+      v[Valkey, object storage, OpenBao, monitoring]
+    end
+  end
+  BK[(Encrypted backups<br/>second location in Ethiopia)]
+  p1 -. WAL archive .-> BK
+```
+
+- Six virtual machines to start: three app servers, a database primary, a database standby, and one server for the read replica and supporting services. Everything runs in Docker. Infrastructure is described in OpenTofu so the setup can be rebuilt.
+- **Database failover:** Patroni with a three-member etcd quorum on the app servers. Synchronous replication is on, so a confirmed write exists on two machines. If the standby fails, the primary continues alone and raises an alarm.
+- **Backups:** continuous WAL archiving and nightly base backups with pgBackRest to a second location; restore is tested every month.
+- **Deploys:** rolling, one app VM at a time, with health checks; migrations are backward compatible so old and new code can run together.
+- **Environments:** local (Docker on Windows), staging (same layout, simulator and provider test keys), production.
+- **Hosting providers:** carrier-neutral data centres exist in Addis Ababa (Wingu Africa, Raxio, RedFox). **[Confirmed]** Whether production must be in Ethiopia from day one is **[Counsel]**; the design assumes yes.
+- **Single-site risk:** one data centre is one point of failure. The second-location backup covers data loss; a warm standby site is an R6 decision.
+
+## 11. Observability
+
+- OpenTelemetry traces, metrics and logs from every process, into one Grafana, Prometheus and Loki node.
+- A trace follows a deal from the API call through the worker to the provider and back.
+- Money dashboards: ledger invariant status, coverage ratio (provider balance over customer liabilities), unreconciled items by age, payouts in transit by age, queue depths.
+- Alerts page you for: invariant failure, coverage below 100%, reconciliation break older than one day, payout stuck, standby down, queue backlog, error-rate spike.
+- Logs never contain personal data or secrets; a redaction test in CI checks this.
+
+## 12. Failure modes
+
+| Failure                   | What users see                     | What the system does                                                    |
+| ------------------------- | ---------------------------------- | ----------------------------------------------------------------------- |
+| Payment provider down     | Funding and payouts show "delayed" | Deals continue; payouts queue; funding sessions retry; alert            |
+| Callback lost             | Nothing                            | Poll finds the payment; reconciliation is the backstop                  |
+| Callback forged           | Nothing                            | Signature fails; verify call fails; logged and alerted                  |
+| Worker crashes mid-payout | Nothing                            | Workflow resumes; the idempotent reference prevents a second transfer   |
+| Database primary lost     | Seconds of errors                  | Standby promoted; no confirmed write lost                               |
+| Telegram blocked          | Telegram users move to web         | Web and SMS carry every step                                            |
+| SMS gateway down          | Codes delayed                      | Second gateway if contracted; passkey sign-in unaffected                |
+| Bug in a money path       | Possibly a paused payout           | Invariant or reconciliation alarm; payout pause switch; caps limit loss |
+
+## 13. Repository layout
+
+```
+apps/
+  api/            NestJS app; starts as API or as Worker
+  web/            React app: web, installable app, Telegram Mini App, hosted checkout
+  backoffice/     React app for operators
+  bot/            grammY bot (webhook handler mounted in api)
+packages/
+  domain/         State machines, money type, rules evaluation (pure)
+  ledger/         Double-entry ledger
+  contracts/      Zod schemas, OpenAPI, event types
+  payments/       PaymentProvider interface, simulator, adapters
+  ui/             Design tokens and components
+  i18n/           Message catalogues
+  sdk-js/         Public SDK
+  config/         Shared tooling config
+infra/            Docker, OpenTofu, monitoring
+docs/             This design pack, decision records, runbooks
+```
+
+## 14. Decisions to record as ADRs in R1
+
+1. Modular monolith and module boundary rules
+2. PostgreSQL-backed durable workflows (DBOS versus pg-boss), after the test
+3. Front-end framework (React Router framework mode versus TanStack Start), after the test **[Verify]** current stable versions
+4. Object storage (SeaweedFS versus Garage); MinIO is ruled out because its community edition was archived in Feb 2026 **[Confirmed]**
+5. Sign-in library (Better Auth versus Ory Kratos)
+6. Row-level security model and test/live separation
+7. Ledger account chart
+8. Hosting provider and failover policy

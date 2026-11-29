@@ -1,0 +1,99 @@
+# 05 · UX and visual design
+
+Status: draft for review · Last checked: 29 Nov 2026
+
+The design is delivered as a clickable prototype in `prototype/`. This document states the rules the prototype follows, so the production app can be built to the same standard.
+
+---
+
+## 1. Principles
+
+1. **Where is the money?** Every deal screen answers three questions at the top: where the money is now, what happens next, and by when.
+2. **One main action per screen.** The next step is a single filled button. Everything else is secondary.
+3. **Plain words.** "Money held", "Release money", "Report a problem". No finance or legal terms without an explanation.
+4. **Status is never colour alone.** Every status has a text label and a shape; colour only supports it.
+5. **Irreversible actions are deliberate.** Releasing money shows the amount and the recipient, says it cannot be undone, and needs fingerprint or PIN.
+6. **Warn at the moment of risk.** The "never pay outside this page" warning appears exactly when a party might be asked to.
+7. **Phone first.** Designed at 360 px wide, then widened. Touch targets are at least 44 px.
+8. **Fast on slow networks.** System fonts, no images needed to use the product, small scripts.
+9. **Two calendars.** Every date shows Gregorian and Ethiopian.
+10. **Calm and professional.** No decoration, gradients or illustration. Space, type and one accent colour do the work.
+
+## 2. Design tokens
+
+All values live in `prototype/styles/tokens.css` and are the only source of colour, type, spacing and shape. Components never use raw values. The production UI kit (`packages/ui`) imports the same file.
+
+| Group        | Tokens                                                                 | Notes                                                                                                   |
+| ------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Type         | `--font-sans`, `--font-mono`, `--text-xs` to `--text-3xl`              | System fonts; Ethiopic falls back to Noto Sans Ethiopic, Nyala, Kefa. Line height is larger for Amharic |
+| Spacing      | `--space-1` to `--space-12`                                            | 4 px scale                                                                                              |
+| Shape        | `--radius-sm`, `--radius-md`, `--radius-lg`, `--radius-full`           |                                                                                                         |
+| Surface      | `--bg`, `--surface`, `--surface-2`, `--border`, `--border-strong`      |                                                                                                         |
+| Text         | `--text`, `--text-2`, `--text-3`                                       |                                                                                                         |
+| Brand        | `--primary`, `--primary-hover`, `--on-primary`, `--primary-soft`       | One accent only                                                                                         |
+| Money states | `--held`, `--ok`, `--danger`, `--info`, each with a `-soft` background | Held = amber, released = green, frozen or disputed = red, waiting = blue                                |
+
+Light and dark themes are both defined. Dark follows the device setting unless the user picks one.
+
+## 3. Components
+
+| Component         | Use                                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Money box         | Top of every deal screen: label, status chip, amount, where the money is, what happens next, deadline, main action |
+| Status chip       | One wording per deal state, the same on every screen                                                               |
+| Timeline          | Progress of a deal: done, current, to do                                                                           |
+| Key-value list    | Terms, fees, totals; totals are heavier                                                                            |
+| Banner            | Info, warning, danger, success; always with an icon and text                                                       |
+| Choice card       | Radio or checkbox options with a short explanation                                                                 |
+| Code box          | Six large digits for handover and SMS codes                                                                        |
+| Table             | Scrolls inside its card on narrow screens; numbers right-aligned with tabular figures                              |
+| Stat tile         | Label, value, short context                                                                                        |
+| Segmented control | Buyer or seller view; test or live mode                                                                            |
+
+## 4. Layouts
+
+| Shell                | Phone                                | Desktop               |
+| -------------------- | ------------------------------------ | --------------------- |
+| Public               | Top bar                              | Top bar, wide content |
+| Sign-in and checkout | Single centred column                | Same, 440 px wide     |
+| App                  | Top bar, four-item bottom navigation | Left sidebar          |
+| Business             | Top bar, scrolling tab row           | Left sidebar          |
+| Back-office          | Top bar, scrolling tab row           | Left sidebar          |
+
+## 5. Screens in the prototype
+
+| Area            | Screens                                                                                                                                                                                |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Public          | Home, verify a deal or bot, deal preview from a link, seller trust page                                                                                                                |
+| Onboarding      | Phone sign-in, SMS code, identity check with Fayda consent, security setup                                                                                                             |
+| Deals           | My deals, create a deal (3 steps), share, deal detail with money timeline (6 states, buyer and seller views), pay, handover code (buyer), enter code (seller), confirm release, return |
+| Disputes        | Report a problem, dispute with offers and evidence                                                                                                                                     |
+| Account         | Profile, payout account, security, limits                                                                                                                                              |
+| Business        | Dashboard, deals table, payment links, checkout button, developers, team, statements                                                                                                   |
+| Hosted checkout | Pay-with-escrow page and confirmation                                                                                                                                                  |
+| Back-office     | Work queue with payout pause, deal inspector with ledger, identity review, dispute case, reconciliation, rules                                                                         |
+
+## 6. Language
+
+- Amharic and English at launch. The structure is ready for Afaan Oromo, Tigrinya and Somali.
+- **The Amharic in the prototype is a first draft and must be reviewed by a native speaker before any real use.** Headings, navigation, statuses and main actions are translated; some longer explanations are shortened.
+- In production all text lives in message catalogues, never in component code.
+
+## 7. Accessibility
+
+Target: WCAG 2.2 level AA.
+
+- One main heading per screen (tested).
+- No sideways scrolling at 360 px (tested).
+- Visible focus outline on every interactive element.
+- Form controls have visible labels; icons that carry meaning have text beside them.
+- Contrast of token pairs must be measured before production. **Not yet measured.**
+- Screen reader testing with TalkBack on Android. **Not yet done.**
+
+## 8. How the prototype is checked
+
+`pnpm test:prototype` opens every screen in a real browser, in English and Amharic, light and dark, at phone and desktop width, and fails on any script error, missing heading or sideways scroll. It also walks the main journey (create, pay, hand over, released) and the dispute journey. The same test runs in CI on every change.
+
+## 9. Not designed yet
+
+Milestone deals, Telegram deal cards and in-Telegram view, business verification, multi-part funding progress, notification centre, empty and error states for every screen, the public developer documentation site.

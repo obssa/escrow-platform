@@ -1,0 +1,161 @@
+# 04 · Security and standards
+
+Status: draft for review · Last checked: 29 Nov 2026
+
+Claim tags ([Confirmed], [Verify], [Counsel]) are defined in `01-system-overview.md`.
+
+---
+
+## 1. What we are protecting, and from whom
+
+| Asset                                                             | Worst outcome                                                        |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Customer money at the provider                                    | Paid to the wrong person, paid twice, or stolen                      |
+| Ledger and audit records                                          | Altered so a theft or error cannot be seen                           |
+| Identity data (Fayda details, documents, bank and wallet numbers) | Leaked or misused                                                    |
+| Accounts                                                          | Taken over and used to release or redirect money                     |
+| Provider and signing keys                                         | Used to move money or forge callbacks                                |
+| The platform's name                                               | Fake bots and fake "payment received" messages that borrow our trust |
+
+| Attacker                        | Typical move                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------ |
+| Fraudulent buyer or seller      | Fake delivery, fake payment proof, false dispute, selling the same thing twice |
+| Account thief                   | SIM swap, phishing, stolen phone, Telegram account takeover                    |
+| Impersonator                    | Clone bot, look-alike site, fake support agent                                 |
+| Outside attacker                | API abuse, injection, forged callbacks, dependency attack                      |
+| Insider or compromised operator | Manual payout, changed payout account, edited rule, data export                |
+| Colluding pair                  | Buyer and seller laundering money through fake deals                           |
+| Our own bugs                    | A code change that double pays or loses a payment                              |
+
+## 2. Top threats and the control for each
+
+| #   | Threat                                     | Controls                                                                                                                            |
+| --- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Forged or replayed payment callback        | Signature check on raw body; provider verify call; unique provider reference; inbox dedupe                                          |
+| 2   | Double payout from retry, race or crash    | Idempotency keys; per-deal lock; one transfer reference reused on retry; no state after `RELEASED`; race tests                      |
+| 3   | Account takeover by SIM swap               | SMS code never authorises money; passkey or device PIN required; new device or recovery starts a payout waiting period              |
+| 4   | Payout redirected to an attacker's account | Payout account must match the verified name; change needs passkey or PIN; waiting period; both parties and the owner are notified   |
+| 5   | Fake payment screenshot                    | The app is the only source of "funded"; sellers are told this at every step; public verify page                                     |
+| 6   | Clone bot or look-alike site               | One published bot handle and domain; verify page; signed receipts with QR; reporting flow                                           |
+| 7   | Insider moves money                        | Roles with least privilege; no direct database access; approval for large payouts; hash-chained audit log; alerts on manual entries |
+| 8   | One organisation reads another's data      | Row-level security in the database; tests that try to cross tenants                                                                 |
+| 9   | Stolen API key                             | Keys hashed at rest, scoped, rotatable, separate test and live; rate limits; optional IP allow-list; anomaly alerts                 |
+| 10  | Malicious evidence upload                  | Type and size limits; virus scan; stored outside the web root; served from a separate domain with download headers                  |
+| 11  | Compromised npm package                    | Frozen lockfile; release-age delay before adopting new versions; install scripts off; dependency audit and bill of materials in CI  |
+| 12  | Money laundering through fake deals        | Verification levels; limits; monitoring rules; review queue; reporting workflow                                                     |
+| 13  | A bug in money code                        | Ledger checks; daily reconciliation; property and mutation tests; launch caps; automatic payout pause                               |
+| 14  | Leak of identity data                      | Field encryption; minimal collection; logged, reasoned access; no personal data in logs                                             |
+
+## 3. Sign-in and authorisation
+
+**People**
+
+- Account identifier: phone number, confirmed by SMS code. The code proves the phone number only; it never authorises a money action.
+- Primary sign-in: **passkey** on the device. Fallback where passkeys are unavailable: a 6-digit PIN checked on the server (Argon2id, attempt limits) together with a trusted-device token. Accounts on the fallback get lower limits by rule set.
+- **Step-up** (passkey or PIN again) for: funding confirmation where applicable, release, handover code reissue, payout account change, API key creation, team role changes.
+- **Recovery** needs the SMS code plus a re-run of the identity check, then a waiting period before any payout.
+- Sessions: short-lived, rotating, bound to the device; listed and revocable by the user.
+- Telegram: the Mini App's `initData` is validated on the server (HMAC with the bot token, freshness window). It links a Telegram account to a user; it does not replace sign-in for money actions.
+
+**Organisations**
+
+- Roles: owner, admin, finance, developer, viewer. Role checks in the application layer and tenant checks in the database.
+- API keys: secret, per organisation and mode, scoped, shown once, stored hashed, with a recognisable prefix so leaks can be detected.
+- Larger partners later: OAuth 2 client credentials with sender-constrained tokens, following the FAPI 2.0 security profile. **[Verify]** current FAPI 2.0 and OAuth 2.1 status at build time.
+
+**Operators**
+
+- Back-office reachable only through a private network. Passkey sign-in required, no fallback.
+- Roles: support, identity reviewer, dispute handler, finance, compliance, administrator. No role can both create and approve a money action.
+- Viewing personal data needs a stated reason; the view is logged.
+
+## 4. Data protection
+
+Governing law: Personal Data Protection Proclamation No. 1321/2024, enforced by the Ethiopian Communications Authority. **[Confirmed]**
+
+| Topic                    | Design                                                                                                                   | Tag       |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------ | --------- |
+| Lawful basis and consent | Explicit consent screens for identity checks; purpose stated per data item; consent record stored                        | [Counsel] |
+| Minimisation             | Collect only what a verification level requires; no document kept if the Fayda result is enough                          | —         |
+| Residency                | All personal data and backups stored in Ethiopia (localisation is in Art. 22; exact scope unclear)                       | [Counsel] |
+| Transfers abroad         | None by design. Covered by Arts. 18–21; sensitive data abroad needs the regulator's approval                             | [Verify]  |
+| Breach notification      | Runbook to notify the authority and affected people without undue delay (Arts. 43–44). No fixed hour count was confirmed | [Verify]  |
+| Retention                | Keep what anti-money-laundering law requires for the required period, then delete or anonymise                           | [Counsel] |
+| Rights                   | Export and correction requests handled from the back-office                                                              | —         |
+| Impact assessment        | A written assessment before launch                                                                                       | [Counsel] |
+
+Technical measures: TLS 1.3 everywhere; encryption at rest for database, backups and object storage; per-field encryption for ID numbers, account numbers and documents with keys in OpenBao and scheduled rotation; keyed hashes for lookup; separate keys per environment.
+
+## 5. API and web security
+
+- All input validated by Zod schemas at the edge; all output shaped by schemas (no accidental field leaks).
+- Object-level authorisation checked in every use case, plus row-level security underneath.
+- Strict Content Security Policy, HSTS, same-site cookies, CSRF protection for session requests, no secrets in the browser.
+- Rate limits per IP, user, organisation and key; stricter on sign-in, code entry and deal creation.
+- Webhooks in: signature, timestamp window, replay protection. Webhooks out: signed, timestamped.
+- Payment pages are the provider's hosted pages; card data never touches our systems, which keeps us outside PCI DSS scope. **[Verify]** PCI DSS current version and scope rules.
+- Dependency and container scanning in CI; patch deadlines: critical 48 hours, high 7 days, others 30 days.
+
+## 6. Money integrity controls
+
+See `03-domain-and-money.md`. In short: append-only ledger the application cannot edit; six standing checks; daily reconciliation; automatic payout pause on a failed check; launch caps; payout delay and approval over a threshold; decision records for every automatic action.
+
+## 7. Anti-fraud and compliance hooks
+
+The system provides the tools; the policies behind them are **[Counsel]**.
+
+- Verification levels with limits (rule set).
+- Screening of names against sanctions lists and politically exposed persons, re-run when lists change. List sources and provider **[Verify]**.
+- Monitoring rules: many small deals just under a limit; the same two parties trading back and forth; deal created and cancelled right after funding; new account with a large deal; payer name mismatch; many buyers paying one new seller.
+- Alerts open a case in the back-office. A case can freeze a holding or an account.
+- A workflow to prepare a suspicious-transaction report for the Financial Intelligence Service, with the screen designed so staff cannot tip off the customer. Report format **[Verify]**.
+- Governing law: Proclamation No. 780/2013 and its 2025 revision. The revision's number was not confirmed. **[Verify]**
+
+## 8. Supply chain and build
+
+- pnpm with a frozen lockfile; install scripts disabled by default; new package versions adopted only after a release-age delay; a short allow-list for packages that need scripts.
+- CI on every change: type check, lint, tests, static analysis (Semgrep or CodeQL), secret scan (gitleaks), dependency audit (osv-scanner), container scan (Trivy), CycloneDX bill of materials.
+- Release images are signed; production runs only signed images.
+- Production secrets live only in OpenBao; CI gets short-lived credentials.
+- Branch protection on `main`; every change through a pull request with passing checks.
+
+## 9. Operations
+
+- Backups: continuous WAL archive and nightly base backup, encrypted, to a second location in Ethiopia; monthly restore test with a written result.
+- Incident runbooks: suspected double payout, coverage below 100%, provider outage, key leak, data breach, account-takeover wave, clone bot.
+- Kill switches: pause payouts; pause new funding; disable a provider; disable an organisation's keys.
+- Before live money: an independent penetration test and a review of money-path code by someone other than the author. After launch: a published way to report vulnerabilities.
+
+## 10. Standards we design to
+
+| Standard                                              | Use                                                                  | Tag         |
+| ----------------------------------------------------- | -------------------------------------------------------------------- | ----------- |
+| OWASP ASVS 5.0.0 (released 30 May 2025)               | Level 2 everywhere; Level 3 for sign-in, money paths and back-office | [Confirmed] |
+| OWASP API Security Top 10 (2023)                      | Checklist for every endpoint                                         | [Verify]    |
+| ISO/IEC 27001:2022                                    | Shape of the security programme; certification later                 | [Verify]    |
+| ISO/IEC 27701:2025 (now a standalone standard)        | Privacy management                                                   | [Confirmed] |
+| NIST Cybersecurity Framework 2.0                      | Overall programme structure                                          | [Verify]    |
+| NIST SP 800-63-4                                      | Strength of identity checks and sign-in methods                      | [Verify]    |
+| PCI DSS v4.0.1                                        | Stay out of scope by using provider-hosted payment pages             | [Verify]    |
+| FAPI 2.0 security profile                             | Partner API for larger integrators                                   | [Verify]    |
+| FATF Recommendations                                  | Risk-based customer checks, record keeping                           | [Verify]    |
+| ISO 22301                                             | Continuity and recovery planning                                     | [Verify]    |
+| ISO 10002                                             | Complaint handling                                                   | [Verify]    |
+| UNCITRAL Technical Notes on Online Dispute Resolution | Dispute process design                                               | [Verify]    |
+| NIST SSDF (SP 800-218) and SLSA                       | Build pipeline integrity                                             | [Verify]    |
+| WCAG 2.2 level AA                                     | Accessibility of every screen                                        | [Verify]    |
+| RFC 9457                                              | API error format                                                     | [Verify]    |
+| Standard Webhooks                                     | Webhook signing format                                               | [Verify]    |
+
+A control list (`docs/security/controls.md`, written in R1) maps each control in this document to the standard clauses it satisfies and to the test that proves it.
+
+## 11. Security testing
+
+| Layer              | Test                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------- |
+| Unit and property  | Authorisation rules; state machine rejections; ledger checks                                            |
+| Integration        | Cross-tenant access attempts; forged and replayed callbacks; expired and reused idempotency keys        |
+| End to end         | Account takeover scenarios; payout account change with waiting period; step-up prompts                  |
+| Automated scanning | Static analysis, dependency, container and secret scans on every change; dynamic scan of staging weekly |
+| Manual             | Threat model review each release; penetration test before live money and yearly                         |
+| Drills             | Restore from backup monthly; payout pause and key rotation each quarter                                 |
