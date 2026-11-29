@@ -19,7 +19,8 @@ How this codebase is built and changed. Written for one developer working with A
 2. Branch from `main`, open a pull request, CI must pass, then merge. No direct pushes to `main` once branch protection is on.
 3. Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`).
 4. The repository owner is the sole commit author. No AI co-author lines, no bot commits.
-5. A second agent reviews every change. The owner personally reads every diff that touches `packages/domain`, `packages/ledger`, `packages/payments` or anything under a `funds` module.
+5. A second agent reviews every change. Every change to `packages/domain`, `packages/ledger`, `packages/payments` or a `funds` module is listed in `docs/money-review.md` for the owner to read. Listing does not block the merge, but no listed change reaches production until the owner has marked it read.
+6. Steps run one after another without waiting for approval. Work stops only for something destructive, paid or account-level, a decision that belongs to the owner, or a gate that cannot be passed.
 
 ## 3. CI/CD pipeline
 

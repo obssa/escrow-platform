@@ -20,28 +20,27 @@ Each release ends with something that works and a gate that must pass before the
 
 ## R0 status
 
-| Item                                        | State                                                             |
-| ------------------------------------------- | ----------------------------------------------------------------- |
-| `docs/01` to `docs/07`                      | Written, awaiting review                                          |
-| Clickable prototype, 34 screens             | Built; tested in browser at two widths, two languages, two themes |
-| Public repository with CI/CD                | Live                                                              |
-| Claims register (`docs/claims-register.md`) | Not written yet                                                   |
-| Amharic text review by a native speaker     | Not done                                                          |
-| Colour contrast measurement                 | Not done                                                          |
+| Item                                    | State                                                            |
+| --------------------------------------- | ---------------------------------------------------------------- |
+| `docs/01` to `docs/08`, claims register | Written                                                          |
+| Clickable prototype v2, 53 screens      | Built; 18 browser tests at two widths, two languages, two themes |
+| Colour contrast                         | Measured; all pairs pass; checked in CI                          |
+| Public repository with CI/CD            | Live                                                             |
+| Amharic text review by a native speaker | Not done                                                         |
 
-## R1 steps (each one a small pull request)
+## R1 steps (one pull request each, merged when CI is green)
 
-1. Monorepo scaffold: workspace packages, TypeScript strict, Vitest, shared config; CI adds type check and unit tests.
-2. `packages/domain`: `Money` type with property tests.
-3. `packages/ledger`: accounts, journal, postings, the six checks, on PostgreSQL through Testcontainers.
-4. `packages/domain`: the five state machines as transition tables, with model-based tests.
-5. Rules engine: versioned rule sets and decision records.
-6. `packages/payments`: provider interface and simulator, including fault modes.
-7. API skeleton: one deal from create to release over HTTP, with idempotency, outbox and inbox.
-8. Durable workflow test: DBOS against pg-boss on the payout flow; record the decision.
-9. Front-end framework test: React Router framework mode against TanStack Start on two screens; record the decision.
-10. Minimal web screens for the walking skeleton, built from the prototype's tokens.
-11. Race tests and the first nightly load run.
+| #   | Step                                                                                                         | State       |
+| --- | ------------------------------------------------------------------------------------------------------------ | ----------- |
+| 1   | Monorepo scaffold: workspace packages, strict TypeScript, Vitest; CI gains type check and unit tests         | Not started |
+| 2   | `packages/domain`: the `Money` type with property tests                                                      | Not started |
+| 3   | `packages/domain`: state machines as transition tables with model-based tests, including the agreement steps | Not started |
+| 4   | Rules engine: versioned rule sets and decision records                                                       | Not started |
+| 5   | `packages/ledger`: journal, postings and the six checks on real PostgreSQL                                   | Not started |
+| 6   | `packages/payments`: provider interface and simulator with fault modes                                       | Not started |
+| 7   | API skeleton: one deal from proposal to release, with idempotency, outbox and inbox                          | Not started |
+| 8   | Technical tests: durable workflows, front-end framework; each ends in a decision record                      | Not started |
+| 9   | First real screens from the prototype's tokens; race tests; first load run                                   | Not started |
 
 ## Technical tests that gate later features
 

@@ -69,6 +69,32 @@ Claim tags ([Confirmed], [Verify], [Counsel]) are defined in `01-system-overview
 - Roles: support, identity reviewer, dispute handler, finance, compliance, administrator. No role can both create and approve a money action.
 - Viewing personal data needs a stated reason; the view is logged.
 
+### Staff roles and permissions
+
+"View" is read only. "Act" means the role can decide or change. The prototype's admin dashboard demonstrates this table with a role switcher.
+
+| Area                         | Administrator | Support | Identity reviewer | Dispute handler | Finance | Compliance |
+| ---------------------------- | ------------- | ------- | ----------------- | --------------- | ------- | ---------- |
+| Queues and overview          | View          | View    | View              | View            | View    | View       |
+| Dispute cases                | Act           | View    | —                 | Act             | —       | View       |
+| Identity reviews             | Act           | —       | Act               | —               | —       | View       |
+| Customer personal details    | Act           | Masked  | Act               | Masked          | —       | Act        |
+| Payouts and the pause switch | Act           | View    | —                 | —               | Act     | View       |
+| Ledger and reconciliation    | Act           | —       | —                 | —               | Act     | View       |
+| Second-person approvals      | Act           | —       | —                 | —               | Act     | Act        |
+| Risk alerts                  | Act           | —       | —                 | —               | —       | Act        |
+| Rules: limits, fees, timers  | Act           | —       | —                 | —               | View    | View       |
+| Staff and roles              | Act           | —       | —                 | —               | —       | —          |
+| Audit log                    | View          | —       | —                 | —               | —       | View       |
+
+Rules that hold for every role, including Administrator:
+
+- Nobody can approve an action they created.
+- Large payouts, dispute decisions above the threshold, manual ledger entries, rule changes, limit overrides and role changes need a second person.
+- Viewing unmasked personal data needs a stated reason and is recorded.
+- The audit log cannot be edited by anyone.
+- Permissions are enforced in the API for every request; hiding a button is never the control.
+
 ## 4. Data protection
 
 Governing law: Personal Data Protection Proclamation No. 1321/2024, enforced by the Ethiopian Communications Authority. **[Confirmed]**

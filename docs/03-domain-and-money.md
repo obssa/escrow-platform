@@ -111,6 +111,16 @@ The terms of a deal are versioned. Any change after the first acceptance returns
 
 For milestone deals each milestone has its own cycle: `PENDING → IN_PROGRESS → SUBMITTED → INSPECTING → ACCEPTED`, with `REJECTED` returning to `IN_PROGRESS`. The deal completes when every milestone is accepted or cancelled.
 
+#### Agreement steps inside `PROPOSED`
+
+The full specification is in `08-agreement-and-terms.md`. In short:
+
+- A proposal carries one terms version. The creator's acceptance of that version is recorded when it is sent.
+- The other party must confirm each key point (price, item, deadline, release, problem, safety). Each confirmation is its own record with a time.
+- Accepting is rejected unless every key point for that version has a confirmation record, and it needs passkey or PIN.
+- A change request creates the next version and voids the previous one. Both parties must accept the same version, identified by its fingerprint.
+- The deal moves to `AGREED` only when both acceptances reference the current version. A payment session cannot be created before that.
+
 ### 3.2 Holding (the money inside a deal)
 
 ```mermaid
@@ -229,6 +239,8 @@ For in-person delivery. When the holding is funded the buyer gets a 6-digit code
 3. **Review.** If no agreement by the deadline, a case handler reviews. The case screen shows the agreed terms, the timeline, all evidence with hashes, and each side's statement.
 4. **Decide.** The handler records the outcome and written reasons from a template. Only then does money move.
 5. **Escalate.** Large or contested cases can be referred to arbitration or court; money stays frozen until a final outcome.
+
+A dispute names the agreed point or term it is about, and each piece of evidence is attached to that point. The case handler sees the agreement first and records which agreed point decides the case.
 
 Evidence cannot be edited or deleted once submitted. Who may decide disputes, and whether our decision binds the parties, is **[Counsel]**.
 

@@ -23,6 +23,8 @@ Every screen with sample data, in English and Amharic, light and dark, on phone 
 | [05 UX and visual design](docs/05-ux-design.md)                            | Principles, tokens, components, screens                                         |
 | [06 Engineering practices](docs/06-engineering-practices.md)               | Workflow, CI/CD, testing, code rules                                            |
 | [07 Build plan](docs/07-build-plan.md)                                     | Releases, gates, risks                                                          |
+| [08 The agreement and its terms](docs/08-agreement-and-terms.md)           | How terms are written, shown, accepted, changed and kept as evidence            |
+| [Claims register](docs/claims-register.md)                                 | Every legal and technical claim with its status and source                      |
 | [Questions for the payment company](docs/questions-for-payment-company.md) | What the system needs answered by the provider                                  |
 
 ## Run it locally

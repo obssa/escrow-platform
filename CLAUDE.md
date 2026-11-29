@@ -4,9 +4,9 @@ This is an escrow platform that holds other people's money. Correctness comes be
 
 ## Always
 
-1. **Work in small steps.** One focused change per pull request, with tests. Stop and report at the end of each step in `docs/07-build-plan.md`; do not start the next one without the owner's go-ahead.
-2. **Money paths are special.** Code in `packages/domain`, `packages/ledger`, `packages/payments` and any `funds` module needs tests, an idempotency key on every write, an audit record, and the owner's review of the diff.
-3. **Follow the design pack.** `docs/02` (architecture), `docs/03` (deals and money), `docs/04` (security), `docs/05` (UX), `docs/06` (engineering practices). If the code must differ, change the document in the same pull request and say why.
+1. **Work in small steps, and keep going.** One focused change per pull request, with tests, merged only when CI is green. Update the status table in `docs/07-build-plan.md`, report briefly, then start the next step. Stop only for something destructive, paid or account-level, a decision that belongs to the owner, or a gate you cannot pass.
+2. **Money paths are special.** Code in `packages/domain`, `packages/ledger`, `packages/payments` and any `funds` module needs tests, an idempotency key on every write and an audit record. Add every such change to `docs/money-review.md` for the owner to read; nothing listed there goes to production unread.
+3. **Follow the design pack.** `docs/02` (architecture), `docs/03` (deals and money), `docs/04` (security), `docs/05` (UX), `docs/06` (engineering practices), `docs/08` (the agreement and its terms). If the code must differ, change the document in the same pull request and say why.
 4. **Never guess a law, limit, fee or API behaviour.** Claims are tagged Confirmed, Verify or Counsel. Check a Verify claim against a primary source before relying on it and record the source and date. Counsel items go to the owner as open questions.
 5. **Use design tokens.** UI code takes colour, type, spacing and shape from the tokens only.
 6. **All amounts are whole santim** in `bigint`, handled only through the `Money` type. No floating point.
@@ -26,9 +26,9 @@ This is an escrow platform that holds other people's money. Correctness comes be
 
 - Windows 11, Docker Desktop with WSL2. Scripts must be Node or pnpm tasks, not bash-only.
 - Node 24, pnpm pinned in `package.json` (`corepack enable`).
-- Commands: `pnpm lint`, `pnpm format`, `pnpm test:prototype`, `pnpm serve:prototype`.
+- Commands: `pnpm lint`, `pnpm format`, `pnpm check:contrast`, `pnpm test:prototype`, `pnpm serve:prototype`.
 - Browser tests on Windows: set `PW_CHANNEL=msedge`.
 
 ## Current stage
 
-R0 (design) is under review. The next work is R1 in `docs/07-build-plan.md`.
+R0 (design) is complete. R1 is in progress; see the status table in `docs/07-build-plan.md`.

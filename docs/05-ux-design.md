@@ -73,6 +73,19 @@ Light and dark themes are both defined. Dark follows the device setting unless t
 | Hosted checkout | Pay-with-escrow page and confirmation                                                                                                                                                  |
 | Back-office     | Work queue with payout pause, deal inspector with ledger, identity review, dispute case, reconciliation, rules                                                                         |
 
+### Added in version 2
+
+| Area      | Screens                                                                                                                                                                |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agreement | How escrow works, terms builder (4 steps, 5 templates), review and accept with point-by-point confirmation, ask for a change with version comparison, agreement record |
+| Deals     | Handover checklist, milestone deal, paying in parts, activity and reminders                                                                                            |
+| States    | Empty state, payment error state                                                                                                                                       |
+| Public    | Rebuilt home page, safeguarding statement                                                                                                                              |
+| Business  | Saved terms templates, weekly chart                                                                                                                                    |
+| Admin     | Overview, case handling with agreement tab, approvals, customers, payouts, risk alerts, staff and roles with permission table, audit log; role switcher for six roles  |
+
+New components: plain-words block, confirmation card, progress bar, version comparison table, agreement record, checklist row, tabs, countdown, sticky action bar, feedback message, confirmation sheet, bar chart, permission table.
+
 ## 6. Language
 
 - Amharic and English at launch. The structure is ready for Afaan Oromo, Tigrinya and Somali.
@@ -87,7 +100,7 @@ Target: WCAG 2.2 level AA.
 - No sideways scrolling at 360 px (tested).
 - Visible focus outline on every interactive element.
 - Form controls have visible labels; icons that carry meaning have text beside them.
-- Contrast of token pairs must be measured before production. **Not yet measured.**
+- Contrast: all 26 text and background token pairs pass 4.5:1 in light and dark. `pnpm check:contrast` measures them and runs in CI.
 - Screen reader testing with TalkBack on Android. **Not yet done.**
 
 ## 8. How the prototype is checked
@@ -96,4 +109,4 @@ Target: WCAG 2.2 level AA.
 
 ## 9. Not designed yet
 
-Milestone deals, Telegram deal cards and in-Telegram view, business verification, multi-part funding progress, notification centre, empty and error states for every screen, the public developer documentation site.
+Telegram deal cards and the in-Telegram view, business verification, the notification settings, the public developer documentation site, and the audio read-out of terms (button only).
