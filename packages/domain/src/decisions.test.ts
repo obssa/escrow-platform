@@ -8,6 +8,8 @@ import {
   type DealLimitInputs,
   decideAcceptOffer,
   decideCancel,
+  decideCarryOut,
+  decideCase,
   decideExpiry,
   decideHandover,
   decideInspectionElapsed,
@@ -24,7 +26,7 @@ import {
   toStorable,
 } from "./decisions.js";
 import { transition } from "./machine.js";
-import { dealMachine, holdingMachine } from "./machines.js";
+import { dealMachine, disputeMachine, holdingMachine } from "./machines.js";
 import { type Currency, MAX_AMOUNT, type Money } from "./money.js";
 import { CATEGORIES, LEVELS, type Level, PLACEHOLDER_RULE_SET as rules } from "./rules.js";
 import { birr, santim, variant } from "./test-helpers.js";
@@ -209,6 +211,43 @@ describe("an offer that settles a dispute is accepted", () => {
     expect(decideAcceptOffer(rules, { ...inputs, holdings: ["FUNDED"] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
     expect(decideAcceptOffer(rules, { ...inputs, holdings: [] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
     expect(decideAcceptOffer(rules, { ...inputs, held: foreign })).toMatchObject({ outcome: "deny", reasons: ["CURRENCY_MISMATCH"] });
+  });
+});
+
+describe("a case handler decides a dispute", () => {
+  const review = { dispute: "IN_REVIEW", deal: "DISPUTED", now: 1_000, holdings: ["FROZEN"] } as const;
+
+  it("only on a dispute in review, with its money frozen; the money waits for the appeal time", () => {
+    expect(decideCase(rules, review)).toEqual({
+      kind: "dispute_case",
+      ruleSetVersion: 1,
+      outcome: "allow",
+      reasons: [],
+      inputs: review,
+      appealUntil: 1_000 + rules.dispute.appealHours * HOUR_MS,
+    });
+    const noAppeal = { ...rules, dispute: { ...rules.dispute, appealAllowed: false } };
+    expect(decideCase(noAppeal, review).appealUntil).toBe(1_000);
+    for (const dispute of ["OPEN", "NEGOTIATING", "DECIDED", "APPEALED", "CLOSED"] as const) {
+      expect(decideCase(rules, { ...review, dispute })).toMatchObject({ outcome: "deny", reasons: ["NOT_IN_REVIEW"], appealUntil: null });
+    }
+    expect(decideCase(rules, { ...review, deal: "ACCEPTED" })).toMatchObject({ reasons: ["NOT_IN_REVIEW"] });
+    expect(decideCase(rules, { ...review, holdings: ["FUNDED"] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
+    expect(decideCase(rules, { ...review, holdings: [] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
+    // The machines: a person decides; the system closes it.
+    expect(transition(disputeMachine, "NEGOTIATING", "negotiation_elapsed", "system")).toEqual({ ok: true, value: "IN_REVIEW" });
+    expect(transition(disputeMachine, "IN_REVIEW", "decide", "operator")).toEqual({ ok: true, value: "DECIDED" });
+    expect(transition(disputeMachine, "IN_REVIEW", "decide", "system").ok).toBe(false);
+    expect(transition(disputeMachine, "DECIDED", "close", "system")).toEqual({ ok: true, value: "CLOSED" });
+  });
+
+  it("a decision is carried out once its appeal time is over, on money still frozen", () => {
+    const decided = { dispute: "DECIDED", now: 2_000, appealUntil: 2_000, holdings: ["FROZEN"] } as const;
+    expect(decideCarryOut(rules, decided)).toEqual({ kind: "dispute_carry_out", ruleSetVersion: 1, outcome: "allow", reasons: [], inputs: decided });
+    expect(decideCarryOut(rules, { ...decided, now: 1_999 })).toMatchObject({ outcome: "deny", reasons: ["APPEAL_TIME_LEFT"] });
+    expect(decideCarryOut(rules, { ...decided, dispute: "APPEALED" })).toMatchObject({ reasons: ["NOT_DECIDED"] });
+    expect(decideCarryOut(rules, { ...decided, holdings: ["RELEASE_PENDING"] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
+    expect(decideCarryOut(rules, { ...decided, holdings: [] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
   });
 });
 

@@ -61,6 +61,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   UNKNOWN_POINT: [422, "That is not one of the agreed points"],
   NO_DISPUTE_TO_SETTLE: [409, "This deal has no dispute in its time to agree"],
   NEGOTIATION_OVER: [409, "The time to agree is over: a case handler decides now"],
+  NOT_IN_REVIEW: [409, "This dispute is not waiting for a decision"],
   NOT_NEGOTIATING: [409, "The dispute is no longer in its time to agree"],
   MONEY_NOT_FROZEN: [409, "The money is not frozen by this dispute"],
   OFFER_CLOSED: [409, "This offer is no longer open"],

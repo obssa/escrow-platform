@@ -223,6 +223,7 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/deals/{id}/handover`                       | The seller             | Enter the code; a correct one accepts the deal                           |
 | `POST /v1/webhooks/providers/{code}`                 | A payment provider     | Callback; the signature is checked on the raw body                       |
 | `GET /v1/staff/deals/{id}/agreement`                 | Staff with the role    | The full record of how a deal was agreed                                 |
+| `POST /v1/staff/disputes/{id}/decide`                | Staff with the role    | Decide a dispute in review: release or refund, what decides it, and why  |
 | `POST /v1/staff/payouts/{id}/approve`                | Staff with the role    | Approve a payout that is waiting for a person                            |
 | `PUT /v1/staff/switches/payouts-paused`              | Staff with the role    | Pause or resume all payouts                                              |
 | `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role    | Send a payout again after fixing what stopped it                         |

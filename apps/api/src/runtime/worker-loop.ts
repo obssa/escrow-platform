@@ -1,3 +1,4 @@
+import { moveDueDisputes } from "../deals/case-flow.js";
 import { expireOverdueDeals } from "../deals/expiry-flow.js";
 import { pollOpenPayments } from "../deals/funding-flow.js";
 import { pollSubmittedRefunds } from "../deals/refund-flow.js";
@@ -52,6 +53,7 @@ export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "p
     ["poll_payouts", polling ? () => pollSubmittedPayouts(ctx, options.pass.limit, (error) => options.onError("poll_payouts", error)) : undefined],
     ["poll_refunds", polling ? () => pollSubmittedRefunds(ctx, options.pass.limit, (error) => options.onError("poll_refunds", error)) : undefined],
     ["expire_deals", polling ? () => expireOverdueDeals(ctx, options.pass.limit, (error) => options.onError("expire_deals", error)) : undefined],
+    ["disputes", polling ? () => moveDueDisputes(ctx, options.pass.limit, (error) => options.onError("disputes", error)) : undefined],
     ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
   ];
   for (const [name, run] of steps) {

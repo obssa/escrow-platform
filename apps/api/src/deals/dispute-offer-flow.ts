@@ -4,7 +4,6 @@ import {
   disputeMachine,
   err,
   type HoldingState,
-  holdingMachine,
   type OfferKind,
   ok,
   type Result,
@@ -19,8 +18,9 @@ import { type Answer, type IdempotencyError, idempotent } from "../platform/idem
 import { publish } from "../platform/queue.js";
 import { type Actor, asParty, type DealView, MS, recordDecision, TS, UUID, view } from "./agreement-flow.js";
 import { recordDisputeEvent } from "./dispute-flow.js";
-import { heldMoneyOf, refundHolding } from "./holding-refund.js";
-import { type ReleaseContext, releaseHoldings, setDealState } from "./release-flow.js";
+import { settleFrozenMoney } from "./dispute-settle.js";
+import { heldMoneyOf } from "./holding-refund.js";
+import type { ReleaseContext } from "./release-flow.js";
 
 /**
  * Offers that settle a dispute (docs/03-domain-and-money.md, section 8). While a dispute is in its time to agree, either
@@ -191,24 +191,9 @@ export function answerOffer(
         decided.push({ holding, money, decision });
       }
       if (decided.length === 0) return err({ code: "MONEY_NOT_FROZEN" });
-      const event = (decided[0] as (typeof decided)[number]).decision.event as "decide_for_seller" | "decide_for_buyer";
-
-      // Carry it out.
-      for (const { holding, money, decision } of decided) {
-        if (event === "decide_for_buyer") {
-          // Allowed only on frozen money, so its funding and the refund amounts are known.
-          if (money === null || decision.refund === null) throw new Error(`holding ${holding.id} has no refund decided`);
-          await refundHolding(tx, ctx, { dealId: deal.id, holdingId: holding.id, from: "FROZEN", paymentId: money.paymentId, amounts: decision.refund });
-        } else {
-          // Unfrozen, then released by the usual steps below.
-          const funded = unwrap(transition(holdingMachine, "FROZEN", "unfreeze", "system"));
-          await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [holding.id, funded, now]);
-        }
-        await recordDecision(tx, deal.id, decision, now);
-      }
-      // A decision both parties made: the machines take it from the system; who accepted is in the dispute's history.
-      const settled = await setDealState(tx, ctx, deal, event, "system", "");
-      if (event === "decide_for_seller") await releaseHoldings(tx, ctx, settled, rules.value);
+      // Carry it out: a decision both parties made. Who accepted is in the dispute's history.
+      for (const { decision } of decided) await recordDecision(tx, deal.id, decision, now);
+      const settled = await settleFrozenMoney(tx, ctx, deal, offer.kind, rules.value);
 
       await closeOffer(tx, ctx, offer.id, "ACCEPTED", actor.userId);
       const decidedState = unwrap(transition(disputeMachine, "NEGOTIATING", "offer_accepted", "system"));

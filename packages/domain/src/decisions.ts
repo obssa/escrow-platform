@@ -424,6 +424,64 @@ export function decideAcceptOffer(rules: RuleSet, inputs: AcceptOfferInputs): Ac
     : { ...base, outcome: "allow", reasons: [], event: "decide_for_buyer", refund: amounts.value };
 }
 
+/* ---- A case handler decides a dispute. When is it carried out? ---- */
+
+export interface CaseInputs {
+  readonly dispute: DisputeState;
+  readonly deal: DealState;
+  readonly now: number;
+  /** Every holding of the deal that is not closed. */
+  readonly holdings: readonly HoldingState[];
+}
+
+export type CaseReason =
+  /** The dispute is not waiting for a case handler (still in its time to agree, or already decided). */
+  "NOT_IN_REVIEW" | "MONEY_NOT_FROZEN";
+
+export interface CaseDecision extends Decision<"dispute_case", CaseInputs, CaseReason> {
+  /** Until when either side may appeal; the money stays frozen until then. Equal to `now` when the rule set allows no appeal. Null when denied. */
+  readonly appealUntil: number | null;
+}
+
+/**
+ * A case handler may record a decision on a dispute that is in review, while its money is frozen (docs/03, section 8).
+ * The money moves only once the decision can no longer be appealed: at the end of the appeal time the rule set gives,
+ * or at once when it allows none.
+ */
+export function decideCase(rules: RuleSet, inputs: CaseInputs): CaseDecision {
+  const reasons: CaseReason[] = [];
+  if (inputs.dispute !== "IN_REVIEW" || inputs.deal !== "DISPUTED") reasons.push("NOT_IN_REVIEW");
+  if (inputs.holdings.length === 0 || inputs.holdings.some((holding) => holding !== "FROZEN")) reasons.push("MONEY_NOT_FROZEN");
+  const allowed = reasons.length === 0;
+  const appealUntil = rules.dispute.appealAllowed ? hoursAfter(inputs.now, rules.dispute.appealHours) : inputs.now;
+  return {
+    kind: "dispute_case",
+    ruleSetVersion: rules.version,
+    outcome: allowed ? "allow" : "deny",
+    reasons,
+    inputs,
+    appealUntil: allowed ? appealUntil : null,
+  };
+}
+
+export interface CarryOutInputs {
+  readonly dispute: DisputeState;
+  readonly now: number;
+  readonly appealUntil: number;
+  readonly holdings: readonly HoldingState[];
+}
+
+export type CarryOutReason = "NOT_DECIDED" | "APPEAL_TIME_LEFT" | "MONEY_NOT_FROZEN";
+
+/** A decided dispute is carried out once its appeal time is over, on money still frozen by it. */
+export function decideCarryOut(rules: RuleSet, inputs: CarryOutInputs): Decision<"dispute_carry_out", CarryOutInputs, CarryOutReason> {
+  const reasons: CarryOutReason[] = [];
+  if (inputs.dispute !== "DECIDED") reasons.push("NOT_DECIDED");
+  if (inputs.now < inputs.appealUntil) reasons.push("APPEAL_TIME_LEFT");
+  if (inputs.holdings.length === 0 || inputs.holdings.some((holding) => holding !== "FROZEN")) reasons.push("MONEY_NOT_FROZEN");
+  return { kind: "dispute_carry_out", ruleSetVersion: rules.version, outcome: reasons.length === 0 ? "allow" : "deny", reasons, inputs };
+}
+
 /* ---- Both sides agree to cancel a paid deal. How much goes back? ---- */
 
 export interface MutualCancelInputs {

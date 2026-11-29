@@ -270,6 +270,27 @@ describe("who may do what", () => {
     expect([late.status, late.body.code]).toEqual([404, "OFFER_NOT_FOUND"]);
   });
 
+  it("only a dispute handler or an administrator decides a dispute, and only one in review", async () => {
+    const { dealId, buyer } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    const opened = await call("POST", `/v1/deals/${dealId}/disputes`, {
+      user: buyer,
+      key: key(),
+      body: { reason: "NOT_DELIVERED", term: "delivery", statement: "Nothing came." },
+    });
+    const url = `/v1/staff/disputes/${opened.body.dispute.id}/decide`;
+    const body = { outcome: "REFUND", term: "delivery", reason: "NOT_DELIVERED", note: "Not delivered." };
+    expect((await call("POST", url, { staff: "staff_2:finance", key: key(), body })).status).toBe(403);
+    expect((await call("POST", url, { staff: "staff_3:dispute_handler", key: key(), body: { ...body, point: 0 } })).status).toBe(400);
+    expect((await call("POST", url, { staff: "staff_3:dispute_handler", key: key(), body: { ...body, reason: "BECAUSE" } })).status).toBe(400);
+    const early = await call("POST", url, { staff: "staff_3:dispute_handler", key: key(), body });
+    expect([early.status, early.body.code]).toEqual([409, "NOT_IN_REVIEW"]);
+    expect((await call("POST", "/v1/staff/disputes/not-a-dispute/decide", { staff: "staff_3:dispute_handler", key: key(), body })).status).toBe(404);
+  });
+
   it("either side cancels a deal not yet paid, once; a stranger cannot", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     expect((await call("POST", `/v1/deals/${dealId}/cancel`, { user: kit.person(), key: key() })).status).toBe(404);
@@ -420,6 +441,7 @@ describe("who may do what", () => {
     expect(STAFF_PERMISSIONS["payout.approve"]).toEqual(["administrator", "finance"]);
     expect(STAFF_PERMISSIONS["payouts.pause"]).toEqual(["administrator", "finance"]);
     expect(STAFF_PERMISSIONS["payout.requeue"]).toEqual(["administrator", "finance"]);
+    expect(STAFF_PERMISSIONS["dispute.decide"]).toEqual(["administrator", "dispute_handler"]);
     expect(STAFF_PERMISSIONS["refund.requeue"]).toEqual(["administrator", "finance"]);
     expect(STAFF_PERMISSIONS["transfer.lift_hold"]).toEqual(["administrator", "finance"]);
     expect(allowed({ staffId: "s", role: "dispute_handler" }, "agreement.read")).toBe(true);
