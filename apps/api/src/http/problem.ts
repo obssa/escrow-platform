@@ -32,6 +32,8 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   WRONG_REFUND_STATE: [409, "The refund is not in a state that allows this"],
   HELD: [409, "It is held: the provider said an earlier attempt was made. Reconcile it, then lift the hold"],
   NOT_HELD: [409, "It is not held"],
+  PROVIDER_DOES_NOT_CONFIRM: [409, "The payment provider does not confirm the earlier attempt was made"],
+  LATER_ATTEMPT_MAY_BE_MADE: [409, "The attempt sent after it may be made too. Reconcile it with the provider first"],
   REQUEST_MAY_STILL_ARRIVE: [409, "A request to the payment provider may still be on its way. Try again in a few minutes"],
   CHANGED_MEANWHILE: [409, "It changed while this request was being handled. Look again, then retry"],
   PROVIDER_STILL_HAS_IT: [409, "The payment provider may still make the earlier attempt. Reconcile it with the provider first"],

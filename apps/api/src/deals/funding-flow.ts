@@ -323,7 +323,11 @@ export async function pollOpenPayments(ctx: FundingContext, limit: number, onErr
     [ctx.mode, limit],
   );
   // Watches whose time is over are ended, so they no longer take room in the watch.
-  await ctx.pool.query(`UPDATE app.payments SET watch_until = NULL WHERE watch_until IS NOT NULL AND watch_until <= ${TS(1)}`, [ctx.now()]);
+  await ctx.pool.query(
+    `UPDATE app.payments p SET watch_until = NULL FROM app.deals d
+      WHERE d.id = p.deal_id AND d.mode = $2 AND p.watch_until IS NOT NULL AND p.watch_until <= ${TS(1)}`,
+    [ctx.now(), ctx.mode],
+  );
   // Payments closed because their deal expired while the provider still showed them in progress, each in turn
   // and with a share of the poll of their own: if one is paid after all, it is found here and sent back (section 4.4).
   const watched = await ctx.pool.query(

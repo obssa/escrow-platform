@@ -501,3 +501,27 @@ describe("review of #30: failing expiries are reported, and the poll takes every
     expect((await one("SELECT watch_until FROM app.payments WHERE id = $1", [open[0]])).watch_until).toBeNull();
   });
 });
+
+describe("when the database fails while a failing expiry is being recorded", () => {
+  it("the pass reports it and goes on", async () => {
+    clock.now = START + 1_200 * 24 * HOUR;
+    const { deal } = await proposed({ delivery: { method: "shipped", deadline: clock.now + 30 * 24 * HOUR } });
+    clock.now += ACCEPT + 1;
+    const pool = new pg.Pool({ connectionString: db.appUri, max: 3 });
+    const failing = new Proxy(pool, {
+      get(target, property) {
+        if (property !== "query") return Reflect.get(target, property, target);
+        return async (sql: string, params?: unknown[]) => {
+          if (sql.startsWith("UPDATE app.deals SET expiry_next_at")) throw new Error("database gone");
+          return target.query(sql, params);
+        };
+      },
+    }) as unknown as pg.Pool;
+    const errors: unknown[] = [];
+    const tally = await expireOverdueDeals(context({ pool: failing, ruleSets: null as never }), 1_000, (error) => errors.push(error));
+    expect(tally.error).toBeGreaterThanOrEqual(1);
+    expect(errors.some((error) => error instanceof Error && error.message === "database gone")).toBe(true);
+    expect(deal.id).toBeDefined();
+    await pool.end();
+  });
+});

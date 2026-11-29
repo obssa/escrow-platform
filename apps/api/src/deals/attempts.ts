@@ -1,0 +1,79 @@
+import type { Money } from "@escrow/domain";
+import type { Queryable } from "@escrow/ledger";
+import { confirmTransfer, type PaymentProvider, type TransferOutcome } from "@escrow/payments";
+import { TS } from "./agreement-flow.js";
+import { bounded, PROVIDER_CALL_MS } from "./sending.js";
+
+/**
+ * Every reference a payout or refund has been sent under (fix from the independent review of #31).
+ *
+ * A requeue sends a payout or refund again under a new reference, and only after the provider has said the old one
+ * was never made. If the provider later says it was made after all, the money may have gone out twice. So a given-up
+ * reference is watched for a while: a callback naming it, or the poll asking about it in turn, finds such an answer
+ * whenever it comes, and the payout or refund is held for a person.
+ */
+
+export type AttemptKind = "payout" | "refund";
+
+/** How long a given-up reference is watched. Reconciliation against the provider's report covers the rest. */
+export const GIVEN_UP_WATCH_MS = 3 * 24 * 3_600_000;
+
+/** Records a reference when a request is about to be made under it. Safe to call for every request. */
+export async function recordAttempt(tx: Queryable, kind: AttemptKind, ownerId: string, reference: string, attempt: number, now: number): Promise<void> {
+  await tx.query(
+    `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at) VALUES ($1, $2, $3, $4, ${TS(5)}) ON CONFLICT (reference) DO NOTHING`,
+    [reference, kind, ownerId, attempt, now],
+  );
+}
+
+/** A person requeued it under a new reference: the old one is given up, and watched. */
+export async function giveUpAttempt(tx: Queryable, kind: AttemptKind, reference: string, now: number): Promise<void> {
+  await tx.query(`UPDATE app.transfer_attempts SET given_up_at = ${TS(3)}, watch_until = ${TS(4)} WHERE reference = $1 AND kind = $2 AND given_up_at IS NULL`, [
+    reference,
+    kind,
+    now,
+    now + GIVEN_UP_WATCH_MS,
+  ]);
+}
+
+/** The payout or refund a given-up reference belonged to, or null when it is not one. */
+export async function ownerOfGivenUp(db: Queryable, kind: AttemptKind, reference: string): Promise<string | null> {
+  const found = await db.query("SELECT owner_id FROM app.transfer_attempts WHERE reference = $1 AND kind = $2 AND given_up_at IS NOT NULL", [reference, kind]);
+  return (found.rows[0] as { owner_id: string } | undefined)?.owner_id ?? null;
+}
+
+/** Given-up references to ask about now, each in turn. */
+export async function watchedAttempts(db: Queryable, kind: AttemptKind, limit: number, now: number): Promise<string[]> {
+  const taken = await db.query(
+    `UPDATE app.transfer_attempts SET watch_asked_at = clock_timestamp()
+      WHERE reference IN (
+        SELECT reference FROM app.transfer_attempts WHERE kind = $1 AND watch_until > ${TS(3)}
+         ORDER BY watch_asked_at NULLS FIRST, reference LIMIT $2 FOR UPDATE SKIP LOCKED)
+      RETURNING reference::text AS reference`,
+    [kind, limit, now],
+  );
+  return (taken.rows as { reference: string }[]).map((row) => row.reference);
+}
+
+/** The watch on a given-up reference ends: the provider said it failed, or its time is over. */
+export async function endWatch(db: Queryable, reference: string): Promise<void> {
+  await db.query("UPDATE app.transfer_attempts SET watch_until = NULL WHERE reference = $1", [reference]);
+}
+
+/**
+ * What the provider says about a given-up reference. "made": it says the transfer went through, or answers in a way
+ * that cannot be ruled out (an odd charge or amount on a transfer it calls made): either way the money may have gone
+ * out. "failed": it will never be made. "unknown": not made yet, or no answer.
+ */
+export async function askAboutGivenUp(
+  provider: PaymentProvider,
+  kind: AttemptKind,
+  expected: { readonly reference: string; readonly amount: Money },
+): Promise<{ readonly said: "made" | "failed" | "unknown"; readonly outcome: TransferOutcome }> {
+  const outcome = await bounded(confirmTransfer(provider, kind === "payout" ? "transfer" : "refund", expected), PROVIDER_CALL_MS, {
+    outcome: "retry",
+    error: { code: "UNAVAILABLE" },
+  } as const);
+  if (outcome.outcome === "confirmed" || outcome.outcome === "mismatch") return { said: "made", outcome };
+  return { said: outcome.outcome === "failed" ? "failed" : "unknown", outcome };
+}

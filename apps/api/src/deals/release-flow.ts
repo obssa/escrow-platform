@@ -31,6 +31,7 @@ import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Actor, asParty, type DealRow, type DealView, loadDeal, recordEvent, TS, UUID, view } from "./agreement-flow.js";
+import { askAboutGivenUp, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
   bounded,
@@ -500,7 +501,10 @@ export async function liftPayoutHold(
       if (current.hold === null) return err({ code: "NOT_HELD" });
       if (old === null || current.hold_reference !== made) return err({ code: "CHANGED_MEANWHILE" });
       if (old !== "dead") return err({ code: old });
-      await tx.query("UPDATE app.payouts SET hold = NULL, hold_reference = NULL, held_at = NULL, attention = NULL WHERE id = $1", [current.id]);
+      await tx.query(
+        "UPDATE app.payouts SET hold = NULL, hold_reference = NULL, held_at = NULL, attention = CASE WHEN attention = $2 THEN NULL ELSE attention END WHERE id = $1",
+        [current.id, EARLIER_MADE],
+      );
       await recordPayoutEvent(tx, ctx, current.id, "lift_hold", current.state, current.state, "operator", operatorId, "PROVIDER_CONFIRMED_NOT_MADE");
       return ok({ payoutId: current.id, state: current.state });
     }),
@@ -558,6 +562,7 @@ export async function requeuePayout(
                 retry_reference = CASE WHEN $3 THEN uuidv7() ELSE retry_reference END, updated_at = ${TS(4)} WHERE id = $1`,
         [current.id, state, sent, ctx.now()],
       );
+      if (sent) await giveUpAttempt(tx, "payout", current.reference, ctx.now());
       await publish(tx, ctx.mode, state === "QUEUED" ? "payout.send" : "payout.approval_needed", { payoutId: current.id, dealId: current.deal_id });
       return ok({ payoutId: current.id, state });
     }),
@@ -716,6 +721,7 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
         unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
       }
       // From here until the provider answers, the outcome of this request is unknown.
+      await recordAttempt(tx, "payout", current.id, current.reference, current.state === "SUBMITTED" ? current.attempt : current.attempt + 1, ctx.now());
       return ok(await requestStarts(tx, "payouts", current.id));
     }),
   );
@@ -768,6 +774,11 @@ export type PayoutSettled = "confirmed" | "failed" | "mismatch" | "not_yet" | "r
  * a deal is confirmed, the deal is completed.
  */
 export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promise<PayoutSettled> {
+  // A reference given up after a requeue is asked about as itself, not taken for a question about the current attempt.
+  if (UUID.test(payoutId)) {
+    const owner = await ownerOfGivenUp(ctx.pool, "payout", payoutId);
+    if (owner !== null) return settleGivenUp(ctx, owner, payoutId);
+  }
   const payout = await readPayout(ctx.pool, ctx, payoutId);
   if (payout === null) return "unknown";
   if (payout.state !== "SUBMITTED") return "already_settled";
@@ -784,8 +795,15 @@ export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promi
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
   if (outcome.outcome === "retry") return outcome.error.code === "NOT_FOUND" ? "not_yet" : "retry";
   if (outcome.outcome === "mismatch") {
-    await flagPayout(ctx, payout, `${outcome.reason}_MISMATCH`);
-    return "mismatch";
+    // An odd answer about an attempt that has been replaced since may mean it was made: hold it. Otherwise a person is told.
+    return unwrap(
+      await transact(ctx.pool, async (tx): Promise<Result<PayoutSettled, never>> => {
+        const current = await lockPayout(tx, ctx, payout);
+        if (current.reference !== payout.reference) await holdPayout(tx, ctx, current, payout.reference);
+        else await needsAttention(tx, ctx.mode, current, `${outcome.reason}_MISMATCH`);
+        return ok("mismatch");
+      }),
+    );
   }
   if (outcome.outcome === "failed") {
     return (await failPayout(ctx, payout, "TRANSFER_FAILED", null)) ? "failed" : "already_settled";
@@ -802,26 +820,107 @@ export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promi
       return ok("mismatch");
     }
     if (current.state === "CONFIRMED") return ok("already_settled");
-    await movePayout(tx, ctx, current, "system", "", "confirm");
-    const entry = payoutConfirmed({
-      payoutId: current.id,
-      holdingId: current.holding_id,
-      provider: ctx.provider.code,
-      amount: outcome.amount,
-      providerCharge: outcome.providerCharge,
-    });
-    unwrap(await post(tx, unwrap(entry)));
-
-    const released = unwrap(transition(holdingMachine, "RELEASE_PENDING", "payout_confirmed", "system"));
-    await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [current.holding_id, released, ctx.now()]);
-    // The deal is completed when none of its money is left to release, unless it has moved on (for example into a dispute).
-    const left = await tx.query("SELECT 1 FROM app.holdings WHERE deal_id = $1 AND state NOT IN ('CLOSED', 'RELEASED')", [current.deal_id]);
-    const deals = await tx.query("SELECT state FROM app.deals WHERE id = $1", [current.deal_id]);
-    const deal = { id: current.deal_id, state: (deals.rows[0] as { state: DealState }).state };
-    if (left.rows.length === 0 && deal.state === "ACCEPTED") await setDealState(tx, ctx, deal, "all_released", "system", "");
+    await bookConfirmed(tx, ctx, current, outcome.amount, outcome.providerCharge);
     return ok("confirmed");
   });
   return unwrap(settled);
+}
+
+/** The money left the provider: the payout is confirmed, its holding released, and the deal completed when nothing is left. */
+async function bookConfirmed(tx: Queryable, ctx: ReleaseContext, current: PayoutRow, amount: Money, providerCharge: Money): Promise<void> {
+  await movePayout(tx, ctx, current, "system", "", "confirm");
+  unwrap(await post(tx, unwrap(payoutConfirmed({ payoutId: current.id, holdingId: current.holding_id, provider: ctx.provider.code, amount, providerCharge }))));
+  const released = unwrap(transition(holdingMachine, "RELEASE_PENDING", "payout_confirmed", "system"));
+  await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [current.holding_id, released, ctx.now()]);
+  // The deal is completed when none of its money is left to release, unless it has moved on (for example into a dispute).
+  const left = await tx.query("SELECT 1 FROM app.holdings WHERE deal_id = $1 AND state NOT IN ('CLOSED', 'RELEASED')", [current.deal_id]);
+  const deals = await tx.query("SELECT state FROM app.deals WHERE id = $1", [current.deal_id]);
+  const deal = { id: current.deal_id, state: (deals.rows[0] as { state: DealState }).state };
+  if (left.rows.length === 0 && deal.state === "ACCEPTED") await setDealState(tx, ctx, deal, "all_released", "system", "");
+}
+
+/**
+ * Asks about a reference given up after a requeue. If the provider says it was made after all, the payout is held:
+ * the money may have gone out twice. A reported failure ends the watch.
+ */
+async function settleGivenUp(ctx: ReleaseContext, payoutId: string, reference: string): Promise<PayoutSettled> {
+  const payout = await readPayout(ctx.pool, ctx, payoutId);
+  if (payout === null) return "unknown";
+  const answer = await askAboutGivenUp(ctx.provider, "payout", { reference, amount: birrAmount(payout.amount) });
+  if (answer.said === "failed") await endWatch(ctx.pool, reference);
+  if (answer.said !== "made") return "already_settled";
+  return unwrap(
+    await transact(ctx.pool, async (tx): Promise<Result<PayoutSettled, never>> => {
+      await holdPayout(tx, ctx, await lockPayout(tx, ctx, payout), reference);
+      return ok("mismatch");
+    }),
+  );
+}
+
+export type HoldResolved = { readonly payoutId: string; readonly state: PayoutState };
+
+export type ResolveError =
+  | PayoutError
+  | IdempotencyError
+  | { readonly code: "NOT_HELD" }
+  | { readonly code: "CHANGED_MEANWHILE" }
+  /** The provider does not, or no longer, confirm the held attempt was made. Lift the hold instead, if it says so. */
+  | { readonly code: "PROVIDER_DOES_NOT_CONFIRM" }
+  /** The attempt sent after it may be made too, or was: the money went out twice. A person recovers it. */
+  | { readonly code: "LATER_ATTEMPT_MAY_BE_MADE" };
+
+/**
+ * A person resolves a hold the other way: the provider confirms the attempt it said was made, and the attempt sent
+ * after it was never made. The seller was paid once, under the earlier attempt: the books say so, and the payout is
+ * confirmed. Refused while the provider does not confirm the earlier attempt, or while the later one may be made.
+ */
+export async function resolvePayoutHoldAsMade(
+  ctx: ReleaseContext,
+  operatorId: string,
+  input: { readonly idempotencyKey: string; readonly payoutId: string },
+): Promise<Result<Answer<HoldResolved>, ResolveError>> {
+  if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
+  const payout = await readPayout(ctx.pool, ctx, input.payoutId);
+  if (payout === null) return err({ code: "NOT_FOUND" });
+  const amount = birrAmount(payout.amount);
+  const made = payout.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "payout", { reference: payout.hold_reference, amount });
+  // The later attempt, if it was sent, must be one the provider will never make.
+  const later = payout.state === "SUBMITTED" ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }) : "dead";
+
+  const id = { scope: `staff:${operatorId} payouts.resolve_hold`, key: input.idempotencyKey, request: { payoutId: payout.id } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<HoldResolved, ResolveError>> => {
+      const current = await lockPayout(tx, ctx, payout);
+      if (current.hold === null) return err({ code: "NOT_HELD" });
+      if (made === null || current.hold_reference !== payout.hold_reference || current.state !== payout.state || current.requests !== payout.requests) {
+        return err({ code: "CHANGED_MEANWHILE" });
+      }
+      if (made.outcome.outcome !== "confirmed") return err({ code: "PROVIDER_DOES_NOT_CONFIRM" });
+      if (current.state !== "SUBMITTED" && current.state !== "NEEDS_ATTENTION") return err({ code: "WRONG_PAYOUT_STATE", state: current.state });
+      if (later !== "dead" || current.sender_live || current.unanswered_recent) return err({ code: "LATER_ATTEMPT_MAY_BE_MADE" });
+
+      let sent = current;
+      if (current.state === "NEEDS_ATTENTION") {
+        // Its failure was booked, so the money is owed to the seller again: it goes back in transit, then out.
+        const attempt = current.attempt + 1;
+        const queued = unwrap(transition(payoutMachine, current.state, "requeue", "operator"));
+        await recordPayoutEvent(tx, ctx, current.id, "requeue", current.state, queued, "operator", operatorId, "PROVIDER_CONFIRMED_MADE");
+        await movePayout(tx, ctx, { ...current, state: queued }, "system", "", "submit");
+        await tx.query("UPDATE app.payouts SET attempt = $2 WHERE id = $1", [current.id, attempt]);
+        unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount }))));
+        sent = { ...current, state: "SUBMITTED", attempt };
+      }
+      await bookConfirmed(tx, ctx, sent, made.outcome.amount, made.outcome.providerCharge);
+      await tx.query(
+        "UPDATE app.payouts SET hold = NULL, hold_reference = NULL, held_at = NULL, attention = CASE WHEN attention = $2 THEN NULL ELSE attention END WHERE id = $1",
+        [current.id, EARLIER_MADE],
+      );
+      await recordPayoutEvent(tx, ctx, current.id, "resolve_hold", "SUBMITTED", "CONFIRMED", "operator", operatorId, "PROVIDER_CONFIRMED_MADE");
+      // The later attempt is given up and watched, in case the provider ever says it was made too.
+      if (current.reference !== payout.hold_reference) await giveUpAttempt(tx, "payout", current.reference, ctx.now());
+      return ok({ payoutId: current.id, state: "CONFIRMED" as PayoutState });
+    }),
+  );
 }
 
 /** Asks the provider about every payout that was sent and not yet confirmed. This finds a payout whose callback was lost. */
@@ -840,13 +939,22 @@ export async function pollSubmittedPayouts(
     unknown: 0,
     error: 0,
   };
+  // Each in turn, least recently asked first, so ones that stay unconfirmed for long cannot fill every poll. Each is
+  // asked about by its current reference: its id may be an earlier attempt's reference, given up since.
   const open = await ctx.pool.query(
-    "SELECT p.id FROM app.payouts p JOIN app.deals d ON d.id = p.deal_id WHERE p.state = 'SUBMITTED' AND d.mode = $1 ORDER BY p.id LIMIT $2",
+    `UPDATE app.payouts SET asked_at = clock_timestamp()
+      WHERE id IN (
+        SELECT p.id FROM app.payouts p JOIN app.deals d ON d.id = p.deal_id WHERE p.state = 'SUBMITTED' AND d.mode = $1
+         ORDER BY p.asked_at NULLS FIRST, p.id LIMIT $2 FOR UPDATE OF p SKIP LOCKED)
+      RETURNING coalesce(retry_reference, id)::text AS id`,
     [ctx.mode, limit],
   );
-  for (const row of open.rows) {
+  // And references given up after a requeue, with a share of their own, in case one was made after all.
+  const watched = await watchedAttempts(ctx.pool, "payout", Math.max(1, Math.ceil(limit / 4)), ctx.now());
+  const asking = [...(open.rows as { id: string }[]).map((row) => row.id), ...watched];
+  for (const reference of asking) {
     try {
-      tally[await settlePayout(ctx, (row as { id: string }).id)] += 1;
+      tally[await settlePayout(ctx, reference)] += 1;
     } catch (error) {
       onError?.(error);
       tally.error += 1;

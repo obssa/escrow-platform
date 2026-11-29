@@ -424,7 +424,8 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
     // The lost request reaches the provider after all, and is the one that pays the seller.
     await (arrives as unknown as () => Promise<unknown>)();
     sim.processOutgoing();
-    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+    // Its answer names the current reference; the payout id itself is now a reference given up, asked about as itself.
+    expect(await settlePayout(context(), (await payoutOf(payoutId)).retry_reference)).toBe("confirmed");
     expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
     expect(await balanceOf(db.app, accounts.payoutInTransit(payoutId))).toBe(0n);
     expect((await checkLedger(db.app)).ok).toBe(true);
@@ -451,7 +452,7 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
     expect(value(await requeue(payoutId, key(), reporting)).response.state).toBe("QUEUED");
   });
 
-  it("a mark about an answer for an old attempt is not put on the new one", async () => {
+  it("an odd answer about an old attempt holds the new one rather than marking it", async () => {
     const { payoutId } = await failedPayout();
     const status = value(await sim.verifyTransfer(payoutId));
     let done = false;
@@ -470,8 +471,12 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
       }),
     });
     await db.owner.query("UPDATE app.payouts SET state = 'SUBMITTED' WHERE id = $1", [payoutId]);
+    // An odd answer about an attempt replaced since may mean it was made: the payout is held, not merely noted.
     expect(await settlePayout(slow, payoutId)).toBe("mismatch");
-    expect(await payoutOf(payoutId)).toMatchObject({ attention: null });
+    expect(await one("SELECT hold, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({
+      hold: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE",
+      attention: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE",
+    });
   });
 
   it("a payout already sent whose seller has no account now is held for a person, not dropped", async () => {
@@ -737,7 +742,7 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
     const failedStatus: TransferStatus = { ...value(await sim.verifyRefund(refundId)), state: "failed" };
     const current = (await refundOf(refundId)).retry_reference as string;
     const reporting = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(ok({ ...failedStatus, reference: current })) }) });
-    expect(await settleRefund(reporting, refundId)).toBe("failed");
+    expect(await settleRefund(reporting, current)).toBe("failed");
     expect(failure(await requeueRefund(reporting, "finance_1", { idempotencyKey: key(), refundId, reason: "BALANCE_TOPPED_UP" }))).toEqual({
       code: "REQUEST_MAY_STILL_ARRIVE",
     });

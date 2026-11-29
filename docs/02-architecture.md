@@ -221,6 +221,8 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/staff/refunds/{id}/requeue`              | Staff with the role | Send a refund again after fixing what stopped it                         |
 | `POST /v1/staff/payouts/{id}/lift-hold`            | Staff with the role | Lift a hold once the provider no longer says an earlier attempt was made |
 | `POST /v1/staff/refunds/{id}/lift-hold`            | Staff with the role | The same for a refund                                                    |
+| `POST /v1/staff/payouts/{id}/resolve-hold`         | Staff with the role | Resolve a hold as made: the earlier attempt paid the seller, once        |
+| `POST /v1/staff/refunds/{id}/resolve-hold`         | Staff with the role | The same for a refund                                                    |
 | `GET /healthz`, `GET /readyz`, `GET /openapi.json` | Anyone              | Health, readiness, and the API description                               |
 
 Every staff action that changes something takes an `Idempotency-Key`, as customer actions do, so a repeated request is carried out once.
