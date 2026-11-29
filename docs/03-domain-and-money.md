@@ -556,6 +556,13 @@ The code is `apps/api/src/backoffice/work.ts`. Endpoints: `GET /v1/staff/work` a
 
 Every message the system queues for a person is a work item: a payout waiting for approval or needing attention, a refund or payment needing attention, money that could not be used, a deal to review, a locked handover code, a dispute in review or appealed. Each role sees only the items it handles (finance: money; dispute handler: disputes; support and compliance: deal reviews; administrator: all), in its mode, oldest first. Marking an item handled records who, in which role, and what they did, in rows only ever added to; it moves no money, since the tools that do (approve, requeue, lift or resolve a hold, decide a dispute) have their own routes and rules. Messages for customers (to be sent by SMS) and work for the worker are not in the queue.
 
+The queue never loses a live signal (review of #50):
+
+- An item cannot be marked handled while what it is about is still open (`STILL_OPEN`): a payout waiting for approval, a payout or refund needing attention or held, a dispute in review or under appeal, work the worker set aside and not yet put back. The tool that settles it closes the item: approving a payout, deciding a dispute, deciding an appeal, each recording who.
+- Work the worker set aside after failing again and again (a payout or refund not sent, a callback not handled) is an item for finance and administrators, with a retry (`POST /v1/staff/work/{id}/retry`) that puts it back for the worker; sending and settling are safe to repeat. If it fails as often again, a new item appears.
+- Deals held up for rules or risk are reviewed by compliance and administrators (docs/04), not support.
+- The list says how many items are open in all, beyond the 50 it shows.
+
 ## 10. Tests this document requires
 
 - Every allowed transition is tested; every disallowed pair is tested to be rejected.

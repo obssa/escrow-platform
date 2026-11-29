@@ -1,10 +1,11 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createKit, failure, START, value } from "../../test/kit.js";
+import { acceptDelivery, approvePayout, markDelivered } from "../deals/release-flow.js";
 import type { Staff } from "../http/auth.js";
 import { allMigrations } from "../platform/migrations.js";
 import { publish } from "../platform/queue.js";
-import { handleWork, listWork, topicsFor, WORK_TOPICS } from "./work.js";
+import { handleWork, listWork, retrySetAside, topicsFor, WORK_TOPICS } from "./work.js";
 
 /** The back office's work queue (R2 step 8): messages for people, by role, each handled once with a note. */
 
@@ -66,3 +67,59 @@ describe("the work queue", () => {
 function clockAt(now: number): void {
   kit.clock.now = now;
 }
+
+describe("review of #50: the queue never loses a live signal", () => {
+  const admin: Staff = { staffId: "admin_1", role: "administrator" };
+
+  it("a payout waiting for approval cannot be marked handled; approving it closes its item", async () => {
+    kit.clock.now = START + 2_000;
+    const deal = await kit.active({ price: { amount: "15000000", currency: "ETB" } });
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).rows[0].id as string;
+    const item = (await listWork(context(), finance, 200)).items.find((i) => (i.payload as { payoutId?: string }).payoutId === payoutId);
+    expect(item?.topic).toBe("payout.approval_needed");
+    expect(failure(await handleWork(context(), finance, { idempotencyKey: key(), workId: item?.id as string, note: "Will look later." }))).toEqual({
+      code: "STILL_OPEN",
+    });
+    value(await approvePayout(context(), "finance_2", { idempotencyKey: key(), payoutId }));
+    expect((await listWork(context(), finance, 200)).items.some((i) => i.id === item?.id)).toBe(false);
+    expect((await db.app.query("SELECT staff_id, staff_role, note FROM app.work_handled WHERE outbox_id = $1", [item?.id])).rows).toEqual([
+      { staff_id: "finance_2", staff_role: "by_action", note: "Approved the payout." },
+    ]);
+  });
+
+  it("work the worker set aside is seen, cannot be dismissed, and is put back for the worker by a retry", async () => {
+    const row = await queue("test", "payout.send", { payoutId: "p-dead", dealId: "d-dead" });
+    await db.owner.query("UPDATE app.outbox SET done_at = now(), dead_at = now(), failures = 12, last_error = 'BOOM' WHERE id = $1", [row]);
+    const alert = await queue("test", "worker.set_aside", { queue: "outbox", rowId: row, code: "BOOM" });
+    for (const who of [admin, finance]) expect((await listWork(context(), who, 200)).items.map((i) => i.id)).toContain(alert);
+    expect(failure(await handleWork(context(), finance, { idempotencyKey: key(), workId: alert, note: "Seen." }))).toEqual({ code: "STILL_OPEN" });
+    expect(value(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: alert })).response.handledBy).toBe("finance_1");
+    expect((await db.app.query("SELECT done_at, dead_at, failures FROM app.outbox WHERE id = $1", [row])).rows[0]).toEqual({
+      done_at: null,
+      dead_at: null,
+      failures: 0,
+    });
+    expect(failure(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: alert }))).toEqual({ code: "ALREADY_HANDLED" });
+    // Only set-aside work is retried, by a role that handles it, of its mode.
+    const other = await queue("test", "payment.unmatched", { paymentId: "m2", dealId: "d2" });
+    expect(failure(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: other }))).toEqual({ code: "NOT_RETRYABLE" });
+    expect(failure(await retrySetAside(context(), handler, { idempotencyKey: key(), workId: alert }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: "nope" }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await retrySetAside(context(), finance, { idempotencyKey: "", workId: alert }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
+    // A set-aside alert whose row was already put back some other way cannot be retried, but can be marked handled.
+    const stale = await queue("test", "worker.set_aside", { queue: "inbox", rowId: row, code: "BOOM" });
+    expect(failure(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: stale }))).toEqual({ code: "NOT_RETRYABLE" });
+    value(await handleWork(context(), finance, { idempotencyKey: key(), workId: stale, note: "Already back in the queue." }));
+  });
+
+  it("reviewing a held-up deal is for compliance and administrators, not support; the list says how many are open", async () => {
+    await queue("test", "deal.review_needed", { dealId: "d-review" });
+    expect(topicsFor("support")).not.toContain("deal.review_needed");
+    expect(topicsFor("compliance")).toContain("deal.review_needed");
+    const list = await listWork(context(), admin, 1);
+    expect(list.items).toHaveLength(1);
+    expect(list.open).toBeGreaterThan(1);
+  });
+});

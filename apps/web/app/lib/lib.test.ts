@@ -118,6 +118,8 @@ describe("every refusal a customer can meet has its own words", () => {
     "NOT_APPEALED",
     "NOT_IN_REVIEW",
     "ALREADY_HANDLED",
+    "STILL_OPEN",
+    "NOT_RETRYABLE",
     "EMPTY_FINGERPRINT",
     "PROVIDER_ANSWER_MISMATCH",
     "INTERNAL",
@@ -127,7 +129,9 @@ describe("every refusal a customer can meet has its own words", () => {
     const table = readFileSync(new URL("../../../api/src/http/problem.ts", import.meta.url), "utf8");
     const codes = [...table.matchAll(/^ {2}([A-Z_]+): \[\d{3},/gm)].map((match) => match[1] as string);
     expect(codes.length).toBeGreaterThan(50);
-    const missing = codes.filter((code) => !NOT_FOR_CUSTOMERS.has(code) && problemMessage(code) === "Something went wrong. Try again.");
+    // Compared with what an unknown code gets, whatever its wording.
+    const fallback = problemMessage("__NO_SUCH_CODE__");
+    const missing = codes.filter((code) => !NOT_FOR_CUSTOMERS.has(code) && problemMessage(code) === fallback);
     expect(missing).toEqual([]);
   });
 });
