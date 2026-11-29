@@ -335,7 +335,7 @@ flowchart TB
 ```
 apps/
   api/            Fastify app; starts as API or as Worker
-  web/            React app: web, installable app, Telegram Mini App, hosted checkout
+  web/            React Router app: web, installable app, Telegram Mini App, hosted checkout
   backoffice/     React app for operators
   bot/            grammY bot (webhook handler mounted in api)
 packages/
@@ -356,7 +356,7 @@ docs/             This design pack, decision records, runbooks
 1. Modular monolith and module boundary rules
    - Recorded so far: `docs/adr/0001-http-framework.md` (Fastify without NestJS)
 2. PostgreSQL-backed durable workflows: recorded in `docs/adr/0002-background-jobs.md` (our own outbox; pg-boss as fallback; DBOS not chosen)
-3. Front-end framework (React Router framework mode versus TanStack Start), after the test **[Verify]** current stable versions
+3. Front-end framework: recorded in `docs/adr/0003-front-end-framework.md` (React Router 8.5.2 in framework mode; TanStack Start not chosen)
 4. Object storage (SeaweedFS versus Garage); MinIO is ruled out because its community edition was archived in Feb 2026 **[Confirmed]**
 5. Sign-in library (Better Auth versus Ory Kratos)
 6. Row-level security model and test/live separation

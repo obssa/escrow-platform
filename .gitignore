@@ -9,3 +9,11 @@ playwright-report/
 .env
 .env.*
 !.env.example
+
+# Front-end spike build output
+spikes/frontend-*/build/
+spikes/frontend-*/dist/
+spikes/frontend-*/.output/
+spikes/frontend-*/.react-router/
+spikes/frontend-*/.tanstack/
+spikes/frontend-*/src/routeTree.gen.ts

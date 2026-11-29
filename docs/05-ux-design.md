@@ -16,8 +16,9 @@ The design is delivered as a clickable prototype in `prototype/`. This document 
 6. **Warn at the moment of risk.** The "never pay outside this page" warning appears exactly when a party might be asked to.
 7. **Phone first.** Designed at 360 px wide, then widened. Touch targets are at least 44 px.
 8. **Fast on slow networks.** System fonts, no images needed to use the product, small scripts.
-9. **Two calendars.** Every date shows Gregorian and Ethiopian.
-10. **Calm and professional.** No decoration, gradients or illustration. Space, type and one accent colour do the work.
+9. **A tap always counts.** Every control that changes something is a real form, so it works before the page has finished loading and with JavaScript off. On a slow phone the page is visible about three seconds before scripts are ready (ADR 0003); a tap in that time must not be lost.
+10. **Two calendars.** Every date shows Gregorian and Ethiopian.
+11. **Calm and professional.** No decoration, gradients or illustration. Space, type and one accent colour do the work.
 
 ## 2. Design tokens
 

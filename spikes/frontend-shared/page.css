@@ -1,0 +1,78 @@
+/* The same small stylesheet for both spikes. System fonts only, as docs/05 requires. */
+:root {
+  --ink: #14202b;
+  --muted: #55606b;
+  --line: #d6dbe0;
+  --accent: #0f7a4c;
+  --surface: #ffffff;
+  --page: #f4f6f8;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font:
+    16px / 1.5 system-ui,
+    -apple-system,
+    "Segoe UI",
+    "Noto Sans Ethiopic",
+    sans-serif;
+}
+.page {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1rem;
+  background: var(--surface);
+}
+.eyebrow,
+.hint {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.money {
+  width: 100%;
+  border-collapse: collapse;
+}
+.money th,
+.money td {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.money td {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.points {
+  list-style: none;
+  padding: 0;
+}
+.points li {
+  margin: 0.5rem 0;
+}
+.points button,
+.accept {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+}
+.accept {
+  background: var(--accent);
+  color: #fff;
+  text-align: center;
+}
+.accept:disabled {
+  opacity: 0.5;
+}
+.done {
+  color: var(--accent);
+}

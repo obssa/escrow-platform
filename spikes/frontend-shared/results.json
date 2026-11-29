@@ -1,0 +1,88 @@
+{
+  "conditions": {
+    "network": "Slow 3G (400 ms, 400 kbit/s)",
+    "cpuSlowdown": 4,
+    "viewport": "360x740",
+    "runs": 3
+  },
+  "results": [
+    {
+      "name": "React Router 8.5.2",
+      "buildSeconds": 2.553,
+      "clientJsKbGzipAllFiles": 112.783203125,
+      "serverCodeInBrowserFiles": false,
+      "typecheckSeconds": 0.68,
+      "serverRendered": true,
+      "serverCodeInHtml": false,
+      "worksWithoutJavaScript": true,
+      "earlyTapTakesEffect": true,
+      "runs": [
+        {
+          "contentShown": 0.737,
+          "ready": 3.597,
+          "accepted": 13.746,
+          "scriptKbGzip": 112.177734375,
+          "scriptFiles": 5
+        },
+        {
+          "contentShown": 0.744,
+          "ready": 3.647,
+          "accepted": 13.603,
+          "scriptKbGzip": 112.177734375,
+          "scriptFiles": 5
+        },
+        {
+          "contentShown": 0.698,
+          "ready": 3.652,
+          "accepted": 13.662,
+          "scriptKbGzip": 112.177734375,
+          "scriptFiles": 5
+        }
+      ],
+      "median_contentShown": 0.737,
+      "median_ready": 3.647,
+      "median_accepted": 13.662,
+      "median_scriptKbGzip": 112.177734375,
+      "median_scriptFiles": 5
+    },
+    {
+      "name": "TanStack Start 1.169.7",
+      "buildSeconds": 3.299,
+      "clientJsKbGzipAllFiles": 109.5400390625,
+      "serverCodeInBrowserFiles": false,
+      "typecheckSeconds": 0.672,
+      "serverRendered": true,
+      "serverCodeInHtml": false,
+      "worksWithoutJavaScript": false,
+      "earlyTapTakesEffect": false,
+      "runs": [
+        {
+          "contentShown": 0.674,
+          "ready": 3.566,
+          "accepted": 13.438,
+          "scriptKbGzip": 109.322265625,
+          "scriptFiles": 2
+        },
+        {
+          "contentShown": 0.714,
+          "ready": 3.623,
+          "accepted": 13.587,
+          "scriptKbGzip": 109.322265625,
+          "scriptFiles": 2
+        },
+        {
+          "contentShown": 0.825,
+          "ready": 3.634,
+          "accepted": 13.581,
+          "scriptKbGzip": 109.322265625,
+          "scriptFiles": 2
+        }
+      ],
+      "median_contentShown": 0.714,
+      "median_ready": 3.623,
+      "median_accepted": 13.581,
+      "median_scriptKbGzip": 109.322265625,
+      "median_scriptFiles": 2
+    }
+  ]
+}
