@@ -445,3 +445,59 @@ describe("review of #28: expiry is never early, never stuck in silence, and neve
     expect(await dealState(deal.id)).toBe("EXPIRED");
   });
 });
+
+describe("review of #30: failing expiries are reported, and the poll takes everyone in turn", () => {
+  const day = 24 * HOUR;
+
+  it("a deal whose expiry keeps failing, or whose rules cannot be read, is reported to a person once after a day", async () => {
+    clock.now = START + 1_000 * day;
+    const later = { delivery: { method: "shipped" as const, deadline: clock.now + 30 * day } };
+    const { deal } = await proposed(later);
+    const { deal: other } = await proposed(later);
+    const reports = async (dealId: string) =>
+      (await db.app.query("SELECT payload -> 'reasons' AS reasons FROM app.outbox WHERE topic = 'deal.review_needed' AND payload ->> 'dealId' = $1", [dealId]))
+        .rows;
+    clock.now += ACCEPT + day + 1;
+    expect(await expireIfOverdue(context({ ruleSets: [] }), deal.id)).toBe("skipped");
+    expect(await expireIfOverdue(context({ ruleSets: [] }), deal.id)).toBe("skipped");
+    expect(await reports(deal.id)).toEqual([{ reasons: ["EXPIRY_RULES_UNAVAILABLE"] }]);
+
+    const breaking = context({ ruleSets: null as never });
+    await expireOverdueDeals(breaking, 1_000);
+    await db.owner.query("UPDATE app.deals SET expiry_next_at = NULL WHERE id = $1", [other.id]);
+    await expireOverdueDeals(breaking, 1_000);
+    expect(await reports(other.id)).toEqual([{ reasons: ["EXPIRY_FAILING"] }]);
+  });
+
+  it("open payments are asked in turn, and finished watches are cleared", async () => {
+    clock.now = START + 1_100 * day;
+    const later = { delivery: { method: "shipped" as const, deadline: clock.now + 30 * day } };
+    const open: string[] = [];
+    for (let n = 0; n < 2; n += 1) {
+      const { deal, buyer } = await agreed(later);
+      open.push(value(await startPayment(context(), { userId: buyer }, deal.id)).paymentId);
+    }
+    await db.owner.query("UPDATE app.payments SET watch_asked_at = now() WHERE state IN ('CREATED', 'PENDING') AND NOT (id = ANY($1))", [open]);
+    await db.owner.query("UPDATE app.payments SET watch_asked_at = NULL WHERE id = ANY($1)", [open]);
+    const asked: string[] = [];
+    const counting = context({
+      provider: providerLike({
+        verifyCollection: (reference) => {
+          asked.push(reference);
+          return sim.verifyCollection(reference);
+        },
+      }),
+    });
+    await pollOpenPayments(counting, 1);
+    await pollOpenPayments(counting, 1);
+    expect(asked.filter((r) => open.includes(r)).sort()).toEqual([...open].sort());
+
+    // A watch whose time is over is ended on the next poll.
+    await db.owner.query("UPDATE app.payments SET state = 'EXPIRED', reason = 'DEAL_EXPIRED', watch_until = to_timestamp($2 / 1000.0) WHERE id = $1", [
+      open[0],
+      clock.now - 1,
+    ]);
+    await pollOpenPayments(context(), 1);
+    expect((await one("SELECT watch_until FROM app.payments WHERE id = $1", [open[0]])).watch_until).toBeNull();
+  });
+});

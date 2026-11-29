@@ -3,8 +3,8 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
-import { requeueRefund } from "../deals/refund-flow.js";
-import { acceptDelivery, approvePayout, markDelivered, type ReleaseContext, requeuePayout, switchPayouts } from "../deals/release-flow.js";
+import { liftRefundHold, requeueRefund } from "../deals/refund-flow.js";
+import { acceptDelivery, approvePayout, liftPayoutHold, markDelivered, type ReleaseContext, requeuePayout, switchPayouts } from "../deals/release-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
@@ -245,6 +245,24 @@ export const routes: readonly Route[] = [
           reason: (call.body as z.infer<typeof requeueBody>).reason,
         }),
       ),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/payouts/:id/lift-hold",
+    summary: "Lift the hold on a payout once the provider no longer says the earlier attempt was made. Refused while it still says so.",
+    access: "staff",
+    permission: "transfer.lift_hold",
+    idempotent: true,
+    handle: async (call) => answer(await liftPayoutHold(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/refunds/:id/lift-hold",
+    summary: "Lift the hold on a refund once the provider no longer says the earlier attempt was made. Refused while it still says so.",
+    access: "staff",
+    permission: "transfer.lift_hold",
+    idempotent: true,
+    handle: async (call) => answer(await liftRefundHold(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, refundId: id(call) })),
   },
   {
     method: "POST",

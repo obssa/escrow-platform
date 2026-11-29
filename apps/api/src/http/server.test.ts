@@ -295,6 +295,14 @@ describe("who may do what", () => {
         })
       ).status,
     ).toBe(403);
+
+    // Lifting a hold: the same people, and only on a payout or refund that is held.
+    const lift = (kind: string, target: string, staff: string) => call("POST", `/v1/staff/${kind}/${target}/lift-hold`, { staff, key: key() });
+    expect((await lift("payouts", payoutId, "staff_2:support")).status).toBe(403);
+    const notHeld = await lift("payouts", payoutId, "staff_1:finance");
+    expect([notHeld.status, notHeld.body.code]).toEqual([409, "NOT_HELD"]);
+    expect((await lift("refunds", crypto.randomUUID(), "staff_1:finance")).status).toBe(404);
+    expect((await call("POST", `/v1/staff/payouts/${payoutId}/lift-hold`, { staff: "staff_1:finance" })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
   });
 
   it("the permission table matches the staff roles document", () => {
@@ -302,6 +310,7 @@ describe("who may do what", () => {
     expect(STAFF_PERMISSIONS["payouts.pause"]).toEqual(["administrator", "finance"]);
     expect(STAFF_PERMISSIONS["payout.requeue"]).toEqual(["administrator", "finance"]);
     expect(STAFF_PERMISSIONS["refund.requeue"]).toEqual(["administrator", "finance"]);
+    expect(STAFF_PERMISSIONS["transfer.lift_hold"]).toEqual(["administrator", "finance"]);
     expect(allowed({ staffId: "s", role: "dispute_handler" }, "agreement.read")).toBe(true);
     expect(allowed({ staffId: "s", role: "identity_reviewer" }, "agreement.read")).toBe(false);
     for (const route of routes) expect(route.access === "staff").toBe(route.permission !== undefined);

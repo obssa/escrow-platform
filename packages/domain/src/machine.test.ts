@@ -223,7 +223,7 @@ describe("payment, payout and dispute rules", () => {
 
   it("a payout is confirmed only after being submitted, and only an operator approves one", () => {
     expect(reachable(payoutMachine, ["SUBMITTED"]).has("CONFIRMED")).toBe(false);
-    expect(eventsFrom(payoutMachine, "AWAITING_APPROVAL", "system")).toEqual([]);
+    expect(eventsFrom(payoutMachine, "AWAITING_APPROVAL", "system")).toEqual(["park"]);
     expect(eventsFrom(payoutMachine, "AWAITING_APPROVAL", "operator")).toEqual(["approve", "reject"]);
   });
 

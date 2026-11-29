@@ -28,6 +28,8 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   WRONG_STATE: [409, "The deal is not in a state that allows this"],
   WRONG_PAYOUT_STATE: [409, "The payout is not in a state that allows this"],
   WRONG_REFUND_STATE: [409, "The refund is not in a state that allows this"],
+  HELD: [409, "It is held: the provider said an earlier attempt was made. Reconcile it, then lift the hold"],
+  NOT_HELD: [409, "It is not held"],
   REQUEST_MAY_STILL_ARRIVE: [409, "A request to the payment provider may still be on its way. Try again in a few minutes"],
   CHANGED_MEANWHILE: [409, "It changed while this request was being handled. Look again, then retry"],
   PROVIDER_STILL_HAS_IT: [409, "The payment provider may still make the earlier attempt. Reconcile it with the provider first"],

@@ -8,8 +8,8 @@ import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
 import { takeOutbox } from "../platform/queue.js";
 import { receiveProviderCallback, settlePayment, startPayment } from "./funding-flow.js";
-import { requeueRefund, sendRefund, settleRefund } from "./refund-flow.js";
-import { acceptDelivery, approvePayout, markDelivered, requeuePayout, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
+import { liftRefundHold, requeueRefund, sendRefund, settleRefund } from "./refund-flow.js";
+import { acceptDelivery, approvePayout, liftPayoutHold, markDelivered, requeuePayout, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
 import { processInbox, processOutbox } from "./worker.js";
 
 /**
@@ -606,7 +606,9 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
     // A held attempt already sent is never sent again.
     const third = await released();
     expect(await sendPayout(context(), third.payoutId)).toBe("submitted");
-    await db.owner.query("UPDATE app.payouts SET attention = 'PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE' WHERE id = $1", [third.payoutId]);
+    await db.owner.query("UPDATE app.payouts SET hold = 'PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE', hold_reference = id, held_at = now() WHERE id = $1", [
+      third.payoutId,
+    ]);
     expect(await sendPayout(context(), third.payoutId)).toBe("held");
     sim.faults.transfers = "succeed";
   });
@@ -638,7 +640,9 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
     expect(await sendRefund(context(), refundId)).toBe("held");
 
     // Changed between the read and the lock: tried again at once, nothing sent.
-    await db.owner.query("UPDATE app.refunds SET attention = NULL, state = 'QUEUED' WHERE id = $1", [refundId]);
+    await db.owner.query("UPDATE app.refunds SET attention = NULL, hold = NULL, hold_reference = NULL, held_at = NULL, state = 'QUEUED' WHERE id = $1", [
+      refundId,
+    ]);
     const pool = new pg.Pool({ connectionString: db.appUri, max: 3 });
     let flipped = false;
     const flipping = new Proxy(pool, {
@@ -740,5 +744,254 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
     await unansweredLongAgo("refunds", refundId);
     expect(value(await requeueRefund(reporting, "finance_1", { idempotencyKey: key(), refundId, reason: "BALANCE_TOPPED_UP" })).response.state).toBe("QUEUED");
     expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+});
+
+describe("review of #30: a hold is a hold", () => {
+  const unansweredLongAgo = (table: "payouts" | "refunds", id: string) =>
+    db.owner.query(`UPDATE app.${table} SET unanswered_at = now() - interval '3 minutes' WHERE id = $1`, [id]);
+  const holdOf = (payoutId: string) => one("SELECT hold, hold_reference::text AS hold_reference, attention FROM app.payouts WHERE id = $1", [payoutId]);
+
+  /** A payout that failed and was requeued (R2), while a slow answer says the first attempt (R1) was made after all. */
+  async function heldAfterRequeue(change: Parameters<typeof released>[0] = {}) {
+    const deal = await released(change);
+    const r1 = deal.payoutId;
+    sim.faults.transfers = "stay_pending";
+    // Past any payout delay.
+    clock.now += 48 * HOUR;
+    if ((await payoutOf(deal.payoutId)).state === "AWAITING_APPROVAL")
+      value(await approvePayout(context(), "finance_2", { idempotencyKey: key(), payoutId: deal.payoutId }));
+    expect(await sendPayout(context(), deal.payoutId)).toBe("submitted");
+    const status = value(await sim.verifyTransfer(r1));
+    let once = false;
+    const slow = context({
+      provider: providerLike({
+        verifyTransfer: async () => {
+          if (!once) {
+            once = true;
+            // Meanwhile its failure is booked and a person requeues it, the provider saying then that it was not made.
+            await db.owner.query("UPDATE app.payouts SET state = 'NEEDS_ATTENTION' WHERE id = $1", [deal.payoutId]);
+            const saysFailed = context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(ok({ ...status, state: "failed" })) }) });
+            value(await requeue(deal.payoutId, key(), saysFailed));
+          }
+          return ok({ ...status, state: "succeeded" });
+        },
+      }),
+    });
+    expect(await settlePayout(slow, deal.payoutId)).toBe("mismatch");
+    sim.faults.transfers = "succeed";
+    return { ...deal, r1 };
+  }
+
+  it("a hold records which attempt the provider said was made, stops every send, and is never overwritten by a later mark", async () => {
+    const { payoutId, r1, seller } = await heldAfterRequeue();
+    expect(await holdOf(payoutId)).toEqual({
+      hold: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE",
+      hold_reference: r1,
+      attention: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE",
+    });
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION" });
+    // A later mark (here: no account) changes the attention note, never the hold, and nothing is sent.
+    await db.owner.query("UPDATE app.payouts SET state = 'SUBMITTED' WHERE id = $1", [payoutId]);
+    const account = destinations.get(seller) as NonNullable<ReturnType<typeof destinations.get>>;
+    destinations.delete(seller);
+    expect(await sendPayout(context(), payoutId)).toBe("held");
+    destinations.set(seller, account);
+    await db.owner.query("UPDATE app.payouts SET attention = 'SOMETHING_ELSE' WHERE id = $1", [payoutId]);
+    expect(await sendPayout(context(), payoutId)).toBe("held");
+    expect((await holdOf(payoutId)).hold).toBe("PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE");
+  });
+
+  it("a held payout can be neither requeued nor approved; a hold landing while it awaits approval parks it", async () => {
+    const plain = await heldAfterRequeue();
+    expect(failure(await requeue(plain.payoutId))).toEqual({ code: "HELD" });
+
+    const big = await heldAfterRequeue({ price: { amount: "15000000", currency: "ETB" } });
+    // It was waiting for approval when the hold landed: it is parked for a person, not left to be approved.
+    expect(await payoutOf(big.payoutId)).toMatchObject({ state: "NEEDS_ATTENTION" });
+    expect(failure(await approvePayout(context(), "finance_2", { idempotencyKey: key(), payoutId: big.payoutId }))).toEqual({
+      code: "WRONG_PAYOUT_STATE",
+      state: "NEEDS_ATTENTION",
+    });
+    // Approval of a held payout is refused even in the state that allows approval.
+    await db.owner.query("UPDATE app.payouts SET state = 'AWAITING_APPROVAL' WHERE id = $1", [big.payoutId]);
+    expect(failure(await approvePayout(context(), "finance_2", { idempotencyKey: key(), payoutId: big.payoutId }))).toEqual({ code: "HELD" });
+  });
+
+  it("a hold is lifted only once the provider no longer says the earlier attempt was made; then the payout can be requeued", async () => {
+    const { payoutId, r1 } = await heldAfterRequeue();
+    const lift = (ctx = context(), idempotencyKey = key()) => liftPayoutHold(ctx, "finance_1", { idempotencyKey, payoutId });
+    const status = value(await sim.verifyTransfer(r1));
+    const saying = (state: TransferStatus["state"]) => context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(ok({ ...status, state })) }) });
+    // The provider still says it was made: the money went out under it, and the payout stays held.
+    expect(failure(await lift(saying("succeeded")))).toEqual({ code: "PROVIDER_STILL_HAS_IT" });
+    expect(failure(await lift(context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" })) }) })))).toEqual({
+      code: "PROVIDER_UNAVAILABLE",
+    });
+    expect(failure(await lift("x" as never, ""))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
+    // Reconciled: the provider now says it was not made.
+    const request = key();
+    expect(value(await lift(saying("failed"), request)).response).toEqual({ payoutId, state: "NEEDS_ATTENTION" });
+    expect(value(await lift(saying("failed"), request)).replayed).toBe(true);
+    expect(await holdOf(payoutId)).toEqual({ hold: null, hold_reference: null, attention: null });
+    expect(await one("SELECT actor, actor_id, reason FROM app.payout_events WHERE payout_id = $1 AND event = 'lift_hold'", [payoutId])).toEqual({
+      actor: "operator",
+      actor_id: "finance_1",
+      reason: "PROVIDER_CONFIRMED_NOT_MADE",
+    });
+    expect(failure(await lift(saying("failed")))).toEqual({ code: "NOT_HELD" });
+    expect(failure(await liftPayoutHold(context(), "finance_1", { idempotencyKey: key(), payoutId: "nope" }))).toEqual({ code: "NOT_FOUND" });
+    expect(value(await requeue(payoutId)).response.state).toBe("QUEUED");
+  });
+
+  it("a hold changed while it was being lifted is not lifted on the old check", async () => {
+    const { payoutId } = await heldAfterRequeue();
+    const shifting = context({
+      provider: providerLike({
+        verifyTransfer: async (reference) => {
+          await db.owner.query("UPDATE app.payouts SET hold_reference = uuidv7() WHERE id = $1", [payoutId]);
+          return sim.verifyTransfer(reference);
+        },
+      }),
+    });
+    expect(failure(await liftPayoutHold(shifting, "finance_1", { idempotencyKey: key(), payoutId }))).toEqual({ code: "CHANGED_MEANWHILE" });
+  });
+
+  it("a claim left by a worker that died does not stop a payout the provider never made from going to a person", async () => {
+    const { seller, payoutId } = await released();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    await db.owner.query("UPDATE app.payouts SET sender = uuidv7(), sender_until = now() - interval '10 minutes' WHERE id = $1", [payoutId]);
+    await unansweredLongAgo("payouts", payoutId);
+    const account = destinations.get(seller) as NonNullable<ReturnType<typeof destinations.get>>;
+    destinations.delete(seller);
+    expect(await sendPayout(context(), payoutId)).toBe("no_destination");
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION" });
+    destinations.set(seller, account);
+  });
+
+  it("a payout sent by another worker while this one asked the provider is not booked as never made", async () => {
+    const { seller, payoutId } = await released();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    await unansweredLongAgo("payouts", payoutId);
+    const account = destinations.get(seller) as NonNullable<ReturnType<typeof destinations.get>>;
+    destinations.delete(seller);
+    sim.faults.transfers = "stay_pending";
+    const racing = context({
+      provider: providerLike({
+        verifyTransfer: async (reference) => {
+          const answer = await sim.verifyTransfer(reference);
+          // The account is back for another worker, which sends it before this one locks.
+          destinations.set(seller, account);
+          expect(await sendPayout(context(), payoutId)).toBe("submitted");
+          destinations.delete(seller);
+          return answer;
+        },
+      }),
+    });
+    expect(await sendPayout(racing, payoutId)).toBe("held");
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "SUBMITTED" });
+    destinations.set(seller, account);
+    sim.faults.transfers = "succeed";
+  });
+
+  it("refunds: a hold stops sends and requeues, and is lifted only once the provider no longer says the earlier attempt was made", async () => {
+    const deal = await agreed();
+    const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    sim.customerPays(payment.paymentId, ETB(99_900n));
+    expect(await settlePayment(context(), payment.paymentId)).toBe("unmatched");
+    const refundId = (await one("SELECT id FROM app.refunds WHERE payment_id = $1", [payment.paymentId])).id as string;
+    sim.faults.transfers = "stay_pending";
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+    const status = value(await sim.verifyRefund(refundId));
+    let once = false;
+    const slow = context({
+      provider: providerLike({
+        verifyRefund: async () => {
+          if (!once) {
+            once = true;
+            await db.owner.query("UPDATE app.refunds SET state = 'NEEDS_ATTENTION' WHERE id = $1", [refundId]);
+            const saysFailed = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(ok({ ...status, state: "failed" })) }) });
+            value(await requeueRefund(saysFailed, "finance_1", { idempotencyKey: key(), refundId, reason: "BALANCE_TOPPED_UP" }));
+          }
+          return ok({ ...status, state: "succeeded" });
+        },
+      }),
+    });
+    expect(await settleRefund(slow, refundId)).toBe("mismatch");
+    expect(await one("SELECT state, hold, hold_reference::text AS made FROM app.refunds WHERE id = $1", [refundId])).toEqual({
+      state: "NEEDS_ATTENTION",
+      hold: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE",
+      made: refundId,
+    });
+    expect(failure(await requeueRefund(context(), "finance_1", { idempotencyKey: key(), refundId, reason: "BALANCE_TOPPED_UP" }))).toEqual({ code: "HELD" });
+    await db.owner.query("UPDATE app.refunds SET state = 'QUEUED' WHERE id = $1", [refundId]);
+    expect(await sendRefund(context(), refundId)).toBe("held");
+    await db.owner.query("UPDATE app.refunds SET state = 'NEEDS_ATTENTION' WHERE id = $1", [refundId]);
+
+    const lift = (state: TransferStatus["state"], idempotencyKey = key()) =>
+      liftRefundHold(context({ provider: providerLike({ verifyRefund: () => Promise.resolve(ok({ ...status, state })) }) }), "finance_1", {
+        idempotencyKey,
+        refundId,
+      });
+    expect(failure(await lift("pending"))).toEqual({ code: "PROVIDER_STILL_HAS_IT" });
+    expect(failure(await liftRefundHold(context(), "finance_1", { idempotencyKey: "", refundId }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
+    expect(failure(await liftRefundHold(context(), "finance_1", { idempotencyKey: key(), refundId: "nope" }))).toEqual({ code: "NOT_FOUND" });
+    const shifting = context({
+      provider: providerLike({
+        verifyRefund: async () => {
+          await db.owner.query("UPDATE app.refunds SET hold_reference = uuidv7() WHERE id = $1", [refundId]);
+          return ok({ ...status, state: "failed" });
+        },
+      }),
+    });
+    expect(failure(await liftRefundHold(shifting, "finance_1", { idempotencyKey: key(), refundId }))).toEqual({ code: "CHANGED_MEANWHILE" });
+    await db.owner.query("UPDATE app.refunds SET hold_reference = id WHERE id = $1", [refundId]);
+    expect(value(await lift("failed")).response).toEqual({ refundId, state: "NEEDS_ATTENTION" });
+    expect(failure(await lift("failed"))).toEqual({ code: "NOT_HELD" });
+    sim.faults.transfers = "succeed";
+  });
+});
+
+describe("review of #30: a hold landing between a read and a lock", () => {
+  /** A pool on which a hold lands on the row just after the worker has read it. */
+  function holdingAfterRead(table: "payouts" | "refunds", id: string) {
+    const pool = new pg.Pool({ connectionString: db.appUri, max: 3 });
+    let landed = false;
+    const proxy = new Proxy(pool, {
+      get(target, property) {
+        if (property !== "query") return Reflect.get(target, property, target);
+        return async (sql: string, params?: unknown[]) => {
+          const result = await target.query(sql, params);
+          if (!landed && sql.includes(table === "payouts" ? "FROM app.payouts p JOIN app.deals d" : "FROM app.refunds r JOIN app.deals d")) {
+            landed = true;
+            await db.owner.query(`UPDATE app.${table} SET hold = 'PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE', hold_reference = id, held_at = now() WHERE id = $1`, [
+              id,
+            ]);
+          }
+          return result;
+        };
+      },
+    }) as unknown as pg.Pool;
+    return { ctx: context({ pool: proxy }), end: () => pool.end() };
+  }
+
+  it("is seen under the lock, and nothing is sent", async () => {
+    const { payoutId } = await released();
+    const racing = holdingAfterRead("payouts", payoutId);
+    expect(await sendPayout(racing.ctx, payoutId)).toBe("held");
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "QUEUED", attempt: 0 });
+    await racing.end();
+
+    const deal = await agreed();
+    const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    sim.customerPays(payment.paymentId, ETB(99_900n));
+    expect(await settlePayment(context(), payment.paymentId)).toBe("unmatched");
+    const refundId = (await one("SELECT id FROM app.refunds WHERE payment_id = $1", [payment.paymentId])).id as string;
+    const refundRace = holdingAfterRead("refunds", refundId);
+    expect(await sendRefund(refundRace.ctx, refundId)).toBe("held");
+    expect(await refundOf(refundId)).toMatchObject({ state: "QUEUED", attempt: 0 });
+    await refundRace.end();
   });
 });

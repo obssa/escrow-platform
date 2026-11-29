@@ -60,7 +60,20 @@ interface RefundRow {
   readonly unanswered_recent: boolean;
   /** Why a person needs to look at it, if they do. */
   readonly attention: string | null;
+  /** True while another worker's send claim has not run out. */
+  readonly sender_live: boolean;
+  /** Set while the refund is held: the provider said an earlier attempt, under `hold_reference`, was made. */
+  readonly hold: string | null;
+  readonly hold_reference: string | null;
+  /** How many requests have gone to the provider for it. */
+  readonly requests: number;
 }
+
+/** The columns that change while a refund is worked on: read with it, and read again under its lock. */
+const LIVE_COLUMNS = `r.state, r.attempt, r.sender, coalesce(r.sender_until > clock_timestamp(), false) AS sender_live,
+  coalesce(r.retry_reference, r.id)::text AS reference,
+  coalesce(r.unanswered_at > clock_timestamp() - make_interval(secs => ${SEND_CLAIM_MS / 1000}), false) AS unanswered_recent,
+  r.attention, r.hold, r.hold_reference::text AS hold_reference, r.requests`;
 
 const amountOf = (refund: RefundRow): Money => unwrap(money(BigInt(refund.amount)));
 
@@ -99,10 +112,9 @@ export async function queueReturn(
 async function readRefund(db: Queryable, ctx: Context, refundId: string): Promise<RefundRow | null> {
   if (!UUID.test(refundId)) return null;
   const result = await db.query(
-    `SELECT r.id, r.deal_id, r.payment_id, r.state, r.amount::text AS amount, r.attempt, r.sender, coalesce(r.retry_reference, r.id)::text AS reference,
-            coalesce(r.unanswered_at > clock_timestamp() - make_interval(secs => $3), false) AS unanswered_recent, r.attention
+    `SELECT r.id, r.deal_id, r.payment_id, r.amount::text AS amount, ${LIVE_COLUMNS}
        FROM app.refunds r JOIN app.deals d ON d.id = r.deal_id WHERE (r.id = $1 OR r.retry_reference = $1) AND d.mode = $2`,
-    [refundId, ctx.mode, SEND_CLAIM_MS / 1000],
+    [refundId, ctx.mode],
   );
   return (result.rows[0] as RefundRow | undefined) ?? null;
 }
@@ -110,13 +122,8 @@ async function readRefund(db: Queryable, ctx: Context, refundId: string): Promis
 /** Locks the deal, then the refund, and returns the refund as it is now. Every writer locks in this order. */
 async function lockRefund(tx: Queryable, ctx: Context, refund: RefundRow): Promise<RefundRow> {
   await loadDeal(tx, ctx, refund.deal_id, true);
-  const locked = await tx.query(
-    `SELECT state, attempt, sender, coalesce(retry_reference, id)::text AS reference,
-            coalesce(unanswered_at > clock_timestamp() - make_interval(secs => $2), false) AS unanswered_recent, attention
-       FROM app.refunds WHERE id = $1 FOR UPDATE`,
-    [refund.id, SEND_CLAIM_MS / 1000],
-  );
-  return { ...refund, ...(locked.rows[0] as Pick<RefundRow, "state" | "attempt" | "sender" | "reference" | "unanswered_recent" | "attention">) };
+  const locked = await tx.query(`SELECT ${LIVE_COLUMNS} FROM app.refunds r WHERE r.id = $1 FOR UPDATE`, [refund.id]);
+  return { ...refund, ...(locked.rows[0] as Partial<RefundRow>) };
 }
 
 async function recordRefundEvent(
@@ -187,7 +194,7 @@ async function failRefund(ctx: FundingContext, refund: RefundRow, code: string, 
 }
 
 export type RefundSent =
-  /** It changed between being read and being locked (a person requeued it). Tried again at once with what is true now. */
+  /** It changed between being read and being locked (a person requeued it). Tried again after the usual short wait, with what is true then. */
   | "changed"
   | "submitted"
   /** Refused, but an earlier request whose answer never came may still be made. Tried again later. */
@@ -213,6 +220,8 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
   const refund = await readRefund(ctx.pool, ctx, refundId);
   if (refund === null) return "unknown";
   if (refund.state !== "QUEUED" && refund.state !== "SUBMITTED") return "nothing_to_do";
+  // Held: the provider said an earlier attempt was made. Nothing is done with it until a person lifts the hold.
+  if (refund.hold !== null) return "held";
 
   // 1. Under the refund's lock, and holding the pause switch so it cannot be turned on halfway:
   //    stop if paused, otherwise record that it is being sent. A retry changes nothing here.
@@ -228,7 +237,7 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
       if ((paused.rows[0] as { is_on: boolean }).is_on) return ok("paused");
       if (current.state !== "QUEUED" && current.state !== "SUBMITTED") return ok("nothing_to_do");
       // The provider says an earlier attempt was made: nothing more goes out until a person has reconciled it.
-      if (current.attention === "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE") return ok("held");
+      if (current.hold !== null) return ok("held");
       // Requeued since it was read: try again with what is true now.
       if (current.attempt !== refund.attempt || current.reference !== refund.reference) return ok("changed");
       if (!(await claimSend(tx, "refunds", current.id, sender))) return ok("busy");
@@ -285,6 +294,39 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
   return "submitted";
 }
 
+const EARLIER_MADE = "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE";
+
+export type RefundHoldLifted = { readonly refundId: string; readonly state: PayoutState };
+
+/**
+ * A person lifts a refund's hold once they have reconciled it with the provider. The provider is asked again about the
+ * attempt it said was made: the hold is lifted only if it now says that attempt was not made.
+ */
+export async function liftRefundHold(
+  ctx: FundingContext,
+  operatorId: string,
+  input: { readonly idempotencyKey: string; readonly refundId: string },
+): Promise<Result<Answer<RefundHoldLifted>, RefundError | RequeueError | { readonly code: "NOT_HELD" } | IdempotencyError>> {
+  if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
+  const refund = await readRefund(ctx.pool, ctx, input.refundId);
+  if (refund === null) return err({ code: "NOT_FOUND" });
+  const made = refund.hold_reference;
+  const old = made === null ? null : await oldReferenceIsDead(ctx.provider, "refund", { reference: made, amount: amountOf(refund) });
+
+  const id = { scope: `staff:${operatorId} refunds.lift_hold`, key: input.idempotencyKey, request: { refundId: refund.id } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<RefundHoldLifted, RefundError | RequeueError | { readonly code: "NOT_HELD" }>> => {
+      const current = await lockRefund(tx, ctx, refund);
+      if (current.hold === null) return err({ code: "NOT_HELD" });
+      if (old === null || current.hold_reference !== made) return err({ code: "CHANGED_MEANWHILE" });
+      if (old !== "dead") return err({ code: old });
+      await tx.query("UPDATE app.refunds SET hold = NULL, hold_reference = NULL, held_at = NULL, attention = NULL WHERE id = $1", [current.id]);
+      await recordRefundEvent(tx, ctx, current.id, "lift_hold", current.state, current.state, { operatorId, reason: "PROVIDER_CONFIRMED_NOT_MADE" });
+      return ok({ refundId: current.id, state: current.state });
+    }),
+  );
+}
+
 export type RefundError = { readonly code: "NOT_FOUND" } | { readonly code: "WRONG_REFUND_STATE"; readonly state: PayoutState };
 
 export type RequeuedRefund = { readonly refundId: string; readonly state: PayoutState };
@@ -299,7 +341,7 @@ export async function requeueRefund(
   ctx: FundingContext,
   operatorId: string,
   input: { readonly idempotencyKey: string; readonly refundId: string; readonly reason: RequeueReason },
-): Promise<Result<Answer<RequeuedRefund>, RefundError | RequeueError | IdempotencyError>> {
+): Promise<Result<Answer<RequeuedRefund>, RefundError | RequeueError | { readonly code: "HELD" } | IdempotencyError>> {
   if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
   const refund = await readRefund(ctx.pool, ctx, input.refundId);
   if (refund === null) return err({ code: "NOT_FOUND" });
@@ -312,9 +354,10 @@ export async function requeueRefund(
 
   const id = { scope: `staff:${operatorId} refunds.requeue`, key: input.idempotencyKey, request: { refundId: refund.id, reason: input.reason } };
   return transact(ctx.pool, (tx) =>
-    idempotent(tx, id, async (): Promise<Result<RequeuedRefund, RefundError | RequeueError>> => {
+    idempotent(tx, id, async (): Promise<Result<RequeuedRefund, RefundError | RequeueError | { readonly code: "HELD" }>> => {
       const current = await lockRefund(tx, ctx, refund);
       if (current.state !== "NEEDS_ATTENTION") return err({ code: "WRONG_REFUND_STATE", state: current.state });
+      if (current.hold !== null) return err({ code: "HELD" });
       // A request whose answer never came went out so recently that the provider may still make it.
       if (current.unanswered_recent) return err({ code: "REQUEST_MAY_STILL_ARRIVE" });
       // A refund that was sent before goes out under a new reference, and only once the provider has said the old
@@ -368,7 +411,14 @@ export async function settleRefund(ctx: FundingContext, refundId: string): Promi
     // reconciles it with the provider.
     if (current.reference !== refund.reference || (current.state !== "SUBMITTED" && current.state !== "CONFIRMED")) {
       if (current.state === "QUEUED") await moveRefund(tx, ctx, current, "park");
-      await needsAttention(tx, ctx, current, "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE");
+      // The first hold stands; a later one never replaces it.
+      await tx.query(`UPDATE app.refunds SET hold = $2, hold_reference = $3, held_at = ${TS(4)} WHERE id = $1 AND hold IS NULL`, [
+        current.id,
+        EARLIER_MADE,
+        refund.reference,
+        ctx.now(),
+      ]);
+      await needsAttention(tx, ctx, current, EARLIER_MADE);
       return ok("mismatch");
     }
     if (current.state === "CONFIRMED") return ok("already_settled");
