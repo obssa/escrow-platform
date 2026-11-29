@@ -1,0 +1,251 @@
+import type { Side } from "./agreement.js";
+import type { DealEvent, DealState, HoldingState } from "./machines.js";
+import { add, type Money } from "./money.js";
+import type { Category, Level, RuleSet } from "./rules.js";
+
+/**
+ * Decisions. See docs/03-domain-and-money.md, sections 4 and 5.2.
+ *
+ * Every automatic action is first decided here by a pure function of its inputs and a rule set,
+ * and the answer is a decision record: what was asked, what was known, which rule set version
+ * answered, and why. The record is stored, so staff can later see why anything happened.
+ *
+ * A decision never moves money by itself. The caller acts on "allow", refuses on "deny",
+ * and puts "review" in front of a person. A flag from risk checks, a name mismatch or
+ * screening always gives "review" at best: it can stop an automatic action, never cause one.
+ */
+
+/** allow: go ahead automatically. deny: refuse. review: a person must decide. */
+export type Outcome = "allow" | "deny" | "review";
+
+export interface Decision<K extends string, I, R> {
+  readonly kind: K;
+  readonly ruleSetVersion: number;
+  readonly outcome: Outcome;
+  /** Why. Empty only when the outcome is "allow". */
+  readonly reasons: readonly R[];
+  readonly inputs: I;
+}
+
+/* ---- May this deal be created? ---- */
+
+export interface PartyUsage {
+  readonly level: Level;
+  /** Total of this party's other deals counted today, before this one. */
+  readonly today: Money;
+  /** Total of this party's other deals counted this month, before this one. */
+  readonly thisMonth: Money;
+}
+
+export interface DealLimitInputs {
+  readonly price: Money;
+  readonly category: Category;
+  readonly buyer: PartyUsage;
+  readonly seller: PartyUsage;
+  /** Total of all deals on the platform counted today, before this one. */
+  readonly platformToday: Money;
+}
+
+export type LimitReason =
+  | { readonly code: "CURRENCY_MISMATCH" }
+  | { readonly code: "BELOW_MINIMUM" }
+  | { readonly code: "OVER_CATEGORY_LIMIT" }
+  | { readonly code: "LEVEL_CANNOT_TRANSACT"; readonly side: Side }
+  | { readonly code: "OVER_DEAL_LIMIT"; readonly side: Side }
+  | { readonly code: "OVER_DAILY_LIMIT"; readonly side: Side }
+  | { readonly code: "OVER_MONTHLY_LIMIT"; readonly side: Side }
+  | { readonly code: "OVER_LAUNCH_CAP_DEAL" }
+  | { readonly code: "OVER_LAUNCH_CAP_DAY" };
+
+export type DealLimitDecision = Decision<"deal_limits", DealLimitInputs, LimitReason>;
+
+/** True when what was already used plus this price goes over the limit. An unreadable total counts as over. */
+function exceeds(used: Money, price: Money, limit: bigint): boolean {
+  const total = add(used, price);
+  return !total.ok || total.value.amount > limit;
+}
+
+/** Checks a new deal against every limit and lists every limit it breaks, so the screen can explain all of them at once. */
+export function checkDealLimits(rules: RuleSet, inputs: DealLimitInputs): DealLimitDecision {
+  const { price, category, platformToday } = inputs;
+  const decide = (reasons: readonly LimitReason[]): DealLimitDecision => ({
+    kind: "deal_limits",
+    ruleSetVersion: rules.version,
+    outcome: reasons.length === 0 ? "allow" : "deny",
+    reasons,
+    inputs,
+  });
+
+  const amounts = [price, platformToday, inputs.buyer.today, inputs.buyer.thisMonth, inputs.seller.today, inputs.seller.thisMonth];
+  if (amounts.some((m) => m.currency !== rules.currency)) return decide([{ code: "CURRENCY_MISMATCH" }]);
+
+  const reasons: LimitReason[] = [];
+  if (price.amount < rules.limits.minDeal) reasons.push({ code: "BELOW_MINIMUM" });
+  const categoryCap = rules.limits.categoryMaxDeal[category];
+  if (categoryCap !== undefined && price.amount > categoryCap) reasons.push({ code: "OVER_CATEGORY_LIMIT" });
+
+  for (const side of ["buyer", "seller"] as const) {
+    const party = inputs[side];
+    const limits = rules.limits.byLevel[party.level];
+    if (limits.maxDeal === 0n) {
+      reasons.push({ code: "LEVEL_CANNOT_TRANSACT", side });
+      continue;
+    }
+    if (price.amount > limits.maxDeal) reasons.push({ code: "OVER_DEAL_LIMIT", side });
+    if (exceeds(party.today, price, limits.daily)) reasons.push({ code: "OVER_DAILY_LIMIT", side });
+    if (exceeds(party.thisMonth, price, limits.monthly)) reasons.push({ code: "OVER_MONTHLY_LIMIT", side });
+  }
+
+  if (price.amount > rules.launchCaps.perDeal) reasons.push({ code: "OVER_LAUNCH_CAP_DEAL" });
+  if (exceeds(platformToday, price, rules.launchCaps.perDay)) reasons.push({ code: "OVER_LAUNCH_CAP_DAY" });
+  return decide(reasons);
+}
+
+/* ---- May this payout be sent without a person? ---- */
+
+export interface PayoutReviewInputs {
+  readonly amount: Money;
+  /** True when a risk rule, a name mismatch or screening has flagged the payout or the person. */
+  readonly flagged: boolean;
+}
+
+export type PayoutReason = "CURRENCY_MISMATCH" | "FLAGGED" | "OVER_APPROVAL_THRESHOLD" | "OVER_DELAY_THRESHOLD";
+
+export interface PayoutDecision extends Decision<"payout_review", PayoutReviewInputs, PayoutReason> {
+  /** Hours to wait before sending. Zero when no delay applies. */
+  readonly delayHours: number;
+}
+
+/**
+ * allow: the payout may be submitted, after `delayHours`.
+ * review: it must wait for a person's approval (the payout machine's AWAITING_APPROVAL).
+ */
+export function reviewPayout(rules: RuleSet, inputs: PayoutReviewInputs): PayoutDecision {
+  const { amount, flagged } = inputs;
+  const reasons: PayoutReason[] = [];
+  if (amount.currency !== rules.currency) reasons.push("CURRENCY_MISMATCH");
+  if (flagged) reasons.push("FLAGGED");
+  if (amount.amount > rules.review.payoutApprovalAbove) reasons.push("OVER_APPROVAL_THRESHOLD");
+  const needsPerson = reasons.length > 0;
+
+  const delayed = amount.amount > rules.review.payoutDelayAbove;
+  if (delayed) reasons.push("OVER_DELAY_THRESHOLD");
+
+  return {
+    kind: "payout_review",
+    ruleSetVersion: rules.version,
+    outcome: needsPerson ? "review" : "allow",
+    reasons,
+    inputs,
+    delayHours: delayed ? rules.review.payoutDelayHours : 0,
+  };
+}
+
+/* ---- The checking time ended. May the deal be accepted automatically? ---- */
+
+export interface InspectionElapsedInputs {
+  readonly category: Category;
+  readonly deal: DealState;
+  readonly holding: HoldingState;
+  readonly inspectionEndsAt: number;
+  readonly now: number;
+  readonly flagged: boolean;
+}
+
+export type InspectionReason = "NOT_INSPECTING" | "HOLDING_NOT_FUNDED" | "TOO_EARLY" | "AUTO_RELEASE_OFF" | "FLAGGED";
+
+export type InspectionDecision = Decision<"inspection_elapsed", InspectionElapsedInputs, InspectionReason>;
+
+/**
+ * allow: the deal may take `inspection_elapsed` and its money may be released.
+ * deny: it is not time, or the deal or its money is not in the right state (for example frozen by a dispute).
+ * review: the time is up, but this category or this case needs a person.
+ */
+export function decideInspectionElapsed(rules: RuleSet, inputs: InspectionElapsedInputs): InspectionDecision {
+  const refusals: InspectionReason[] = [];
+  if (inputs.deal !== "INSPECTING") refusals.push("NOT_INSPECTING");
+  if (inputs.holding !== "FUNDED") refusals.push("HOLDING_NOT_FUNDED");
+  if (inputs.now < inputs.inspectionEndsAt) refusals.push("TOO_EARLY");
+
+  const doubts: InspectionReason[] = [];
+  if (!rules.timers.autoRelease[inputs.category]) doubts.push("AUTO_RELEASE_OFF");
+  if (inputs.flagged) doubts.push("FLAGGED");
+
+  let outcome: Outcome = "allow";
+  if (doubts.length > 0) outcome = "review";
+  if (refusals.length > 0) outcome = "deny";
+  return { kind: "inspection_elapsed", ruleSetVersion: rules.version, outcome, reasons: [...refusals, ...doubts], inputs };
+}
+
+/* ---- The correct handover code was entered. What happens next? ---- */
+
+export interface HandoverInputs {
+  readonly deal: DealState;
+  readonly holding: HoldingState;
+  readonly flagged: boolean;
+}
+
+export type HandoverReason = "NOT_ACTIVE" | "HOLDING_NOT_FUNDED" | "FLAGGED_SO_INSPECT";
+
+export interface HandoverDecision extends Decision<"handover_code", HandoverInputs, HandoverReason> {
+  /** The deal event to apply: accept at once, or mark delivered and start the checking time. Null when denied. */
+  readonly event: Extract<DealEvent, "handover_accept" | "deliver"> | null;
+}
+
+/** A correct code releases at once only when the rule set says so and nothing is flagged. Otherwise the checking time starts. */
+export function decideHandover(rules: RuleSet, inputs: HandoverInputs): HandoverDecision {
+  const base = { kind: "handover_code", ruleSetVersion: rules.version, inputs } as const;
+  const refusals: HandoverReason[] = [];
+  if (inputs.deal !== "ACTIVE") refusals.push("NOT_ACTIVE");
+  if (inputs.holding !== "FUNDED") refusals.push("HOLDING_NOT_FUNDED");
+  if (refusals.length > 0) return { ...base, outcome: "deny", reasons: refusals, event: null };
+
+  if (!rules.timers.handoverReleasesAtOnce) return { ...base, outcome: "allow", reasons: [], event: "deliver" };
+  if (inputs.flagged) return { ...base, outcome: "allow", reasons: ["FLAGGED_SO_INSPECT"], event: "deliver" };
+  return { ...base, outcome: "allow", reasons: [], event: "handover_accept" };
+}
+
+/* ---- Timers ---- */
+
+export const HOUR_MS = 3_600_000;
+
+export function hoursAfter(at: number, hours: number): number {
+  return at + hours * HOUR_MS;
+}
+
+/** Whether the two sides may agree this checking time. */
+export function inspectionHoursAllowed(rules: RuleSet, hours: number): boolean {
+  return Number.isInteger(hours) && hours >= rules.timers.inspection.minHours && hours <= rules.timers.inspection.maxHours;
+}
+
+/** When a proposal sent at `proposedAt` expires if not accepted by both. */
+export function acceptanceDeadline(rules: RuleSet, proposedAt: number): number {
+  return hoursAfter(proposedAt, rules.timers.acceptanceHours);
+}
+
+/** When an agreed deal expires if the buyer has not paid in full. */
+export function fundingDeadline(rules: RuleSet, agreedAt: number): number {
+  return hoursAfter(agreedAt, rules.timers.fundingHours);
+}
+
+/** When a dispute opened at `openedAt` goes to a case handler if the two sides have not settled. */
+export function negotiationDeadline(rules: RuleSet, openedAt: number): number {
+  return hoursAfter(openedAt, rules.dispute.negotiationHours);
+}
+
+/** When the right to appeal a decision made at `decidedAt` ends, or null when the rule set allows no appeal. */
+export function appealDeadline(rules: RuleSet, decidedAt: number): number | null {
+  return rules.dispute.appealAllowed ? hoursAfter(decidedAt, rules.dispute.appealHours) : null;
+}
+
+/* ---- Storing a decision ---- */
+
+/** A JSON-safe copy of a decision record. Santim amounts become decimal strings, because JSON has no bigint. */
+export function toStorable(value: unknown): unknown {
+  if (typeof value === "bigint") return value.toString();
+  if (Array.isArray(value)) return value.map(toStorable);
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, toStorable(inner)]));
+  }
+  return value;
+}
