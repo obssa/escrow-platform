@@ -202,6 +202,16 @@ describe("who may do what", () => {
     expect((await call("GET", `/v1/deals/${dealId}`, { user: buyer })).body.state).toBe("AGREED");
   });
 
+  it("either side cancels a deal not yet paid, once; a stranger cannot", async () => {
+    const { dealId, buyer, seller } = await agreedOverHttp();
+    expect((await call("POST", `/v1/deals/${dealId}/cancel`, { user: kit.person(), key: key() })).status).toBe(404);
+    expect((await call("POST", `/v1/deals/${dealId}/cancel`, { user: seller })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+    const cancelled = await call("POST", `/v1/deals/${dealId}/cancel`, { user: seller, key: key() });
+    expect([cancelled.status, cancelled.body.state]).toEqual([200, "CANCELLED"]);
+    const again = await call("POST", `/v1/deals/${dealId}/cancel`, { user: buyer, key: key() });
+    expect([again.status, again.body.code]).toEqual([409, "NOT_CANCELLABLE"]);
+  });
+
   it("staff endpoints need a staff member with the right role", async () => {
     const { dealId } = await agreedOverHttp();
     const url = `/v1/staff/deals/${dealId}/agreement`;

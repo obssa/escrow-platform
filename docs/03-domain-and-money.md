@@ -333,6 +333,25 @@ An agreed deal past its time to pay cannot be brought back by changing its terms
 
 How long the provider's checkout stays open after its expiry time decides the right grace time **[Verify]**.
 
+### 4.5 Cancelling (before payment built; by agreement next)
+
+The code is `apps/api/src/deals/cancel-flow.ts`; the decision is `decideCancel` in `packages/domain/src/decisions.ts`. Endpoint: `POST /v1/deals/{id}/cancel`.
+
+| Deal       | Who may cancel           | What happens                                                                                     |
+| ---------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `PROPOSED` | Either side, alone       | The deal is `CANCELLED`. Nothing was paid                                                        |
+| `AGREED`   | Either side, alone       | As above, once the provider has been asked about every payment in progress (below)               |
+| `ACTIVE`   | Both sides, by agreement | Refused for one side alone (`NEEDS_BOTH_SIDES`). Cancelling by agreement refunds the buyer: next |
+| Later      | Nobody                   | `NOT_CANCELLABLE`. After delivery, a problem is a return or a dispute                            |
+
+1. Before an agreed deal is cancelled, every payment of it still in progress is settled with the provider, outside any transaction. A buyer who has paid gets the deal, even if the provider's message was lost: the deal is then active, and one side alone can no longer cancel it.
+2. While the provider cannot say whether the buyer paid (no answer, or an answer that cannot be right), the deal is not cancelled (`PROVIDER_UNANSWERED`); the person tries again.
+3. A payment the provider still shows as in progress does not stop the cancel. A payment stays open until the time to pay ends, which can be days, so waiting for it would let an abandoned payment block the cancel. It is closed on our side (`DEAL_CANCELLED`) and watched for three days like an expired deal's (section 4.4): paid after all, it is recorded as owed back and sent back automatically (section 4.3), with the provider's charge borne by the platform.
+4. A payment started after the provider was asked is never closed unasked: the cancel is refused (`PAYMENT_JUST_STARTED`) and the next try settles it first.
+5. Under the deal's lock: the open payments close, the empty holding closes, the deal becomes `CANCELLED` with the side that cancelled in the deal's history, a decision record (`deal_cancel`) is kept, and a message is queued so the other side can be told. A cancelled deal no longer counts against anyone's limits.
+
+The request carries an idempotency key, so a repeated tap cancels once. A payment and a cancel at the same moment are serialised by the deal's lock: the deal ends up active, or cancelled with any late money owed back, never both. Tests cover each row and that race.
+
 ## 5. Rules engine
 
 Limits, fees and timers are data, not code. A **rule set** is a versioned, dated table. A deal stores the rule set version it was created under and keeps it for its whole life.
@@ -387,6 +406,7 @@ Each automatic choice is made by a pure function of its inputs and one rule set.
 | `platform_daily_cap` | Is the platform still within its daily cap, this deal included? Checked exactly, last           | allow (a refusal rolls back) |
 | `unmatched_return`   | Money that could not fund its deal: how much goes back?                                         | allow                        |
 | `deal_expiry`        | Has the time to accept or to pay run out, with no payment that may still arrive?                | allow, deny                  |
+| `deal_cancel`        | May this side cancel the deal alone, now?                                                       | allow, deny                  |
 
 A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
 

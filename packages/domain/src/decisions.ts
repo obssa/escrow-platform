@@ -275,6 +275,49 @@ export function decideExpiry(rules: RuleSet, inputs: ExpiryInputs): ExpiryDecisi
   return decide(null);
 }
 
+/* ---- May one side cancel a deal before it is paid? ---- */
+
+export interface CancelInputs {
+  readonly deal: DealState;
+  readonly side: "buyer" | "seller";
+  /** As for expiry: what the provider said, just before, about the deal's payments still in progress. */
+  readonly openPayments: "none" | "pending" | "unanswered";
+}
+
+export type CancelReason =
+  /** The money is held: cancelling now needs both sides (cancelling by agreement), or a dispute. */
+  | "NEEDS_BOTH_SIDES"
+  /** Delivered, finished, or already closed. */
+  | "NOT_CANCELLABLE"
+  /** The provider could not say whether the buyer has paid. Asked again on the next try. */
+  | "PROVIDER_UNANSWERED";
+
+export interface CancelDecision extends Decision<"deal_cancel", CancelInputs, CancelReason> {
+  /** The deal's state machine event to apply when the outcome is "allow". */
+  readonly event: "cancel" | null;
+}
+
+/**
+ * Either side may cancel a deal until it is paid (docs/03, section 4.5). Nothing is held, so nothing moves. The
+ * provider is asked about every payment still in progress first: a buyer who has paid gets the deal, not a refund.
+ * One the provider still shows as in progress is closed on our side and watched, and if it is paid after all the
+ * money goes back automatically, as for an expired deal. While the provider cannot say, the deal is not cancelled.
+ */
+export function decideCancel(rules: RuleSet, inputs: CancelInputs): CancelDecision {
+  const decide = (reason: CancelReason | null): CancelDecision => ({
+    kind: "deal_cancel",
+    ruleSetVersion: rules.version,
+    outcome: reason === null ? "allow" : "deny",
+    reasons: reason === null ? [] : [reason],
+    inputs,
+    event: reason === null ? "cancel" : null,
+  });
+  if (inputs.deal === "ACTIVE") return decide("NEEDS_BOTH_SIDES");
+  if (inputs.deal !== "PROPOSED" && inputs.deal !== "AGREED") return decide("NOT_CANCELLABLE");
+  if (inputs.deal === "AGREED" && inputs.openPayments === "unanswered") return decide("PROVIDER_UNANSWERED");
+  return decide(null);
+}
+
 /* ---- Money that could not be used for its deal. How much goes back? ---- */
 
 export type ReturnReason = "AMOUNT_MISMATCH" | "DEAL_NOT_WAITING_FOR_MONEY" | "LATE_SUCCESS";

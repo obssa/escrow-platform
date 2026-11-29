@@ -2,6 +2,7 @@ import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
+import { cancelDeal } from "../deals/cancel-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
 import { liftRefundHold, requeueRefund, resolveRefundHoldAsMade } from "../deals/refund-flow.js";
@@ -174,6 +175,14 @@ export const routes: readonly Route[] = [
           ...(call.body as z.infer<typeof changeTermsBody>),
         }),
       ),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/cancel",
+    summary: "Either side cancels a deal that is not paid yet. Once the money is held, cancelling needs both sides.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) => answer(await cancelDeal(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
   },
   {
     method: "POST",
