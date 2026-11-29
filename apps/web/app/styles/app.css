@@ -523,3 +523,23 @@ legend {
 .fold[open] > summary {
   margin-bottom: var(--space-3);
 }
+
+/* A person's own words in a dispute or a decision. */
+.statement {
+  margin: var(--space-3) 0;
+  padding: var(--space-3) var(--space-4);
+  border-left: 3px solid var(--border-strong);
+  background: var(--surface-2);
+  white-space: pre-wrap;
+}
+
+/* A step inside the dispute card: an offer, a proposal, the decision. */
+.offer {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.offer > h3 {
+  margin-top: 0;
+}
