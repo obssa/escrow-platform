@@ -1,0 +1,402 @@
+import { KEY_POINTS } from "@escrow/domain";
+import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createKit, START, terms, value } from "../../test/kit.js";
+import { getDeal } from "../deals/agreement-flow.js";
+import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
+import { acceptDelivery, markDelivered } from "../deals/release-flow.js";
+import { testAuthenticator } from "../http/auth.js";
+import { buildServer } from "../http/server.js";
+import { allMigrations } from "../platform/migrations.js";
+import { type Config, readConfig } from "./config.js";
+import { createSandbox } from "./sandbox.js";
+import { connect, type Reporter, type Running, start } from "./start.js";
+import { round, runWorker, sleep } from "./worker-loop.js";
+
+describe("configuration", () => {
+  const url = "postgres://app:secret@127.0.0.1:5432/escrow";
+
+  it("needs only the database address and fills in safe defaults", () => {
+    expect(readConfig({ DATABASE_URL: url })).toEqual({
+      ok: true,
+      value: { databaseUrl: url, migrationDatabaseUrl: null, host: "127.0.0.1", port: 8080, mode: "test", workerIntervalMs: 1_000, poolSize: 10 },
+    });
+  });
+
+  it("reads every setting", () => {
+    const config = readConfig({
+      DATABASE_URL: url,
+      MIGRATION_DATABASE_URL: "postgresql://owner@db/escrow",
+      HOST: "0.0.0.0",
+      PORT: "9090",
+      MODE: "test",
+      WORKER_INTERVAL_MS: "250",
+      DATABASE_POOL_SIZE: "25",
+    });
+    expect(config).toEqual({
+      ok: true,
+      value: {
+        databaseUrl: url,
+        migrationDatabaseUrl: "postgresql://owner@db/escrow",
+        host: "0.0.0.0",
+        port: 9090,
+        mode: "test",
+        workerIntervalMs: 250,
+        poolSize: 25,
+      },
+    });
+  });
+
+  it("says exactly what is wrong", () => {
+    const problems = (env: Record<string, string>): readonly string[] => {
+      const config = readConfig(env);
+      return config.ok ? [] : config.error;
+    };
+    expect(problems({})[0]).toContain("DATABASE_URL");
+    expect(problems({ DATABASE_URL: "mysql://x" })).toEqual(["DATABASE_URL: must be a postgres:// address"]);
+    expect(problems({ DATABASE_URL: url, MIGRATION_DATABASE_URL: "nope" })).toEqual(["MIGRATION_DATABASE_URL: must be a postgres:// address"]);
+    expect(problems({ DATABASE_URL: url, PORT: "70000" })[0]).toContain("PORT");
+    expect(problems({ DATABASE_URL: url, PORT: "eighty" })[0]).toContain("PORT");
+    expect(problems({ DATABASE_URL: url, WORKER_INTERVAL_MS: "1" })[0]).toContain("WORKER_INTERVAL_MS");
+    expect(problems({ DATABASE_URL: url, MODE: "production" })[0]).toContain("MODE");
+  });
+
+  it("cannot be started in live mode", () => {
+    expect(readConfig({ DATABASE_URL: url, MODE: "live" })).toEqual({
+      ok: false,
+      error: ["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."],
+    });
+  });
+});
+
+describe("the worker", () => {
+  let db: TestDatabase;
+  const kit = createKit(() => db);
+  const { sim, clock, context, active, key } = kit;
+  const pass = { limit: 50, leaseSeconds: 60, retrySeconds: 0 };
+  const errors: [string, unknown][] = [];
+  const onError = (step: string, error: unknown): void => void errors.push([step, error]);
+  const pump = async (): Promise<void> => {
+    sim.processOutgoing();
+    for (const callback of sim.takeDueCallbacks()) await receiveProviderCallback(context(), callback.rawBody, callback.headers);
+  };
+  const stateOf = async (dealId: string, userId: string): Promise<string> => value(await getDeal(context(), { userId }, dealId)).state;
+
+  beforeAll(async () => {
+    db = await freshDatabase({ migrations: allMigrations() });
+  });
+  afterAll(async () => {
+    await db.close();
+  });
+  beforeEach(() => {
+    clock.now = START;
+    errors.length = 0;
+    Object.assign(sim.faults, { callback: "normal", transfers: "succeed", outages: 0, outageAfterEffect: false });
+  });
+
+  /** A deal the buyer has accepted, with its payout waiting to be sent. */
+  async function accepted() {
+    const deal = await active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    return deal;
+  }
+
+  it("a few rounds take an accepted deal to completed with nobody doing anything", async () => {
+    const { deal, buyer } = await accepted();
+    for (let n = 0; n < 3; n += 1) await round(context(), { pass, onError, beforeRound: pump }, false);
+    expect(await stateOf(deal.id, buyer)).toBe("COMPLETED");
+    expect(errors).toEqual([]);
+  });
+
+  it("a step that fails is reported and does not stop the other steps", async () => {
+    const { deal } = await accepted();
+    await round(context(), { pass, onError, beforeRound: () => Promise.reject(new Error("provider pump broke")) }, false);
+    expect(errors.map(([step]) => step)).toEqual(["before_round"]);
+    // The payout was still sent in that same round.
+    const payout = await db.app.query("SELECT state FROM app.payouts WHERE deal_id = $1", [deal.id]);
+    expect(payout.rows[0].state).toBe("SUBMITTED");
+  });
+
+  it("asks the provider about open payments only in a polling round", async () => {
+    const { deal, buyer } = await kit.agreed();
+    const payment = value(await startPayment(context(), { userId: buyer }, deal.id));
+    sim.faults.callback = "lost";
+    sim.customerPays(payment.paymentId);
+    await round(context(), { pass, onError }, false);
+    expect(await stateOf(deal.id, buyer)).toBe("AGREED");
+    await round(context(), { pass, onError }, true);
+    expect(await stateOf(deal.id, buyer)).toBe("ACTIVE");
+  });
+
+  it("runs rounds until it is told to stop, resting between them and polling every so many rounds", async () => {
+    const stopping = new AbortController();
+    const rests: number[] = [];
+    let polls = 0;
+    const counted = new Proxy(sim, {
+      get(target, property) {
+        if (property === "verifyCollection") {
+          return (reference: string) => {
+            polls += 1;
+            return target.verifyCollection(reference);
+          };
+        }
+        const member: unknown = Reflect.get(target, property, target);
+        return typeof member === "function" ? member.bind(target) : member;
+      },
+    });
+    const counting = context({ provider: counted });
+    // One payment that stays open, so every polling round asks about it once.
+    const { deal, buyer } = await kit.agreed();
+    await db.owner.query("UPDATE app.payments SET state = 'FAILED', result = NULL WHERE state IN ('CREATED', 'PENDING')");
+    value(await startPayment(context(), { userId: buyer }, deal.id));
+
+    const rounds = await runWorker(counting, {
+      pass,
+      intervalMs: 500,
+      pollEveryRounds: 2,
+      signal: stopping.signal,
+      onError,
+      sleep: (ms) => {
+        rests.push(ms);
+        if (rests.length === 4) stopping.abort();
+        return Promise.resolve();
+      },
+    });
+    expect(rounds).toBe(4);
+    expect(rests).toEqual([500, 500, 500, 500]);
+    // Rounds 1 and 3 polled.
+    expect(polls).toBe(2);
+    expect(errors).toEqual([]);
+  });
+
+  it("does nothing at all when it is already told to stop", async () => {
+    const stopped = new AbortController();
+    stopped.abort();
+    expect(await runWorker(context(), { pass, intervalMs: 1, pollEveryRounds: 1, signal: stopped.signal, onError })).toBe(0);
+  });
+
+  it("rests for the given time, or less when told to stop", async () => {
+    const never = new AbortController();
+    const began = Date.now();
+    await sleep(30, never.signal);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(25);
+
+    const soon = new AbortController();
+    setTimeout(() => soon.abort(), 10);
+    const early = Date.now();
+    await sleep(5_000, soon.signal);
+    expect(Date.now() - early).toBeLessThan(1_000);
+
+    await sleep(5_000, soon.signal);
+    expect(Date.now() - early).toBeLessThan(1_000);
+  });
+});
+
+describe("the running service in test mode", () => {
+  let db: TestDatabase;
+  let running: Running;
+  const reported: { info: [string, unknown][]; errors: [string, unknown][] } = { info: [], errors: [] };
+  const reporter: Reporter = {
+    info: (event, details) => void reported.info.push([event, details]),
+    error: (where, error) => void reported.errors.push([where, error]),
+  };
+  let serial = 0;
+  const key = (): string => `e2e-${++serial}`;
+  const person = (): string => `person_${++serial}`;
+
+  async function http(method: string, path: string, options: { user?: string; key?: string; body?: unknown } = {}) {
+    const headers: Record<string, string> = {};
+    if (options.user !== undefined) headers["x-test-user"] = options.user;
+    if (options.key !== undefined) headers["idempotency-key"] = options.key;
+    if (options.body !== undefined) headers["content-type"] = "application/json";
+    const response = await fetch(`${running.url}${path}`, { method, headers, ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }) });
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  }
+
+  /** Waits for the worker to bring a deal to a state. */
+  async function until(dealId: string, user: string, state: string): Promise<void> {
+    const deadline = Date.now() + 15_000;
+    while (Date.now() < deadline) {
+      if ((await http("GET", `/v1/deals/${dealId}`, { user })).body["state"] === state) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`the deal did not reach ${state} in time`);
+  }
+
+  async function agreedDeal() {
+    const buyer = person();
+    const seller = person();
+    const future = { ...terms(), delivery: { method: "shipped" as const, deadline: Date.now() + 7 * 86_400_000 } };
+    const created = await http("POST", "/v1/deals", { user: buyer, key: key(), body: { side: "buyer", counterpartyId: seller, terms: future } });
+    const dealId = created.body["id"] as string;
+    for (const point of KEY_POINTS) await http("POST", `/v1/deals/${dealId}/key-points/${point}/confirm`, { user: seller, key: key() });
+    await http("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key() });
+    const payment = await http("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    return { buyer, seller, dealId, paymentId: payment.body["paymentId"] as string, created };
+  }
+
+  beforeAll(async () => {
+    db = await freshDatabase({ migrated: false });
+    const config: Config = {
+      databaseUrl: db.appUri,
+      migrationDatabaseUrl: db.ownerUri,
+      host: "127.0.0.1",
+      port: 0,
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 5,
+    };
+    running = await start(config, reporter);
+  });
+  afterAll(async () => {
+    await running.stop();
+    await db.close();
+  });
+
+  it("migrates the database, listens, and says so", () => {
+    expect(running.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(reported.info).toEqual([
+      ["migrated", { applied: allMigrations().length }],
+      ["listening", { url: running.url, mode: "test" }],
+    ]);
+  });
+
+  it("one deal over real HTTP, with the worker doing the rest", async () => {
+    const { buyer, seller, dealId, paymentId, created } = await agreedDeal();
+    expect(created.status).toBe(201);
+
+    expect(await http("POST", `/v1/test/payments/${paymentId}/pay`, { user: buyer })).toEqual({ status: 200, body: { state: "succeeded" } });
+    await until(dealId, buyer, "ACTIVE");
+
+    expect((await http("POST", `/v1/deals/${dealId}/deliver`, { user: seller, key: key() })).body["state"]).toBe("INSPECTING");
+    expect((await http("POST", `/v1/deals/${dealId}/accept-delivery`, { user: buyer, key: key() })).body["state"]).toBe("ACCEPTED");
+    await until(dealId, seller, "COMPLETED");
+
+    const payout = await db.app.query("SELECT state FROM app.payouts WHERE deal_id = $1", [dealId]);
+    expect(payout.rows).toEqual([{ state: "CONFIRMED" }]);
+    expect(reported.errors).toEqual([]);
+  });
+
+  it("the test helpers play the customer's part: paying twice, the wrong amount, giving up", async () => {
+    const twice = await agreedDeal();
+    await http("POST", `/v1/test/payments/${twice.paymentId}/pay`, { user: twice.buyer });
+    const again = await http("POST", `/v1/test/payments/${twice.paymentId}/pay`, { user: twice.buyer });
+    expect(again).toEqual({
+      status: 409,
+      body: {
+        type: "urn:escrow:problem:test_action_refused",
+        title: "The simulated provider refused this",
+        status: 409,
+        code: "TEST_ACTION_REFUSED",
+        reason: "the payment is succeeded",
+      },
+    });
+
+    const wrong = await agreedDeal();
+    const short = await http("POST", `/v1/test/payments/${wrong.paymentId}/pay-amount`, {
+      user: wrong.buyer,
+      body: { amount: { amount: "500", currency: "ETB" } },
+    });
+    expect(short.status).toBe(200);
+    const deadline = Date.now() + 15_000;
+    let payment = { state: "", result: "" };
+    while (Date.now() < deadline && payment.result !== "unmatched") {
+      payment = (await db.app.query("SELECT state, result FROM app.payments WHERE id = $1", [wrong.paymentId])).rows[0];
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(payment).toEqual({ state: "SUCCEEDED", result: "unmatched" });
+    expect((await http("GET", `/v1/deals/${wrong.dealId}`, { user: wrong.buyer })).body["state"]).toBe("AGREED");
+
+    const gaveUp = await agreedDeal();
+    expect((await http("POST", `/v1/test/payments/${gaveUp.paymentId}/fail`, { user: gaveUp.buyer })).body).toEqual({ state: "failed" });
+    expect((await http("POST", "/v1/test/payments/no-such-payment/pay", { user: gaveUp.buyer })).status).toBe(404);
+    expect((await http("POST", `/v1/test/payments/${gaveUp.paymentId}/pay`)).status).toBe(401);
+  });
+
+  it("in the sandbox any well-formed id is a verified person, and anything else is nobody", async () => {
+    const sandbox = createSandbox(() => 0);
+    expect(await sandbox.parties.levelOf("person_1")).toBe("L2");
+    expect(await sandbox.parties.levelOf("not a person!")).toBeNull();
+    expect(await sandbox.destinations.payoutDestinationOf("person_1")).toEqual({
+      kind: "bank",
+      institution: "sandbox-bank",
+      accountNumber: "SBX-person_1",
+      accountName: "person_1",
+    });
+    expect(await sandbox.destinations.payoutDestinationOf("")).toBeNull();
+    const unknown = await http("POST", "/v1/deals", { user: person(), key: key(), body: { side: "buyer", counterpartyId: "not a person!", terms: terms() } });
+    expect([unknown.status, unknown.body["code"]]).toEqual([422, "UNKNOWN_PARTY"]);
+  });
+
+  it("the test helpers cannot exist in live mode", () => {
+    const sandbox = createSandbox(() => 0);
+    const kit = createKit(() => db);
+    const live = { modes: ["live"] as const, user: () => Promise.resolve(null), staff: () => Promise.resolve(null) };
+    expect(() => buildServer({ ctx: kit.context({ mode: "live" }), auth: live, testRoutes: sandbox.routes })).toThrow(
+      "test routes must not be used in live mode",
+    );
+    expect(() => buildServer({ ctx: kit.context({ mode: "live" }), auth: testAuthenticator(), testRoutes: sandbox.routes })).toThrow(
+      "must not be used in live mode",
+    );
+  });
+
+  it("reports trouble, keeps running, and recovers when the trouble ends", async () => {
+    const config: Config = { databaseUrl: db.appUri, migrationDatabaseUrl: null, host: "127.0.0.1", port: 0, mode: "test", workerIntervalMs: 20, poolSize: 2 };
+    const seen = new Set<string>();
+    const service = await start(config, { info: () => {}, error: (where) => void seen.add(where) });
+    const wait = async (where: string): Promise<void> => {
+      const deadline = Date.now() + 15_000;
+      while (!seen.has(where) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect([...seen]).toContain(where);
+    };
+    const propose = () =>
+      fetch(`${service.url}/v1/deals`, {
+        method: "POST",
+        headers: { "x-test-user": person(), "idempotency-key": key(), "content-type": "application/json" },
+        body: JSON.stringify({
+          side: "buyer",
+          counterpartyId: person(),
+          terms: { ...terms(), delivery: { method: "shipped", deadline: Date.now() + 86_400_000 } },
+        }),
+      });
+    try {
+      // A table the service needs disappears, as after a bad migration.
+      await db.owner.query("ALTER TABLE app.deals RENAME TO deals_gone");
+      const failed = await propose();
+      expect(failed.status).toBe(500);
+      expect(await failed.json()).toMatchObject({ code: "INTERNAL" });
+      await wait("request");
+      await wait("worker.elapsed_inspections");
+      expect([...seen].every((where) => where === "request" || where.startsWith("worker."))).toBe(true);
+      await db.owner.query("ALTER TABLE app.deals_gone RENAME TO deals");
+
+      // It is still up, and working again.
+      expect((await propose()).status).toBe(201);
+      expect((await fetch(`${service.url}/readyz`)).status).toBe(200);
+    } finally {
+      await db.owner.query("ALTER TABLE IF EXISTS app.deals_gone RENAME TO deals");
+      await service.stop();
+    }
+  });
+
+  it("reports a database connection that breaks while idle instead of crashing", async () => {
+    const seen: [string, unknown][] = [];
+    const pool = connect({ databaseUrl: db.appUri, poolSize: 1 }, { info: () => {}, error: (where, error) => void seen.push([where, error]) });
+    const lost = new Error("terminating connection due to administrator command");
+    pool.emit("error", lost);
+    expect(seen).toEqual([["database_pool", lost]]);
+    expect((await pool.query("SELECT 1 AS up")).rows).toEqual([{ up: 1 }]);
+    await pool.end();
+  });
+
+  it("starts again on a database that is already migrated, without the owner's login, and stops cleanly", async () => {
+    const config: Config = { databaseUrl: db.appUri, migrationDatabaseUrl: null, host: "127.0.0.1", port: 0, mode: "test", workerIntervalMs: 20, poolSize: 2 };
+    const events: string[] = [];
+    const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });
+    expect((await fetch(`${second.url}/readyz`)).status).toBe(200);
+    await second.stop();
+    expect(events).toEqual(["listening", "stopped"]);
+    await expect(fetch(`${second.url}/healthz`)).rejects.toThrow();
+  });
+});

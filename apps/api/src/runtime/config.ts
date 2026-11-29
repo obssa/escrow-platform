@@ -1,0 +1,50 @@
+import { err, ok, type Result } from "@escrow/domain";
+import { z } from "zod";
+
+/**
+ * Configuration, read from environment variables and checked once at start-up.
+ * A wrong or missing value stops the process with a clear message instead of failing later.
+ */
+
+const schema = z.object({
+  /** The application's own database login. It can only do what the application role is allowed to do. */
+  DATABASE_URL: z.string().regex(/^postgres(ql)?:\/\//, "must be a postgres:// address"),
+  /** Optional. When set, pending migrations are applied at start-up using this login, which must own the tables. */
+  MIGRATION_DATABASE_URL: z
+    .string()
+    .regex(/^postgres(ql)?:\/\//, "must be a postgres:// address")
+    .optional(),
+  HOST: z.string().min(1).default("127.0.0.1"),
+  PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
+  MODE: z.enum(["test", "live"]).default("test"),
+  /** How long the background worker rests between passes, in milliseconds. */
+  WORKER_INTERVAL_MS: z.coerce.number().int().min(10).max(60_000).default(1_000),
+  DATABASE_POOL_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+});
+
+export interface Config {
+  readonly databaseUrl: string;
+  readonly migrationDatabaseUrl: string | null;
+  readonly host: string;
+  readonly port: number;
+  readonly mode: "test";
+  readonly workerIntervalMs: number;
+  readonly poolSize: number;
+}
+
+export function readConfig(env: Readonly<Record<string, string | undefined>>): Result<Config, readonly string[]> {
+  const parsed = schema.safeParse(env);
+  if (!parsed.success) return err(parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`));
+  const value = parsed.data;
+  // Real money needs real sign-in and a real payment provider. Neither exists yet, so live mode cannot be started at all.
+  if (value.MODE !== "test") return err(["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."]);
+  return ok({
+    databaseUrl: value.DATABASE_URL,
+    migrationDatabaseUrl: value.MIGRATION_DATABASE_URL ?? null,
+    host: value.HOST,
+    port: value.PORT,
+    mode: value.MODE,
+    workerIntervalMs: value.WORKER_INTERVAL_MS,
+    poolSize: value.DATABASE_POOL_SIZE,
+  });
+}

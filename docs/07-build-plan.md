@@ -42,7 +42,7 @@ Each release ends with something that works and a gate that must pass before the
 | 8   | Technical tests: durable workflows, front-end framework; each ends in a decision record                                                                     | Not started |
 | 9   | First real screens from the prototype's tokens; race tests; first load run                                                                                  | Not started |
 
-Known gaps after step 7, to be closed in later steps: sending unmatched money back; expiry of unanswered and unpaid deals; requeueing a payout after a person has looked at it; the handover code; refunds; disputes; real sign-in; the process that starts the server and schedules the worker.
+Known gaps after step 7, to be closed in later steps: sending unmatched money back; expiry of unanswered and unpaid deals; requeueing a payout after a person has looked at it; the handover code; refunds; disputes; real sign-in; a production build. The service can be started and tried in test mode (`pnpm sandbox`, see the README).
 
 Open dependency findings (29 Nov 2026): two of moderate severity, both in `glob` and `minimatch` as pulled in by the test-only tool `testcontainers`. They are not in anything that ships. CI fails on findings of high severity or above.
 

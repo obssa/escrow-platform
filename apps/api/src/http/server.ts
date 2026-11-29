@@ -28,7 +28,7 @@ type Access =
   /** A payment provider, proven by the signature on the body. */
   | "provider";
 
-interface Call {
+export interface Call {
   readonly ctx: ReleaseContext;
   readonly params: Readonly<Record<string, string>>;
   readonly headers: RequestHeaders;
@@ -41,13 +41,13 @@ interface Call {
   readonly staff: Staff;
 }
 
-interface Response {
+export interface RouteResponse {
   readonly status: number;
   readonly body: Json;
   readonly replayed?: boolean;
 }
 
-interface Route {
+export interface Route {
   readonly method: "GET" | "POST" | "PUT";
   readonly path: string;
   readonly summary: string;
@@ -56,19 +56,19 @@ interface Route {
   /** True when the caller must send an Idempotency-Key header. */
   readonly idempotent?: boolean;
   readonly body?: z.ZodType;
-  handle(call: Call): Promise<Response>;
+  handle(call: Call): Promise<RouteResponse>;
 }
 
 type Failure = { readonly code: string } & Readonly<Record<string, unknown>>;
 
 /** A result from the deal code as a response: the value on success, a problem on failure. */
-function plain<T extends Json>(result: Result<T, Failure>, status = 200): Response {
+function plain<T extends Json>(result: Result<T, Failure>, status = 200): RouteResponse {
   if (!result.ok) throw new Refusal(result.error.code, result.error);
   return { status, body: result.value };
 }
 
 /** The same for an action that carries an idempotency key: a repeat is marked as such. */
-function answer<T extends Json>(result: Result<Answer<T>, Failure>, status = 200): Response {
+function answer<T extends Json>(result: Result<Answer<T>, Failure>, status = 200): RouteResponse {
   if (!result.ok) throw new Refusal(result.error.code, result.error);
   return { status, body: result.value.response, replayed: result.value.replayed };
 }
@@ -319,6 +319,8 @@ export function openApi(): Json {
 export interface ServerOptions {
   readonly ctx: ReleaseContext;
   readonly auth: Authenticator;
+  /** Extra endpoints that exist only in test mode, such as making the simulated customer pay. Not part of the API description. */
+  readonly testRoutes?: readonly Route[];
   /** Called with anything unexpected that was turned into a 500. Never called for an ordinary refusal. */
   readonly onError?: (error: unknown) => void;
 }
@@ -330,6 +332,7 @@ type PlainReply = { code(status: number): { type(contentType: string): { send(bo
 export function buildServer(options: ServerOptions): FastifyInstance {
   const { ctx, auth } = options;
   if (!auth.modes.includes(ctx.mode)) throw new Error(`this authenticator must not be used in ${ctx.mode} mode`);
+  if (options.testRoutes !== undefined && ctx.mode !== "test") throw new Error("test routes must not be used in live mode");
 
   const refuse = (reply: unknown, error: Failure): unknown => {
     const { status, body } = problem(error);
@@ -372,7 +375,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const description = openApi();
   app.get("/openapi.json", (_request, reply) => reply.send(description));
 
-  for (const route of routes) {
+  for (const route of [...routes, ...(options.testRoutes ?? [])]) {
     app.route({
       method: route.method,
       url: route.path,

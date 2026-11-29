@@ -7,13 +7,15 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts"
   },
   "dependencies": {
     "@escrow/domain": "workspace:*",
     "@escrow/ledger": "workspace:*",
     "@escrow/payments": "workspace:*",
     "fastify": "catalog:",
+    "pg": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
@@ -22,7 +24,7 @@
     "@types/pg": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "fast-check": "catalog:",
-    "pg": "catalog:",
+    "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

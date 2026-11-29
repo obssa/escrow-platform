@@ -1,0 +1,23 @@
+# Local development only. Starts the same PostgreSQL version the tests run against,
+# reachable from this computer and nowhere else. The passwords here protect nothing and
+# must never be used anywhere but on a developer's own machine.
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: escrow_owner
+      POSTGRES_PASSWORD: local-owner
+      POSTGRES_DB: escrow
+    ports:
+      - "127.0.0.1:54329:5432"
+    volumes:
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - escrow-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U escrow_owner -d escrow"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  escrow-postgres:
