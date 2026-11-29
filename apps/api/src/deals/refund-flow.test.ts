@@ -149,7 +149,7 @@ describe("money that could not fund its deal goes back", () => {
     const sent = await Promise.all(Array.from({ length: 10 }, () => sendRefund(context(), refundId)));
     // One sends at a time; the others find it being sent and wait, or send again under the same reference.
     expect(sent).toContain("submitted");
-    expect(sent.every((s) => s === "submitted" || s === "busy")).toBe(true);
+    expect(sent.every((s) => s === "submitted" || s === "busy" || s === "changed")).toBe(true);
     expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attempt: 1 });
     expect(await inTransit(refundId)).toBe(PAID);
 
