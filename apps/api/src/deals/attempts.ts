@@ -1,4 +1,4 @@
-import type { Money } from "@escrow/domain";
+import type { Mode, Money } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { confirmTransfer, type PaymentProvider, type TransferOutcome } from "@escrow/payments";
 import { TS } from "./agreement-flow.js";
@@ -26,7 +26,7 @@ export async function recordAttempt(tx: Queryable, kind: AttemptKind, ownerId: s
   );
 }
 
-/** A person requeued it under a new reference: the old one is given up, and watched. */
+/** A person requeued it under a new reference, or its failure was booked: the reference is given up, and watched. */
 export async function giveUpAttempt(tx: Queryable, kind: AttemptKind, reference: string, now: number): Promise<void> {
   await tx.query(`UPDATE app.transfer_attempts SET given_up_at = ${TS(3)}, watch_until = ${TS(4)} WHERE reference = $1 AND kind = $2 AND given_up_at IS NULL`, [
     reference,
@@ -43,14 +43,17 @@ export async function ownerOfGivenUp(db: Queryable, kind: AttemptKind, reference
 }
 
 /** Given-up references to ask about now, each in turn. */
-export async function watchedAttempts(db: Queryable, kind: AttemptKind, limit: number, now: number): Promise<string[]> {
+export async function watchedAttempts(db: Queryable, kind: AttemptKind, mode: Mode, limit: number, now: number): Promise<string[]> {
+  // Only this mode's: the owner's deal says which mode a reference belongs to.
+  const owners = kind === "payout" ? "app.payouts" : "app.refunds";
   const taken = await db.query(
     `UPDATE app.transfer_attempts SET watch_asked_at = clock_timestamp()
       WHERE reference IN (
-        SELECT reference FROM app.transfer_attempts WHERE kind = $1 AND watch_until > ${TS(3)}
-         ORDER BY watch_asked_at NULLS FIRST, reference LIMIT $2 FOR UPDATE SKIP LOCKED)
+        SELECT a.reference FROM app.transfer_attempts a JOIN ${owners} o ON o.id = a.owner_id JOIN app.deals d ON d.id = o.deal_id
+         WHERE a.kind = $1 AND a.watch_until > ${TS(3)} AND d.mode = $4
+         ORDER BY a.watch_asked_at NULLS FIRST, a.reference LIMIT $2 FOR UPDATE OF a SKIP LOCKED)
       RETURNING reference::text AS reference`,
-    [kind, limit, now],
+    [kind, limit, now, mode],
   );
   return (taken.rows as { reference: string }[]).map((row) => row.reference);
 }

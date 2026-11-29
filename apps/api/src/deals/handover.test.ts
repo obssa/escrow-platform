@@ -4,7 +4,7 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
-import { enterHandoverCode, HANDOVER_TRIES, issueHandoverCode } from "./handover-flow.js";
+import { enterHandoverCode, HANDOVER_CODES, HANDOVER_TRIES, issueHandoverCode } from "./handover-flow.js";
 
 /**
  * The handover code for in-person delivery (R2 step 5; docs/03, section 7).
@@ -150,5 +150,17 @@ describe("the handover code", () => {
     // The first deal's code entered on the second deal is just a wrong code there (unless the codes happen to match).
     const tried = value(await enter(second.deal.id, second.seller, a.code as string)).response;
     expect(typeof tried.accepted).toBe("boolean");
+  });
+});
+
+describe("review of #32: a limit on codes", () => {
+  it("the tenth code tells a person, and an eleventh is refused", async () => {
+    const { deal, buyer } = await active(inPerson);
+    for (let n = 1; n <= HANDOVER_CODES; n += 1) value(await issue(deal.id, buyer));
+    expect(
+      (await db.app.query("SELECT payload -> 'reasons' AS reasons FROM app.outbox WHERE topic = 'deal.review_needed' AND payload ->> 'dealId' = $1", [deal.id]))
+        .rows,
+    ).toEqual([{ reasons: ["MANY_HANDOVER_CODES"] }]);
+    expect(failure(await issue(deal.id, buyer))).toEqual({ code: "HANDOVER_CODES_EXHAUSTED" });
   });
 });

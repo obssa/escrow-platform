@@ -19,6 +19,9 @@ import { type ReleaseContext, type ReleaseError, recordReleaseDecision, releaseH
 /** Wrong tries allowed against one code before it is locked. */
 export const HANDOVER_TRIES = 5;
 
+/** Codes a buyer may ask for on one deal. The last one tells a person; more are refused. */
+export const HANDOVER_CODES = 10;
+
 export type HandoverError =
   | ReleaseError
   | { readonly code: "ONLY_THE_BUYER_GETS_THE_CODE" }
@@ -27,7 +30,9 @@ export type HandoverError =
   | { readonly code: "NOT_IN_PERSON" }
   | { readonly code: "NO_CODE_ISSUED" }
   /** Too many wrong tries. The buyer can ask for a new code. */
-  | { readonly code: "HANDOVER_LOCKED" };
+  | { readonly code: "HANDOVER_LOCKED" }
+  /** Too many codes asked for on this deal. A person looks at it. */
+  | { readonly code: "HANDOVER_CODES_EXHAUSTED" };
 
 /** The keyed hash of a code, for one deal: the same code for another deal gives another hash. */
 function hashOf(ctx: ReleaseContext, dealId: string, code: string): string {
@@ -69,6 +74,10 @@ export async function issueHandoverCode(
       if (side !== "buyer") return err({ code: "ONLY_THE_BUYER_GETS_THE_CODE" });
       if (deal.state !== "ACTIVE") return err({ code: "WRONG_STATE", state: deal.state });
       if (!(await inPerson(tx, deal))) return err({ code: "NOT_IN_PERSON" });
+      const issued = await tx.query("SELECT issued_count FROM app.handover_codes WHERE deal_id = $1 FOR UPDATE", [deal.id]);
+      const count = (issued.rows[0] as { issued_count: number } | undefined)?.issued_count ?? 0;
+      // A seller who locks the code again and again to wear the buyer down meets a limit; a person looks at it.
+      if (count >= HANDOVER_CODES) return err({ code: "HANDOVER_CODES_EXHAUSTED" });
       const now = ctx.now();
       const saved = await tx.query(
         `INSERT INTO app.handover_codes (deal_id, code_hash, issued_at, issued_count) VALUES ($1, $2, ${TS(3)}, 1)
@@ -78,6 +87,7 @@ export async function issueHandoverCode(
         [deal.id, hashOf(ctx, deal.id, code), now],
       );
       await recordEvent(tx, ctx, deal.id, "handover_code_issued", deal.state, deal.state, "buyer", actor.userId);
+      if (count + 1 === HANDOVER_CODES) await publish(tx, ctx.mode, "deal.review_needed", { dealId: deal.id, reasons: ["MANY_HANDOVER_CODES"] });
       shown = code;
       return ok({ issuedAt: now, issuedCount: (saved.rows[0] as { issued_count: number }).issued_count });
     }),

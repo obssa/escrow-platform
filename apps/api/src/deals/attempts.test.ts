@@ -66,18 +66,22 @@ async function requeuedPayout(r2: "pending" | "never_arrived" = "pending") {
   value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
   value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
   const payoutId = (await one("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).id as string;
-  sim.faults.transfers = "fail";
-  expect(await sendPayout(context(), payoutId)).toBe("submitted");
-  sim.processOutgoing();
-  expect(await settlePayout(context(), payoutId)).toBe("failed");
   sim.faults.transfers = "stay_pending";
-  value(await requeuePayout(context(), "finance_1", { idempotencyKey: key(), payoutId, reason: "PROVIDER_ISSUE_RESOLVED" }));
+  expect(await sendPayout(context(), payoutId)).toBe("submitted");
+  const r1Status = value(await sim.verifyTransfer(payoutId));
+  // The provider reports this payout's first attempt as failed (and only this one: other payouts are left alone).
+  const saysFailed = context({
+    provider: providerLike({
+      verifyTransfer: (reference) => (reference === payoutId ? Promise.resolve(ok({ ...r1Status, state: "failed" as const })) : sim.verifyTransfer(reference)),
+    }),
+  });
+  expect(await settlePayout(saysFailed, payoutId)).toBe("failed");
+  value(await requeuePayout(saysFailed, "finance_1", { idempotencyKey: key(), payoutId, reason: "PROVIDER_ISSUE_RESOLVED" }));
   if (r2 === "never_arrived") Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
   expect(await sendPayout(context(), payoutId)).toBe(r2 === "never_arrived" ? "retry" : "submitted");
   sim.faults.transfers = "succeed";
   sim.takeDueCallbacks();
-  const r1Status = value(await sim.verifyTransfer(payoutId));
-  return { ...deal, payoutId, r1: payoutId, r2: (await payoutOf(payoutId)).reference as string, r1Status };
+  return { ...deal, payoutId, r1: payoutId, r2: (await payoutOf(payoutId)).reference as string, r1Status, saysFailed };
 }
 
 /** A provider that now says R1 was made, and answers everything else as the simulator does. */
@@ -103,10 +107,10 @@ describe("a given-up reference is still watched", () => {
   });
 
   it("the poll asks about given-up references too, each in turn, and a definite 'failed' ends the watch", async () => {
-    const { payoutId, r1 } = await requeuedPayout();
+    const { payoutId, r1, saysFailed } = await requeuedPayout();
     expect((await one("SELECT watch_until IS NOT NULL AS watched FROM app.transfer_attempts WHERE reference = $1", [r1])).watched).toBe(true);
     // The provider says it failed: the watch ends, and nothing is held.
-    await pollSubmittedPayouts(context(), 4);
+    await pollSubmittedPayouts(saysFailed, 4);
     expect((await one("SELECT watch_until FROM app.transfer_attempts WHERE reference = $1", [r1])).watch_until).toBeNull();
     expect((await payoutOf(payoutId)).hold).toBeNull();
 
@@ -220,12 +224,12 @@ describe("resolving a hold as made", () => {
   });
 
   it("lifting a hold leaves any other note in place", async () => {
-    const { payoutId, r1 } = await requeuedPayout();
+    const { payoutId, r1, saysFailed } = await requeuedPayout();
     await db.owner.query(
       "UPDATE app.payouts SET hold = 'PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE', hold_reference = $2, held_at = now(), attention = 'NO_DESTINATION' WHERE id = $1",
       [payoutId, r1],
     );
-    value(await liftPayoutHold(context(), "finance_1", { idempotencyKey: key(), payoutId }));
+    value(await liftPayoutHold(saysFailed, "finance_1", { idempotencyKey: key(), payoutId }));
     expect(await payoutOf(payoutId)).toMatchObject({ hold: null, attention: "NO_DESTINATION" });
   });
 });
@@ -355,7 +359,8 @@ describe("the remaining corners", () => {
     const status = value(await sim.verifyTransfer(payoutId));
     const provider = context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(ok({ ...status, state: "succeeded" as const })) }) });
     expect(value(await resolvePayoutHoldAsMade(provider, "finance_1", { idempotencyKey: key(), payoutId })).response.state).toBe("CONFIRMED");
-    expect((await one("SELECT given_up_at FROM app.transfer_attempts WHERE reference = $1", [payoutId])).given_up_at).toBeNull();
+    // Its failure gave the reference up, to be watched; booked now as the attempt that paid, the watch ends.
+    expect((await one("SELECT watch_until FROM app.transfer_attempts WHERE reference = $1", [payoutId])).watch_until).toBeNull();
     expect(await balanceOf(db.app, accounts.sellerPayable(deal.holdingId))).toBe(0n);
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
@@ -435,8 +440,86 @@ describe("the refund corners", () => {
     ]);
     const made = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(ok({ ...status, state: "succeeded" as const })) }) });
     expect(value(await resolveRefundHoldAsMade(made, "finance_1", { idempotencyKey: key(), refundId })).response.state).toBe("CONFIRMED");
-    expect((await one("SELECT given_up_at FROM app.transfer_attempts WHERE reference = $1", [refundId])).given_up_at).toBeNull();
+    expect((await one("SELECT watch_until FROM app.transfer_attempts WHERE reference = $1", [refundId])).watch_until).toBeNull();
     expect(await balanceOf(db.app, accounts.owedBack(paymentId))).toBe(0n);
     expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+});
+
+describe("review of #33: watching after a resolve, outages, and races", () => {
+  it("once a hold is resolved as made, the earlier attempt is no longer watched, so the hold never comes back", async () => {
+    const { payoutId, r1, r1Status } = await requeuedPayout("never_arrived");
+    await unansweredLongAgo("payouts", payoutId);
+    const provider = sayingMade(r1, r1Status, "not_found");
+    expect(await settlePayout(provider, r1)).toBe("mismatch");
+    value(await resolvePayoutHoldAsMade(provider, "finance_1", { idempotencyKey: key(), payoutId }));
+    await db.owner.query("UPDATE app.transfer_attempts SET watch_asked_at = NULL");
+    await pollSubmittedPayouts(provider, 4);
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "CONFIRMED", hold: null });
+  });
+
+  it("a late 'made' about the attempt whose failure was booked holds the payout, so a person can resolve it", async () => {
+    const deal = await active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    const payoutId = (await one("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).id as string;
+    sim.faults.transfers = "stay_pending";
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    sim.faults.transfers = "succeed";
+    const status = value(await sim.verifyTransfer(payoutId));
+    const failed = context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(ok({ ...status, state: "failed" as const })) }) });
+    expect(await settlePayout(failed, payoutId)).toBe("failed");
+    // The same reference is later said to have been made: by callback.
+    const made = context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(ok({ ...status, state: "succeeded" as const })) }) });
+    const late = sim.forgeCallback("transfer", payoutId, "kit-secret");
+    await receiveProviderCallback(context(), late.rawBody, late.headers);
+    expect(await processInbox(made, pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION", hold: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE", hold_reference: payoutId });
+    expect(value(await resolvePayoutHoldAsMade(made, "finance_1", { idempotencyKey: key(), payoutId })).response.state).toBe("CONFIRMED");
+    expect(await balanceOf(db.app, accounts.sellerPayable(deal.holdingId))).toBe(0n);
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("a callback about a given-up reference met by an outage is tried again, not dropped", async () => {
+    const { r1 } = await requeuedPayout();
+    const down = context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" as const })) }) });
+    const late = sim.forgeCallback("transfer", r1, "kit-secret");
+    await receiveProviderCallback(context(), late.rawBody, late.headers);
+    expect(await processInbox(down, pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
+
+    const refund = await (async () => {
+      const deal2 = await agreed();
+      const payment = value(await startPayment(context(), { userId: deal2.buyer }, deal2.deal.id));
+      sim.customerPays(payment.paymentId, ETB(99_900n));
+      expect(await settlePayment(context(), payment.paymentId)).toBe("unmatched");
+      const refundId = (await one("SELECT id FROM app.refunds WHERE payment_id = $1", [payment.paymentId])).id as string;
+      sim.faults.transfers = "stay_pending";
+      expect(await sendRefund(context(), refundId)).toBe("submitted");
+      sim.faults.transfers = "succeed";
+      const status = value(await sim.verifyRefund(refundId));
+      const saysFailed = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(ok({ ...status, state: "failed" as const })) }) });
+      expect(await settleRefund(saysFailed, refundId)).toBe("failed");
+      return refundId;
+    })();
+    const refundDown = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(err({ code: "UNAVAILABLE" as const })) }) });
+    expect(await settleRefund(refundDown, refund)).toBe("retry");
+  });
+
+  it("an odd answer about the current attempt, replaced while it was asked about, holds the payout", async () => {
+    const { payoutId, r2, r1Status } = await requeuedPayout();
+    let once = false;
+    const replacing = context({
+      provider: providerLike({
+        verifyTransfer: async () => {
+          if (!once) {
+            once = true;
+            await db.owner.query("UPDATE app.payouts SET retry_reference = uuidv7() WHERE id = $1", [payoutId]);
+          }
+          return ok({ ...r1Status, reference: r2, amount: ETB(1n) });
+        },
+      }),
+    });
+    expect(await settlePayout(replacing, r2)).toBe("mismatch");
+    expect((await payoutOf(payoutId)).hold).toBe("PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE");
   });
 });

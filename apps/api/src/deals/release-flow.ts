@@ -419,6 +419,8 @@ async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, 
       if (onlyIfQuiet && (current.sender_live || current.unanswered_recent || current.requests !== payout.requests)) return ok(false);
       await releaseSend(tx, "payouts", current.id, current.sender);
       await movePayout(tx, ctx, current, "system", "", "fail", "give_up");
+      // Given up and watched: if the provider later says it was made after all, the payout is held.
+      await giveUpAttempt(tx, "payout", current.reference, ctx.now());
       unwrap(
         await post(
           tx,
@@ -848,6 +850,8 @@ async function settleGivenUp(ctx: ReleaseContext, payoutId: string, reference: s
   if (payout === null) return "unknown";
   const answer = await askAboutGivenUp(ctx.provider, "payout", { reference, amount: birrAmount(payout.amount) });
   if (answer.said === "failed") await endWatch(ctx.pool, reference);
+  // No answer: asked again, so a callback met by an outage is not lost.
+  if (answer.outcome.outcome === "retry" && answer.outcome.error.code === "UNAVAILABLE") return "retry";
   if (answer.said !== "made") return "already_settled";
   return unwrap(
     await transact(ctx.pool, async (tx): Promise<Result<PayoutSettled, never>> => {
@@ -885,7 +889,9 @@ export async function resolvePayoutHoldAsMade(
   const amount = birrAmount(payout.amount);
   const made = payout.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "payout", { reference: payout.hold_reference, amount });
   // The later attempt, if it was sent, must be one the provider will never make.
-  const later = payout.state === "SUBMITTED" ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }) : "dead";
+  // The later attempt, if one was ever sent, must be one the provider will never make.
+  const laterSent = payout.reference !== payout.hold_reference && (payout.state === "SUBMITTED" || payout.attempt > 1);
+  const later = laterSent ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }) : "dead";
 
   const id = { scope: `staff:${operatorId} payouts.resolve_hold`, key: input.idempotencyKey, request: { payoutId: payout.id } };
   return transact(ctx.pool, (tx) =>
@@ -918,6 +924,8 @@ export async function resolvePayoutHoldAsMade(
       await recordPayoutEvent(tx, ctx, current.id, "resolve_hold", "SUBMITTED", "CONFIRMED", "operator", operatorId, "PROVIDER_CONFIRMED_MADE");
       // The later attempt is given up and watched, in case the provider ever says it was made too.
       if (current.reference !== payout.hold_reference) await giveUpAttempt(tx, "payout", current.reference, ctx.now());
+      // The earlier attempt is now booked as the one that paid: no longer watched, or it would hold the payout again.
+      await endWatch(tx, payout.hold_reference as string);
       return ok({ payoutId: current.id, state: "CONFIRMED" as PayoutState });
     }),
   );
@@ -950,7 +958,7 @@ export async function pollSubmittedPayouts(
     [ctx.mode, limit],
   );
   // And references given up after a requeue, with a share of their own, in case one was made after all.
-  const watched = await watchedAttempts(ctx.pool, "payout", Math.max(1, Math.ceil(limit / 4)), ctx.now());
+  const watched = await watchedAttempts(ctx.pool, "payout", ctx.mode, Math.max(1, Math.ceil(limit / 4)), ctx.now());
   const asking = [...(open.rows as { id: string }[]).map((row) => row.id), ...watched];
   for (const reference of asking) {
     try {
