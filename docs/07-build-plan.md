@@ -52,17 +52,17 @@ Open dependency findings (29 Nov 2026): two of moderate severity, both in `glob`
 
 R2 cannot go live without the payment company's answers (see below). These steps can be built and tested on the simulator meanwhile, one pull request each, in this order.
 
-| #   | Step                                                                                                                        | State       |
-| --- | --------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| 1   | Send back money that could not be used, automatically (docs/03, section 4.3)                                                | In progress |
-| 2   | Fixes from the independent review of the first load-run changes (limits counted on the day terms change; midnight; workers) | To do       |
-| 3   | A person requeues a payout or refund after fixing its cause                                                                 | To do       |
-| 4   | Expiry of unanswered proposals and unpaid deals                                                                             | To do       |
-| 5   | Handover code                                                                                                               | To do       |
-| 6   | Cancelling by agreement: refunds out of a holding                                                                           | To do       |
-| 7   | Disputes tied to an agreed term; the release-and-dispute race test                                                          | To do       |
-| 8   | Back office for one operator: the queues of messages for people                                                             | To do       |
-| 9   | Real sign-in, and Amharic in the web app                                                                                    | To do       |
+| #   | Step                                                                                                                                                                                                                             | State       |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| 1   | Send back money that could not be used, automatically (docs/03, section 4.3)                                                                                                                                                     | Done (#22)  |
+| 2   | Fixes from the independent review of the first load-run changes (limits counted on the day terms change; midnight; workers)                                                                                                      | In progress |
+| 3   | Stale workers and owed-back money: a lease token, no failure booked after another worker sent, one owed-back account per payment, odd provider answers refused; then a person requeues a payout or refund after fixing its cause | To do       |
+| 4   | Expiry of unanswered proposals and unpaid deals                                                                                                                                                                                  | To do       |
+| 5   | Handover code                                                                                                                                                                                                                    | To do       |
+| 6   | Cancelling by agreement: refunds out of a holding                                                                                                                                                                                | To do       |
+| 7   | Disputes tied to an agreed term; the release-and-dispute race test                                                                                                                                                               | To do       |
+| 8   | Back office for one operator: the queues of messages for people                                                                                                                                                                  | To do       |
+| 9   | Real sign-in, and Amharic in the web app                                                                                                                                                                                         | To do       |
 
 ## Technical tests that gate later features
 

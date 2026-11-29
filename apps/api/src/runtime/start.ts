@@ -37,6 +37,11 @@ export function connect(config: Pick<Config, "databaseUrl" | "poolSize">, report
   return pool;
 }
 
+/** How many items the worker handles at once on a pool of this size: half of it, between 1 and 8. */
+export function workerConcurrency(poolSize: number): number {
+  return Math.max(1, Math.min(8, Math.floor(poolSize / 2)));
+}
+
 export async function start(config: Config, report: Reporter): Promise<Running> {
   if (config.migrationDatabaseUrl !== null) {
     const owner = new pg.Client({ connectionString: config.migrationDatabaseUrl });
@@ -68,7 +73,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
 
   const stopping = new AbortController();
   const worker = runWorker(ctx, {
-    pass: { limit: 50, leaseSeconds: 60, retrySeconds: 5 },
+    // The API and the worker share one pool: the worker uses at most half of it, so requests are never starved.
+    pass: { limit: 50, leaseSeconds: 60, retrySeconds: 5, concurrency: workerConcurrency(config.poolSize) },
     intervalMs: config.workerIntervalMs,
     pollEveryRounds: 10,
     signal: stopping.signal,

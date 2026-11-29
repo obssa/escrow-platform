@@ -50,3 +50,7 @@ Take this list to each provider you speak to. The answers set real limits in the
 26. What customer checks do you need us to do, and what do you do yourselves?
 27. What reports will you or the regulator expect from us?
 28. Where are your servers, and where is transaction data stored?
+
+## 8. Added 29 Nov 2026
+
+29. If we send a refund or a transfer again with the same reference (because your answer to the first request was lost), do you treat it as the same refund or transfer, and never make it twice? Does your status call show a refund or transfer as soon as it has been accepted?

@@ -102,6 +102,27 @@ export function checkDealLimits(rules: RuleSet, inputs: DealLimitInputs): DealLi
   return decide(reasons);
 }
 
+/* ---- Is the platform still within its daily cap, this deal included? ---- */
+
+export interface PlatformCapInputs {
+  /** Every deal counted today on the platform, this one included, counted under the platform's lock just before commit. */
+  readonly todayWithThisDeal: Money;
+}
+
+export type PlatformCapDecision = Decision<"platform_daily_cap", PlatformCapInputs, "CURRENCY_MISMATCH" | "OVER_LAUNCH_CAP_DAY">;
+
+/**
+ * The exact check of the platform-wide daily cap. `checkDealLimits` checks it too, early and without the
+ * platform's lock, so it can refuse a deal that is clearly over; this is the check that decides.
+ */
+export function checkPlatformCap(rules: RuleSet, inputs: PlatformCapInputs): PlatformCapDecision {
+  const { todayWithThisDeal } = inputs;
+  let reasons: PlatformCapDecision["reasons"] = [];
+  if (todayWithThisDeal.currency !== rules.currency) reasons = ["CURRENCY_MISMATCH"];
+  else if (todayWithThisDeal.amount > rules.launchCaps.perDay) reasons = ["OVER_LAUNCH_CAP_DAY"];
+  return { kind: "platform_daily_cap", ruleSetVersion: rules.version, outcome: reasons.length === 0 ? "allow" : "deny", reasons, inputs };
+}
+
 /* ---- May this payout be sent without a person? ---- */
 
 export interface PayoutReviewInputs {

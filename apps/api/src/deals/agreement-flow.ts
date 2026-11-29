@@ -4,6 +4,7 @@ import {
   accept,
   acceptanceDeadline,
   checkDealLimits,
+  checkPlatformCap,
   confirmPoint,
   type DealState,
   dealMachine,
@@ -255,10 +256,11 @@ export async function recordEvent(
 
 async function used(tx: Queryable, ctx: Context, since: number, userId: string | null, exceptDealId: string | null): Promise<Money> {
   const result = await tx.query(
-    // Limits count the money each deal holds: what the buyer pays in, in the current version of its terms.
+    // Limits count the money each deal holds: what the buyer pays in, in the current version of its terms,
+    // on the day that version was set. A change of terms counts like a new deal on the day of the change.
     `SELECT coalesce(sum((t.quote -> 'buyerPays' ->> 'amount')::bigint), 0)::text AS total
      FROM app.deals d JOIN app.deal_terms t ON t.deal_id = d.id AND t.version = d.terms_version
-     WHERE d.mode = $1 AND d.created_at >= ${TS(2)} AND d.state NOT IN ('CANCELLED', 'EXPIRED')
+     WHERE d.mode = $1 AND d.terms_set_at >= ${TS(2)} AND d.state NOT IN ('CANCELLED', 'EXPIRED')
        AND ($3::text IS NULL OR d.buyer_id = $3 OR d.seller_id = $3)
        AND ($4::uuid IS NULL OR d.id <> $4)`,
     [ctx.mode, since, userId, exceptDealId],
@@ -270,14 +272,35 @@ async function used(tx: Queryable, ctx: Context, since: number, userId: string |
  * The platform-wide daily cap, checked exactly as the last step before the transaction commits.
  *
  * Every new deal and change of terms on the platform passes through this one lock, so it is taken as late
- * as possible and held only for one count and the commit. The count includes this transaction's own deal.
+ * as possible and held only for one count and the commit. The count includes this transaction's own deal,
+ * which counts on the day its terms were set (`now`, the instant the whole transaction uses), even when the
+ * clock passes midnight while it waits for the lock. A pass is kept as a decision record; a refusal rolls the
+ * whole transaction back, so nothing of it remains.
  * (The first load run found this lock held for the whole transaction made everyone wait in one queue.)
  * The earlier check in `assess` still refuses a deal that is clearly over the cap without waiting here.
  */
-async function withinPlatformCap(tx: Queryable, ctx: Context, rules: RuleSet): Promise<boolean> {
+async function withinPlatformCap(tx: Queryable, ctx: Context, rules: RuleSet, now: number, dealId: string): Promise<boolean> {
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`limits:platform:${ctx.mode}`]);
-  const total = await used(tx, ctx, dayStart(ctx.now()), null, null);
-  return total.amount <= rules.launchCaps.perDay;
+  const decision = checkPlatformCap(rules, { todayWithThisDeal: await used(tx, ctx, dayStart(now), null, null) });
+  if (decision.outcome !== "allow") return false;
+  await recordDecision(tx, dealId, decision, now);
+  return true;
+}
+
+async function recordDecision(
+  tx: Queryable,
+  dealId: string,
+  decision: { readonly kind: string; readonly ruleSetVersion: number; readonly outcome: string },
+  at: number,
+): Promise<void> {
+  await tx.query(`INSERT INTO app.decisions (deal_id, kind, rule_set_version, outcome, record, at) VALUES ($1, $2, $3, $4, $5::jsonb, ${TS(6)})`, [
+    dealId,
+    decision.kind,
+    decision.ruleSetVersion,
+    decision.outcome,
+    JSON.stringify(toStorable(decision)),
+    at,
+  ]);
 }
 
 const OVER_DAILY_CAP: DealError = { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] };
@@ -300,8 +323,8 @@ async function assess(
   buyerId: string,
   sellerId: string,
   exceptDealId: string | null,
+  now: number,
 ): Promise<Result<Assessed, DealError>> {
-  const now = ctx.now();
   const problems = termsProblems(terms, rules, now);
   if (problems.length > 0) return err({ code: "INVALID_TERMS", problems });
   const price = unwrap(priceOf(terms));
@@ -340,36 +363,20 @@ const quoteView = (q: Quote): QuoteView =>
 
 async function storeVersion(
   tx: Queryable,
-  ctx: Context,
   dealId: string,
   agreement: Agreement,
   terms: Terms,
   assessed: Assessed,
   side: Side,
   reason: string,
+  now: number,
 ): Promise<void> {
   await tx.query(
     `INSERT INTO app.deal_terms (deal_id, version, fingerprint, document, quote, proposed_by, reason, created_at)
      VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7, ${TS(8)})`,
-    [
-      dealId,
-      agreement.version,
-      agreement.fingerprint,
-      JSON.stringify(canonicalTerms(terms)),
-      JSON.stringify(quoteView(assessed.quote)),
-      side,
-      reason,
-      ctx.now(),
-    ],
+    [dealId, agreement.version, agreement.fingerprint, JSON.stringify(canonicalTerms(terms)), JSON.stringify(quoteView(assessed.quote)), side, reason, now],
   );
-  await tx.query(`INSERT INTO app.decisions (deal_id, kind, rule_set_version, outcome, record, at) VALUES ($1, $2, $3, $4, $5::jsonb, ${TS(6)})`, [
-    dealId,
-    assessed.decision.kind,
-    assessed.decision.ruleSetVersion,
-    assessed.decision.outcome,
-    JSON.stringify(toStorable(assessed.decision)),
-    ctx.now(),
-  ]);
+  await recordDecision(tx, dealId, assessed.decision, now);
 }
 
 /* ---- The four actions ---- */
@@ -393,14 +400,14 @@ export function proposeDeal(
 
       const rules = ruleSetAt(ctx.ruleSets, now, ctx.mode);
       if (!rules.ok) return err({ code: "RULES_UNAVAILABLE", reason: rules.error.code });
-      const assessed = await assess(tx, ctx, rules.value, input.terms, buyerId, sellerId, null);
+      const assessed = await assess(tx, ctx, rules.value, input.terms, buyerId, sellerId, null, now);
       if (!assessed.ok) return assessed;
 
       const agreement = unwrap(propose(input.side, fingerprint(input.terms)));
       const state = unwrap(transition(dealMachine, "DRAFT", "send", input.side));
       const inserted = await tx.query(
-        `INSERT INTO app.deals (mode, state, buyer_id, seller_id, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement, acceptance_deadline, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, ${TS(12)}, ${TS(13)}, ${TS(13)}) RETURNING id`,
+        `INSERT INTO app.deals (mode, state, buyer_id, seller_id, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement, acceptance_deadline, created_at, updated_at, terms_set_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, ${TS(12)}, ${TS(13)}, ${TS(13)}, ${TS(13)}) RETURNING id`,
         [
           ctx.mode,
           state,
@@ -419,10 +426,10 @@ export function proposeDeal(
       );
       const dealId = (inserted.rows[0] as { id: string }).id;
 
-      await storeVersion(tx, ctx, dealId, agreement, input.terms, assessed.value, input.side, "");
+      await storeVersion(tx, dealId, agreement, input.terms, assessed.value, input.side, "", now);
       await recordEvidence(tx, ctx, { id: dealId, agreement }, input.side, actor, "proposed", null);
       await recordEvent(tx, ctx, dealId, "send", "DRAFT", state, input.side, actor.userId);
-      if (!(await withinPlatformCap(tx, ctx, rules.value))) return err(OVER_DAILY_CAP);
+      if (!(await withinPlatformCap(tx, ctx, rules.value, now, dealId))) return err(OVER_DAILY_CAP);
       return ok(await view(tx, unwrap(await mustLoad(tx, ctx, dealId)), input.side));
     }),
   );
@@ -572,7 +579,7 @@ export function requestTermsChange(
 
       const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
       if (!rules.ok) return err({ code: "RULES_UNAVAILABLE", reason: rules.error.code });
-      const assessed = await assess(tx, ctx, rules.value, input.terms, deal.buyer_id, deal.seller_id, deal.id);
+      const assessed = await assess(tx, ctx, rules.value, input.terms, deal.buyer_id, deal.seller_id, deal.id, now);
       if (!assessed.ok) return assessed;
       const changed = requestChange(deal.agreement, side, fingerprint(input.terms));
       if (!changed.ok) return changed;
@@ -595,7 +602,7 @@ export function requestTermsChange(
 
       await tx.query(
         `UPDATE app.deals SET state = $2, category = $3, price = $4, terms_version = $5, terms_fingerprint = $6, agreement = $7::jsonb,
-                acceptance_deadline = ${TS(8)}, funding_deadline = NULL, updated_at = ${TS(9)} WHERE id = $1`,
+                acceptance_deadline = ${TS(8)}, funding_deadline = NULL, updated_at = ${TS(9)}, terms_set_at = ${TS(9)} WHERE id = $1`,
         [
           deal.id,
           state,
@@ -616,9 +623,9 @@ export function requestTermsChange(
         acceptance_deadline: String(acceptanceDeadline(rules.value, now)),
         funding_deadline: null,
       };
-      await storeVersion(tx, ctx, deal.id, changed.value, input.terms, assessed.value, side, input.reason);
+      await storeVersion(tx, deal.id, changed.value, input.terms, assessed.value, side, input.reason, now);
       await recordEvidence(tx, ctx, saved, side, actor, "proposed", null);
-      if (!(await withinPlatformCap(tx, ctx, rules.value))) return err(OVER_DAILY_CAP);
+      if (!(await withinPlatformCap(tx, ctx, rules.value, now, deal.id))) return err(OVER_DAILY_CAP);
       return ok(await view(tx, saved, side));
     }),
   );
