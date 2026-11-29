@@ -1,4 +1,5 @@
 import type { Side } from "./agreement.js";
+import { refundAmounts } from "./fees.js";
 import type { DealEvent, DealState, HoldingState } from "./machines.js";
 import { add, type Money } from "./money.js";
 import type { Category, Level, RuleSet } from "./rules.js";
@@ -316,6 +317,45 @@ export function decideCancel(rules: RuleSet, inputs: CancelInputs): CancelDecisi
   if (inputs.deal !== "PROPOSED" && inputs.deal !== "AGREED") return decide("NOT_CANCELLABLE");
   if (inputs.deal === "AGREED" && inputs.openPayments === "unanswered") return decide("PROVIDER_UNANSWERED");
   return decide(null);
+}
+
+/* ---- Both sides agree to cancel a paid deal. How much goes back? ---- */
+
+export interface MutualCancelInputs {
+  readonly deal: DealState;
+  /** What is held for the deal. */
+  readonly held: Money;
+  /** What the provider kept when the buyer paid. It does not give it back on a refund. */
+  readonly collectionCharge: Money;
+}
+
+export type MutualCancelReason =
+  /** The deal moved on (delivered, accepted with the handover code, disputed) before the other side agreed. */
+  "NOT_ACTIVE" | "CURRENCY_MISMATCH";
+
+export interface MutualCancelDecision extends Decision<"mutual_cancel", MutualCancelInputs, MutualCancelReason> {
+  /** Owed back to the buyer, and kept to cover the provider's charge (zero when the platform bears it). Null when denied. */
+  readonly amounts: { readonly toBuyer: Money; readonly kept: Money } | null;
+}
+
+/**
+ * Both sides agreed to cancel a deal whose money is held (docs/03, section 4.5). The money goes back to the buyer; the
+ * rule set says who bears the provider's charge (`refundAmounts`). Only while the money is simply held: once the deal
+ * has moved on, a problem is a return or a dispute.
+ */
+export function decideMutualCancel(rules: RuleSet, inputs: MutualCancelInputs): MutualCancelDecision {
+  const deny = (reason: MutualCancelReason): MutualCancelDecision => ({
+    kind: "mutual_cancel",
+    ruleSetVersion: rules.version,
+    outcome: "deny",
+    reasons: [reason],
+    inputs,
+    amounts: null,
+  });
+  if (inputs.deal !== "ACTIVE") return deny("NOT_ACTIVE");
+  const amounts = refundAmounts(rules, inputs.held, inputs.collectionCharge);
+  if (!amounts.ok) return deny("CURRENCY_MISMATCH");
+  return { kind: "mutual_cancel", ruleSetVersion: rules.version, outcome: "allow", reasons: [], inputs, amounts: amounts.value };
 }
 
 /* ---- Money that could not be used for its deal. How much goes back? ---- */

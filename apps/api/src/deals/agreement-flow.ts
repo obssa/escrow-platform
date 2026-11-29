@@ -127,6 +127,8 @@ export type DealView = {
   /** When the buyer's checking time ends. Null until the seller has delivered. */
   readonly inspectionEndsAt: number | null;
   readonly holding: { readonly id: string; readonly state: string; readonly amount: MoneyView } | null;
+  /** One side's open request to cancel a paid deal, waiting for the other side. Only while the deal is active. */
+  readonly cancelRequest: { readonly id: string; readonly askedBy: Side; readonly askedAt: number } | null;
 };
 
 /* ---- Time: limits count by the day and month in Addis Ababa (UTC+3, no daylight saving) ---- */
@@ -190,6 +192,10 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     [deal.id],
   );
   const holding = holdings.rows[0] as { id: string; state: string; amount: string; currency: string } | undefined;
+  const asked = await tx.query(`SELECT id, asked_by, ${MS("created_at")} AS asked_at FROM app.cancel_requests WHERE deal_id = $1 AND state = 'OPEN'`, [
+    deal.id,
+  ]);
+  const request = deal.state === "ACTIVE" ? (asked.rows[0] as { id: string; asked_by: Side; asked_at: string } | undefined) : undefined;
   const side = (record: Agreement["buyer"]): SideView => ({ confirmed: record.confirmed, accepted: record.acceptedVersion === deal.agreement.version });
 
   return {
@@ -211,6 +217,7 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     fundingDeadline: deal.funding_deadline === null ? null : Number(deal.funding_deadline),
     inspectionEndsAt: deal.inspection_ends_at === null ? null : Number(deal.inspection_ends_at),
     holding: holding === undefined ? null : { id: holding.id, state: holding.state, amount: { amount: holding.amount, currency: holding.currency } },
+    cancelRequest: request === undefined ? null : { id: request.id, askedBy: request.asked_by, askedAt: Number(request.asked_at) },
   };
 }
 

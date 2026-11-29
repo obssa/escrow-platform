@@ -201,30 +201,33 @@ The code is in `packages/payments`. Every call returns either a result or a name
 
 The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS; the reasons are in `docs/adr/0001-http-framework.md`.
 
-| Endpoint                                           | Who                 | What it does                                                             |
-| -------------------------------------------------- | ------------------- | ------------------------------------------------------------------------ |
-| `POST /v1/deals`                                   | Customer            | Propose a deal                                                           |
-| `GET /v1/deals/{id}`                               | A party to the deal | The deal as that party sees it                                           |
-| `POST /v1/deals/{id}/key-points/{point}/confirm`   | A party             | Confirm one key point                                                    |
-| `POST /v1/deals/{id}/accept`                       | A party             | Accept the terms                                                         |
-| `POST /v1/deals/{id}/terms`                        | A party             | Ask for different terms                                                  |
-| `POST /v1/deals/{id}/cancel`                       | A party             | Cancel a deal not yet paid                                               |
-| `POST /v1/deals/{id}/payments`                     | The buyer           | Start or continue paying                                                 |
-| `POST /v1/deals/{id}/deliver`                      | The seller          | Mark delivered                                                           |
-| `POST /v1/deals/{id}/accept-delivery`              | The buyer           | Accept the delivery; the money is released                               |
-| `POST /v1/deals/{id}/handover-code`                | The buyer           | Get the handover code (in-person deals); a new one replaces the last     |
-| `POST /v1/deals/{id}/handover`                     | The seller          | Enter the code; a correct one accepts the deal                           |
-| `POST /v1/webhooks/providers/{code}`               | A payment provider  | Callback; the signature is checked on the raw body                       |
-| `GET /v1/staff/deals/{id}/agreement`               | Staff with the role | The full record of how a deal was agreed                                 |
-| `POST /v1/staff/payouts/{id}/approve`              | Staff with the role | Approve a payout that is waiting for a person                            |
-| `PUT /v1/staff/switches/payouts-paused`            | Staff with the role | Pause or resume all payouts                                              |
-| `POST /v1/staff/payouts/{id}/requeue`              | Staff with the role | Send a payout again after fixing what stopped it                         |
-| `POST /v1/staff/refunds/{id}/requeue`              | Staff with the role | Send a refund again after fixing what stopped it                         |
-| `POST /v1/staff/payouts/{id}/lift-hold`            | Staff with the role | Lift a hold once the provider no longer says an earlier attempt was made |
-| `POST /v1/staff/refunds/{id}/lift-hold`            | Staff with the role | The same for a refund                                                    |
-| `POST /v1/staff/payouts/{id}/resolve-hold`         | Staff with the role | Resolve a hold as made: the earlier attempt paid the seller, once        |
-| `POST /v1/staff/refunds/{id}/resolve-hold`         | Staff with the role | The same for a refund                                                    |
-| `GET /healthz`, `GET /readyz`, `GET /openapi.json` | Anyone              | Health, readiness, and the API description                               |
+| Endpoint                                             | Who                 | What it does                                                             |
+| ---------------------------------------------------- | ------------------- | ------------------------------------------------------------------------ |
+| `POST /v1/deals`                                     | Customer            | Propose a deal                                                           |
+| `GET /v1/deals/{id}`                                 | A party to the deal | The deal as that party sees it                                           |
+| `POST /v1/deals/{id}/key-points/{point}/confirm`     | A party             | Confirm one key point                                                    |
+| `POST /v1/deals/{id}/accept`                         | A party             | Accept the terms                                                         |
+| `POST /v1/deals/{id}/terms`                          | A party             | Ask for different terms                                                  |
+| `POST /v1/deals/{id}/cancel`                         | A party             | Cancel a deal not yet paid                                               |
+| `POST /v1/deals/{id}/cancel-requests`                | A party             | Ask to cancel a paid deal                                                |
+| `POST /v1/deals/{id}/cancel-requests/{rid}/answer`   | The other party     | Agree (the buyer is refunded) or decline                                 |
+| `POST /v1/deals/{id}/cancel-requests/{rid}/withdraw` | The party who asked | Take the request back                                                    |
+| `POST /v1/deals/{id}/payments`                       | The buyer           | Start or continue paying                                                 |
+| `POST /v1/deals/{id}/deliver`                        | The seller          | Mark delivered                                                           |
+| `POST /v1/deals/{id}/accept-delivery`                | The buyer           | Accept the delivery; the money is released                               |
+| `POST /v1/deals/{id}/handover-code`                  | The buyer           | Get the handover code (in-person deals); a new one replaces the last     |
+| `POST /v1/deals/{id}/handover`                       | The seller          | Enter the code; a correct one accepts the deal                           |
+| `POST /v1/webhooks/providers/{code}`                 | A payment provider  | Callback; the signature is checked on the raw body                       |
+| `GET /v1/staff/deals/{id}/agreement`                 | Staff with the role | The full record of how a deal was agreed                                 |
+| `POST /v1/staff/payouts/{id}/approve`                | Staff with the role | Approve a payout that is waiting for a person                            |
+| `PUT /v1/staff/switches/payouts-paused`              | Staff with the role | Pause or resume all payouts                                              |
+| `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role | Send a payout again after fixing what stopped it                         |
+| `POST /v1/staff/refunds/{id}/requeue`                | Staff with the role | Send a refund again after fixing what stopped it                         |
+| `POST /v1/staff/payouts/{id}/lift-hold`              | Staff with the role | Lift a hold once the provider no longer says an earlier attempt was made |
+| `POST /v1/staff/refunds/{id}/lift-hold`              | Staff with the role | The same for a refund                                                    |
+| `POST /v1/staff/payouts/{id}/resolve-hold`           | Staff with the role | Resolve a hold as made: the earlier attempt paid the seller, once        |
+| `POST /v1/staff/refunds/{id}/resolve-hold`           | Staff with the role | The same for a refund                                                    |
+| `GET /healthz`, `GET /readyz`, `GET /openapi.json`   | Anyone              | Health, readiness, and the API description                               |
 
 Every staff action that changes something takes an `Idempotency-Key`, as customer actions do, so a repeated request is carried out once.
 

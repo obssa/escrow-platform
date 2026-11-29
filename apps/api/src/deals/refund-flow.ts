@@ -1,6 +1,7 @@
 import {
   decideUnmatchedReturn,
   err,
+  holdingMachine,
   type Money,
   money,
   ok,
@@ -37,9 +38,11 @@ import {
 /**
  * Giving money back to the person who paid it. See docs/03-domain-and-money.md, sections 3.3, 3.4 and 4.3.
  *
- * So far one kind: a payment that was collected but could not fund its deal. The money was recorded as
- * owed back (`owed_back:<payment>`, one account per payment) in the same transaction that queued its return, so it can never be
- * forgotten. It is returned in full, to the payment it came from; the provider's charge stays our expense.
+ * Two kinds, returned by the same steps. A payment that was collected but could not fund its deal (`unallocated`), and
+ * the money held for a deal both sides agreed to cancel (`cancelled`, section 4.5). Either way the money was recorded as
+ * owed back (`owed_back:<payment>`, one account per payment) in the same transaction that queued its return, so it can
+ * never be forgotten, and it goes back to the payment it came from. For a cancelled deal, the holding is marked refunded
+ * when the provider confirms.
  *
  * A refund goes through the same steps as a payout (docs/03, section 3.4). Its id is the reference given
  * to the provider, so sending it again can never refund twice. The switch that pauses payouts stops
@@ -50,6 +53,8 @@ interface RefundRow {
   readonly id: string;
   readonly deal_id: string;
   readonly payment_id: string;
+  /** The holding refunded, for a deal cancelled by agreement. Null for money that never funded a deal. */
+  readonly holding_id: string | null;
   readonly state: PayoutState;
   readonly amount: string;
   readonly attempt: number;
@@ -109,11 +114,33 @@ export async function queueReturn(
   await publish(tx, ctx.mode, "refund.send", { refundId: refund.id });
 }
 
+/**
+ * Queues the refund of a holding both sides agreed to cancel. Called inside the transaction that records the held money
+ * as owed back (`heldOwedBack`). Safe to call twice for one holding: a holding is refunded once.
+ */
+export async function queueHoldingRefund(
+  tx: Queryable,
+  ctx: FundingContext,
+  p: { readonly dealId: string; readonly holdingId: string; readonly paymentId: string; readonly amount: Money },
+): Promise<string | null> {
+  const created = await tx.query(
+    `INSERT INTO app.refunds (deal_id, payment_id, holding_id, source, state, provider, amount, currency, reason, created_at, updated_at)
+     VALUES ($1, $2, $3, 'cancelled', $4, $5, $6, $7, 'CANCELLED_BY_AGREEMENT', ${TS(8)}, ${TS(8)})
+     ON CONFLICT (holding_id) WHERE source = 'cancelled' DO NOTHING RETURNING id`,
+    [p.dealId, p.paymentId, p.holdingId, payoutMachine.initial, ctx.provider.code, p.amount.amount.toString(), p.amount.currency, ctx.now()],
+  );
+  const refund = created.rows[0] as { id: string } | undefined;
+  if (refund === undefined) return null;
+  await recordRefundEvent(tx, ctx, refund.id, "queue", payoutMachine.initial, payoutMachine.initial);
+  await publish(tx, ctx.mode, "refund.send", { refundId: refund.id });
+  return refund.id;
+}
+
 /** Finds a refund of this mode by its id, or by the reference it was last sent under (a callback names that). */
 async function readRefund(db: Queryable, ctx: Context, refundId: string): Promise<RefundRow | null> {
   if (!UUID.test(refundId)) return null;
   const result = await db.query(
-    `SELECT r.id, r.deal_id, r.payment_id, r.amount::text AS amount, ${LIVE_COLUMNS}
+    `SELECT r.id, r.deal_id, r.payment_id, r.holding_id::text AS holding_id, r.amount::text AS amount, ${LIVE_COLUMNS}
        FROM app.refunds r JOIN app.deals d ON d.id = r.deal_id WHERE (r.id = $1 OR r.retry_reference = $1) AND d.mode = $2`,
     [refundId, ctx.mode],
   );
@@ -444,6 +471,11 @@ export async function settleRefund(ctx: FundingContext, refundId: string): Promi
 async function bookReturned(tx: Queryable, ctx: FundingContext, current: RefundRow, amount: Money, providerCharge: Money): Promise<void> {
   await moveRefund(tx, ctx, current, "confirm");
   unwrap(await post(tx, unwrap(returnConfirmed({ paymentId: current.payment_id, refundId: current.id, provider: ctx.provider.code, amount, providerCharge }))));
+  // A refund out of a holding: the holding is now refunded.
+  if (current.holding_id !== null) {
+    const refunded = unwrap(transition(holdingMachine, "REFUND_PENDING", "refund_confirmed", "system"));
+    await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [current.holding_id, refunded, ctx.now()]);
+  }
 }
 
 /**

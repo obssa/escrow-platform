@@ -6,6 +6,7 @@ import { credit, debit, type Entry, entryProblems } from "./entry.js";
 import {
   bufferToppedUp,
   fundingConfirmed,
+  heldOwedBack,
   payoutConfirmed,
   payoutFailed,
   payoutSubmitted,
@@ -279,6 +280,16 @@ describe("the entry for each event", () => {
       event: "refund_charge_kept",
       reference: "h_1",
       postings: [debit(accounts.dealHeld("h_1"), birr(150n)), credit(accounts.providerCharges, birr(150n))],
+    });
+  });
+
+  it("money held for a deal cancelled by agreement becomes owed back to the payment that funded it, once per holding", () => {
+    const entry = unwrap(heldOwedBack({ holdingId: "h_1", paymentId: "pay_1", amount: birr(10_000n) }));
+    expect(entry).toEqual({
+      idempotencyKey: "held_owed_back:h_1",
+      event: "held_owed_back",
+      reference: "h_1",
+      postings: [debit(accounts.dealHeld("h_1"), birr(10_000n)), credit(accounts.owedBack("pay_1"), birr(10_000n))],
     });
   });
 

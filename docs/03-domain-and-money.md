@@ -293,6 +293,8 @@ Not built yet: the handover code; refunds out of a holding; disputes; the back-o
 The code is `apps/api/src/deals/refund-flow.ts`.
 
 1. When a collected payment cannot fund its deal (section 4.1), the same transaction records it as owed back in that payment's own account (`owed_back:<payment_id>`), creates a refund for **everything the buyer paid**, keeps a decision record (`unmatched_return`) of why and how much, and queues it. It cannot be recorded without its return being queued. A person is also told, because money that could not be used can point to a mistake.
+   Money held for a deal both sides agreed to cancel is returned by the same steps (section 4.5).
+
 2. A refund follows the same steps as a payout (section 3.4). Its id is the reference given to the provider, and it names the payment it gives money back to, so the money returns the way it came. One payment has at most one such refund.
 3. A worker hands it to the provider. The ledger moves it from owed back to `refund_in_transit`. When the provider confirms it, by callback or by the poll, it leaves our balance.
 
@@ -333,16 +335,16 @@ An agreed deal past its time to pay cannot be brought back by changing its terms
 
 How long the provider's checkout stays open after its expiry time decides the right grace time **[Verify]**.
 
-### 4.5 Cancelling (before payment built; by agreement next)
+### 4.5 Cancelling (built)
 
 The code is `apps/api/src/deals/cancel-flow.ts`; the decision is `decideCancel` in `packages/domain/src/decisions.ts`. Endpoint: `POST /v1/deals/{id}/cancel`.
 
-| Deal       | Who may cancel           | What happens                                                                                     |
-| ---------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
-| `PROPOSED` | Either side, alone       | The deal is `CANCELLED`. Nothing was paid                                                        |
-| `AGREED`   | Either side, alone       | As above, once the provider has been asked about every payment in progress (below)               |
-| `ACTIVE`   | Both sides, by agreement | Refused for one side alone (`NEEDS_BOTH_SIDES`). Cancelling by agreement refunds the buyer: next |
-| Later      | Nobody                   | `NOT_CANCELLABLE`. After delivery, a problem is a return or a dispute                            |
+| Deal       | Who may cancel           | What happens                                                                                                           |
+| ---------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `PROPOSED` | Either side, alone       | The deal is `CANCELLED`. Nothing was paid                                                                              |
+| `AGREED`   | Either side, alone       | As above, once the provider has been asked about every payment in progress (below)                                     |
+| `ACTIVE`   | Both sides, by agreement | One side asks, the other agrees: the buyer gets the money back (below). One side alone is refused (`NEEDS_BOTH_SIDES`) |
+| Later      | Nobody                   | `NOT_CANCELLABLE`. After delivery, a problem is a return or a dispute                                                  |
 
 1. Before an agreed deal is cancelled, every payment of it still in progress is settled with the provider, outside any transaction. A buyer who has paid gets the deal, even if the provider's message was lost: the deal is then active, and one side alone can no longer cancel it.
 2. While the provider gives no answer, the deal is not cancelled (`PROVIDER_UNANSWERED`); the person tries again. An answer that cannot be right is reported to a person and refuses this try; that payment is then closed, so the next try goes ahead.
@@ -351,6 +353,17 @@ The code is `apps/api/src/deals/cancel-flow.ts`; the decision is `decideCancel` 
 5. Under the deal's lock: the open payments close, the empty holding closes, the deal becomes `CANCELLED` with the side that cancelled in the deal's history, a decision record (`deal_cancel`) is kept, and a message is queued so the other side can be told. A cancelled deal no longer counts against anyone's limits.
 
 The request carries an idempotency key, so a repeated tap cancels once. A payment and a cancel at the same moment are serialised by the deal's lock: the deal ends up active, or cancelled with any late money owed back, never both. Tests cover each row and that race.
+
+#### By agreement, once the money is held
+
+The code is `apps/api/src/deals/cancel-agreement-flow.ts`; the decision is `decideMutualCancel`. Endpoints: `POST /v1/deals/{id}/cancel-requests`, then `…/cancel-requests/{requestId}/answer` (`{ "agree": true | false }`) or `…/withdraw`.
+
+1. Either side asks. A deal has at most one open request; asking again changes nothing, and if the other side has already asked, they answer that request instead (`OTHER_SIDE_ASKED`). The other side is to be told.
+2. Only the other side answers (`ONLY_THE_OTHER_SIDE_ANSWERS`); only the side that asked withdraws. A request is answered once (`REQUEST_CLOSED`), and the answer names the request, so an old one cannot be agreed by mistake.
+3. A request is only for a deal whose money is simply held. When the deal moves on (marked delivered, or accepted with the handover code), every open request lapses in the same transaction, so agreeing and the handover code at the same moment end with the money either refunded or released, never both. A test runs that race.
+4. Agreeing does everything in one transaction under the deal's lock. The money held (read from the ledger) is recorded as owed back to the payment that funded it (`held_owed_back`). The provider does not return its charge on a refund; the rule set says who bears it (`refund.providerChargeBorneBy`, the platform in the placeholder; whether the buyer may bear it is a question for counsel). When the buyer bears it, that part is kept (`refund_charge_kept`) and the rest goes back. The refund is queued, the holding waits for it (`REFUND_PENDING`), the deal is `CANCELLED` (`mutual_cancel`), and a decision record (`mutual_cancel`) keeps the amounts and why.
+5. The refund then goes by the same steps as any money owed back (section 4.3): sending, holds and requeues included. When the provider confirms it, the holding is `REFUNDED`.
+6. A holding funded by more than one payment is never refunded automatically: part payments are not built, so the transaction stops and nothing changes.
 
 ## 5. Rules engine
 
@@ -397,16 +410,17 @@ Each automatic choice is made by a pure function of its inputs and one rule set.
 | `deny`   | Refuse, and show the reasons    |
 | `review` | Stop and put it before a person |
 
-| Decision             | Question                                                                                        | Possible outcomes            |
-| -------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------- |
-| `deal_limits`        | May this deal be created, given both sides' levels and what they and the platform already used? | allow, deny                  |
-| `payout_review`      | May this payout be sent without a person, and after what delay?                                 | allow, review                |
-| `inspection_elapsed` | The checking time ended. May the deal be accepted automatically?                                | allow, deny, review          |
-| `handover_code`      | The correct code was entered. Release at once, or start the checking time?                      | allow, deny                  |
-| `platform_daily_cap` | Is the platform still within its daily cap, this deal included? Checked exactly, last           | allow (a refusal rolls back) |
-| `unmatched_return`   | Money that could not fund its deal: how much goes back?                                         | allow                        |
-| `deal_expiry`        | Has the time to accept or to pay run out, with no payment that may still arrive?                | allow, deny                  |
-| `deal_cancel`        | May this side cancel the deal alone, now?                                                       | allow, deny                  |
+| Decision             | Question                                                                                                     | Possible outcomes            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------- |
+| `deal_limits`        | May this deal be created, given both sides' levels and what they and the platform already used?              | allow, deny                  |
+| `payout_review`      | May this payout be sent without a person, and after what delay?                                              | allow, review                |
+| `inspection_elapsed` | The checking time ended. May the deal be accepted automatically?                                             | allow, deny, review          |
+| `handover_code`      | The correct code was entered. Release at once, or start the checking time?                                   | allow, deny                  |
+| `platform_daily_cap` | Is the platform still within its daily cap, this deal included? Checked exactly, last                        | allow (a refusal rolls back) |
+| `unmatched_return`   | Money that could not fund its deal: how much goes back?                                                      | allow                        |
+| `deal_expiry`        | Has the time to accept or to pay run out, with no payment that may still arrive?                             | allow, deny                  |
+| `deal_cancel`        | May this side cancel the deal alone, now?                                                                    | allow, deny                  |
+| `mutual_cancel`      | Both sides agreed to cancel a paid deal: how much goes back, and how much is kept for the provider's charge? | allow, deny                  |
 
 A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
 
