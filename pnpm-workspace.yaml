@@ -26,3 +26,9 @@ allowBuilds:
   esbuild: false
   protobufjs: false
   ssh2: false
+
+permissions:
+  "@tanstack/react-router":
+    skills: false
+  "@tanstack/react-start":
+    skills: false

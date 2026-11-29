@@ -72,18 +72,18 @@ The platform works fully without Telegram. Telegram access in Ethiopia can be in
 
 ## 6. Key decisions (detail in the other documents)
 
-| Area                              | Decision                                                                   |
-| --------------------------------- | -------------------------------------------------------------------------- |
-| Shape                             | Modular monolith: one API process, one worker process                      |
-| Language                          | TypeScript, Node.js LTS                                                    |
-| Database                          | PostgreSQL with a synchronous standby                                      |
-| Timers and multi-step money flows | Durable workflows stored in PostgreSQL                                     |
-| Front end                         | One React app for web, installable app and Telegram                        |
-| Money holder                      | A licensed payment company; one adapter first, behind an interface         |
-| Ledger                            | Own double-entry ledger in integer santim                                  |
-| Tenancy                           | Organisations isolated by database row-level security; test and live modes |
-| Scale target                      | 30,000 people at once, with a growth path that needs no rewrite            |
-| Team                              | One developer with AI agents; staff roles switch on later                  |
+| Area                              | Decision                                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Shape                             | Modular monolith: one API process, one worker process                                            |
+| Language                          | TypeScript, Node.js LTS                                                                          |
+| Database                          | PostgreSQL with a synchronous standby                                                            |
+| Timers and multi-step money flows | Durable workflows stored in PostgreSQL                                                           |
+| Front end                         | One React Router 8 app, rendered on the server, for web, installable app and Telegram (ADR 0003) |
+| Money holder                      | A licensed payment company; one adapter first, behind an interface                               |
+| Ledger                            | Own double-entry ledger in integer santim                                                        |
+| Tenancy                           | Organisations isolated by database row-level security; test and live modes                       |
+| Scale target                      | 30,000 people at once, with a growth path that needs no rewrite                                  |
+| Team                              | One developer with AI agents; staff roles switch on later                                        |
 
 ## 7. What depends on the ground work
 

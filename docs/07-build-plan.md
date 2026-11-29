@@ -30,17 +30,17 @@ Each release ends with something that works and a gate that must pass before the
 
 ## R1 steps (one pull request each, merged when CI is green)
 
-| #   | Step                                                                                                                                                        | State                                                     |
-| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| 1   | Monorepo scaffold: workspace packages, strict TypeScript, Vitest; CI gains type check and unit tests                                                        | Done                                                      |
-| 2   | `packages/domain`: the `Money` type with property tests                                                                                                     | Done                                                      |
-| 3   | `packages/domain`: state machines as transition tables with model-based tests, including the agreement steps                                                | Done                                                      |
-| 4   | Rules engine: versioned rule sets and decision records                                                                                                      | Done                                                      |
-| 5   | `packages/ledger`: journal, postings and the six checks on real PostgreSQL                                                                                  | Done                                                      |
-| 6   | `packages/payments`: provider interface and simulator with fault modes                                                                                      | Done                                                      |
-| 7   | API skeleton: one deal from proposal to release, with idempotency, outbox and inbox (database plumbing, agreement, funding, release and payout, HTTP layer) | Done                                                      |
-| 8   | Technical tests: durable workflows, front-end framework; each ends in a decision record                                                                     | Background jobs done (ADR 0002); front-end framework next |
-| 9   | First real screens from the prototype's tokens; race tests; first load run                                                                                  | Not started                                               |
+| #   | Step                                                                                                                                                        | State                                               |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| 1   | Monorepo scaffold: workspace packages, strict TypeScript, Vitest; CI gains type check and unit tests                                                        | Done                                                |
+| 2   | `packages/domain`: the `Money` type with property tests                                                                                                     | Done                                                |
+| 3   | `packages/domain`: state machines as transition tables with model-based tests, including the agreement steps                                                | Done                                                |
+| 4   | Rules engine: versioned rule sets and decision records                                                                                                      | Done                                                |
+| 5   | `packages/ledger`: journal, postings and the six checks on real PostgreSQL                                                                                  | Done                                                |
+| 6   | `packages/payments`: provider interface and simulator with fault modes                                                                                      | Done                                                |
+| 7   | API skeleton: one deal from proposal to release, with idempotency, outbox and inbox (database plumbing, agreement, funding, release and payout, HTTP layer) | Done                                                |
+| 8   | Technical tests: durable workflows, front-end framework; each ends in a decision record                                                                     | Done (ADR 0002 background jobs, ADR 0003 front end) |
+| 9   | First real screens from the prototype's tokens; race tests; first load run                                                                                  | Not started                                         |
 
 Known gaps after step 7, to be closed in later steps: sending unmatched money back; expiry of unanswered and unpaid deals; requeueing a payout after a person has looked at it; the handover code; refunds; disputes; real sign-in; a production build. The service can be started and tried in test mode (`pnpm sandbox`, see the README).
 
@@ -51,7 +51,7 @@ Open dependency findings (29 Nov 2026): two of moderate severity, both in `glob`
 | Question                                                                                                                                                                                         | Needed for                 | When      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------- | --------- |
 | Does DBOS hold up under our payout load and work with PgBouncer? Answered: it works through PgBouncer, but does not finish a replaced worker's jobs by itself; our own outbox is kept (ADR 0002) | Everything asynchronous    | R1        |
-| Which front-end framework?                                                                                                                                                                       | All screens                | R1        |
+| Which front-end framework? Answered: React Router 8 in framework mode (ADR 0003)                                                                                                                 | All screens                | R1        |
 | Can a bot reliably tell that a channel post is still up and unedited?                                                                                                                            | Telegram ad deals          | Before R5 |
 | What exactly does Telegram require for ownership transfer, and can the bot confirm it?                                                                                                           | Channel sale deals         | Before R5 |
 | What are the provider's real limits, holding terms and settlement timing?                                                                                                                        | Deal size caps, fee policy | Before R2 |
