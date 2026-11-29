@@ -185,6 +185,8 @@ async function failRefund(ctx: FundingContext, refund: RefundRow, code: string, 
       if (sender !== null && current.sender !== sender) return ok(false);
       await releaseSend(tx, "refunds", current.id, current.sender);
       await moveRefund(tx, ctx, current, "fail", "give_up");
+      // Given up and watched: if the provider later says it was made after all, the refund is held.
+      await giveUpAttempt(tx, "refund", current.reference, ctx.now());
       unwrap(
         await post(tx, unwrap(returnFailed({ paymentId: current.payment_id, refundId: current.id, attempt: current.attempt, amount: amountOf(current) }))),
       );
@@ -465,6 +467,8 @@ async function settleGivenUpRefund(ctx: FundingContext, refundId: string, refere
   if (refund === null) return "unknown";
   const answer = await askAboutGivenUp(ctx.provider, "refund", { reference, amount: amountOf(refund) });
   if (answer.said === "failed") await endWatch(ctx.pool, reference);
+  // No answer: asked again, so a callback met by an outage is not lost.
+  if (answer.outcome.outcome === "retry" && answer.outcome.error.code === "UNAVAILABLE") return "retry";
   if (answer.said !== "made") return "already_settled";
   return unwrap(
     await transact(ctx.pool, async (tx): Promise<Result<RefundSettled, never>> => {
@@ -495,7 +499,8 @@ export async function resolveRefundHoldAsMade(
   if (refund === null) return err({ code: "NOT_FOUND" });
   const amount = amountOf(refund);
   const made = refund.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "refund", { reference: refund.hold_reference, amount });
-  const later = refund.state === "SUBMITTED" ? await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount }) : "dead";
+  const laterSent = refund.reference !== refund.hold_reference && (refund.state === "SUBMITTED" || refund.attempt > 1);
+  const later = laterSent ? await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount }) : "dead";
 
   const id = { scope: `staff:${operatorId} refunds.resolve_hold`, key: input.idempotencyKey, request: { refundId: refund.id } };
   return transact(ctx.pool, (tx) =>
@@ -535,6 +540,8 @@ export async function resolveRefundHoldAsMade(
         );
         await recordRefundEvent(tx, ctx, current.id, "resolve_hold", "SUBMITTED", "CONFIRMED", { operatorId, reason: "PROVIDER_CONFIRMED_MADE" });
         if (current.reference !== refund.hold_reference) await giveUpAttempt(tx, "refund", current.reference, ctx.now());
+        // The earlier attempt is now booked as the one that gave the money back: no longer watched.
+        await endWatch(tx, refund.hold_reference as string);
         return ok({ refundId: current.id, state: "CONFIRMED" as PayoutState });
       },
     ),
@@ -568,7 +575,7 @@ export async function pollSubmittedRefunds(
     [ctx.mode, limit],
   );
   // And references given up after a requeue, with a share of their own, in case one was made after all.
-  const watched = await watchedAttempts(ctx.pool, "refund", Math.max(1, Math.ceil(limit / 4)), ctx.now());
+  const watched = await watchedAttempts(ctx.pool, "refund", ctx.mode, Math.max(1, Math.ceil(limit / 4)), ctx.now());
   for (const reference of [...(open.rows as { id: string }[]).map((row) => row.id), ...watched]) {
     try {
       tally[await settleRefund(ctx, reference)] += 1;
