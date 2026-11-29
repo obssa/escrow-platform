@@ -1,0 +1,105 @@
+import { formatMoney, fromJson } from "@escrow/domain";
+
+/** "ETB 58,000.00" from an API amount (whole santim as a string). Shows a dash for anything unreadable rather than a wrong number. */
+export function birr(value: { readonly amount: string; readonly currency: string } | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  const money = fromJson(value);
+  return money.ok ? formatMoney(money.value) : "—";
+}
+
+const gregorian = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "Africa/Addis_Ababa",
+});
+const ethiopian = new Intl.DateTimeFormat("en-GB-u-ca-ethiopic", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Addis_Ababa" });
+
+/** A date in both calendars, as every date must be shown (docs/05, principle 10). Addis Ababa time. */
+export function bothCalendars(at: number): { readonly gregorian: string; readonly ethiopian: string } {
+  const date = new Date(at);
+  // The era name ("AM", Amete Mihret) is left out: next to a time it reads as "morning".
+  const ethiopianDate = ethiopian
+    .formatToParts(date)
+    .filter((part) => part.type !== "era")
+    .map((part) => part.value)
+    .join("")
+    .trim();
+  return { gregorian: gregorian.format(date), ethiopian: ethiopianDate };
+}
+
+export type Tone = "held" | "ok" | "danger" | "info" | "muted";
+
+/** One wording per deal state, the same on every screen (docs/05, status chip). */
+export const DEAL_STATUS: Readonly<Record<string, { readonly label: string; readonly tone: Tone }>> = {
+  DRAFT: { label: "Draft", tone: "muted" },
+  PROPOSED: { label: "Waiting for agreement", tone: "info" },
+  AGREED: { label: "Agreed, waiting for payment", tone: "info" },
+  ACTIVE: { label: "Money held", tone: "held" },
+  DELIVERED: { label: "Delivered", tone: "held" },
+  INSPECTING: { label: "Buyer is checking", tone: "held" },
+  RETURNING: { label: "Being returned", tone: "held" },
+  DISPUTED: { label: "Problem reported, money frozen", tone: "danger" },
+  ACCEPTED: { label: "Money released", tone: "ok" },
+  COMPLETED: { label: "Completed", tone: "ok" },
+  CANCELLED: { label: "Cancelled", tone: "muted" },
+  EXPIRED: { label: "Expired", tone: "muted" },
+};
+
+export function status(state: string): { readonly label: string; readonly tone: Tone } {
+  return DEAL_STATUS[state] ?? { label: state, tone: "muted" };
+}
+
+/** The six key points and what confirming each one means (docs/08, section 5). */
+export const KEY_POINT_TEXT: Readonly<Record<string, { readonly title: string; readonly detail: string }>> = {
+  price: { title: "The price", detail: "I know what the buyer pays and what the seller receives after fees." },
+  item: { title: "The item", detail: "I know exactly what must be delivered and that it must pass every point the buyer will check." },
+  deadline: { title: "The deadline", detail: "I know the delivery deadline and what happens if it is missed." },
+  release: { title: "When money is released", detail: "I know when and how the money is released, including when it is released automatically." },
+  problem: { title: "If there is a problem", detail: "I know that reporting a problem freezes the money until it is decided." },
+  safety: { title: "Staying safe", detail: "I will hand over only after the deal shows Money held, and I will never pay outside this service." },
+};
+
+/** Plain-language messages for each refusal code the API can give. */
+export function problemMessage(code: string): string {
+  const messages: Readonly<Record<string, string>> = {
+    POINTS_NOT_CONFIRMED: "Confirm every key point before accepting.",
+    ACCEPTANCE_WINDOW_CLOSED: "The time to accept these terms has passed.",
+    FUNDING_WINDOW_CLOSED: "The time to pay for this deal has passed.",
+    INVALID_TERMS: "Some of the terms need fixing.",
+    OVER_LIMITS: "This deal is over a limit.",
+    UNKNOWN_PARTY: "We could not find the other person. Check the name.",
+    SAME_PARTY: "You cannot make a deal with yourself.",
+    QUOTE_REFUSED: "After the fee, the seller would receive nothing. Raise the price.",
+    WRONG_STATE: "This deal has moved on. The page now shows where it is.",
+    PROVIDER_UNAVAILABLE: "The payment service did not answer. Try again in a moment.",
+    API_UNAVAILABLE: "The service could not be reached. Try again in a moment.",
+    IDEMPOTENCY_KEY_REUSED: "This form was already used. Reload the page and try again.",
+    INVALID_REQUEST: "Some of the details are not in the expected form.",
+    TERMS_CHANGED: "The terms changed since you opened this page. Read them again before you confirm.",
+    ONLY_THE_BUYER_PAYS: "Only the buyer can pay for this deal.",
+    ONLY_THE_SELLER_DELIVERS: "Only the seller can mark the deal delivered.",
+    ONLY_THE_BUYER_ACCEPTS: "Only the buyer can accept the delivery.",
+    UNAUTHENTICATED: "Sign in again.",
+    NOT_FOUND: "This deal could not be found.",
+  };
+  return messages[code] ?? "Something went wrong. Try again.";
+}
+
+/** Plain-language messages for each limit a deal can break. */
+export function limitMessage(reason: { readonly code: string; readonly side?: string }): string {
+  const who = reason.side === "buyer" ? "The buyer" : reason.side === "seller" ? "The seller" : "This deal";
+  const messages: Readonly<Record<string, string>> = {
+    BELOW_MINIMUM: "The price is below the smallest deal allowed.",
+    OVER_CATEGORY_LIMIT: "The price is above the limit for this kind of item.",
+    LEVEL_CANNOT_TRANSACT: `${who} has not verified their identity yet.`,
+    OVER_DEAL_LIMIT: `${who} cannot make a deal this large at their verification level.`,
+    OVER_DAILY_LIMIT: `${who} has reached their limit for today.`,
+    OVER_MONTHLY_LIMIT: `${who} has reached their limit for this month.`,
+    OVER_LAUNCH_CAP_DEAL: "While the service is new, deals this large are not accepted yet.",
+    OVER_LAUNCH_CAP_DAY: "While the service is new, the daily total for everyone has been reached. Try again tomorrow.",
+  };
+  return messages[reason.code] ?? "This deal is over a limit.";
+}

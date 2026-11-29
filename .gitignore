@@ -20,3 +20,9 @@ spikes/frontend-*/src/routeTree.gen.ts
 
 # Local tool state, including the working copies of review agents
 .claude/
+
+# Web app: generated route types and build output
+apps/web/.react-router/
+apps/web/build/
+apps/web/test-results/
+apps/web/playwright-report/

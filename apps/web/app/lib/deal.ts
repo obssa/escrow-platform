@@ -1,0 +1,121 @@
+import { birr, bothCalendars } from "./format.js";
+
+/** A deal as the API returns it to one of its two sides (docs/02, section 8.1). */
+export interface MoneyView {
+  readonly amount: string;
+  readonly currency: string;
+}
+
+export interface TermsDocument {
+  readonly category: string;
+  readonly item: { readonly title: string; readonly condition: string; readonly included: string };
+  readonly price: MoneyView;
+  readonly feePayer: "buyer" | "seller" | "split";
+  readonly delivery: { readonly method: string; readonly deadline: number };
+  readonly inspectionHours: number;
+  readonly acceptancePoints: readonly string[];
+  readonly returnRule: string;
+}
+
+export interface DealView {
+  readonly id: string;
+  readonly state: string;
+  readonly yourSide: "buyer" | "seller";
+  readonly buyerId: string;
+  readonly sellerId: string;
+  readonly terms: {
+    readonly version: number;
+    readonly fingerprint: string;
+    readonly document: TermsDocument;
+    readonly quote: {
+      readonly price: MoneyView;
+      readonly fee: MoneyView;
+      readonly vat: MoneyView;
+      readonly buyerPays: MoneyView;
+      readonly sellerReceives: MoneyView;
+    };
+  };
+  readonly agreement: {
+    readonly buyer: { readonly confirmed: readonly string[]; readonly accepted: boolean };
+    readonly seller: { readonly confirmed: readonly string[]; readonly accepted: boolean };
+    readonly yourMissingPoints: readonly string[];
+    readonly agreed: boolean;
+  };
+  readonly acceptanceDeadline: number;
+  readonly fundingDeadline: number | null;
+  readonly inspectionEndsAt: number | null;
+  readonly holding: { readonly id: string; readonly state: string; readonly amount: MoneyView } | null;
+}
+
+export const CATEGORY_LABEL: Readonly<Record<string, string>> = {
+  phone_electronics: "Phone or electronics",
+  vehicle: "Vehicle",
+  service_stages: "Service in stages",
+  bulk_supply: "Bulk supply",
+  other: "Something else",
+};
+
+export const DELIVERY_LABEL: Readonly<Record<string, string>> = {
+  in_person_code: "Handed over in person",
+  shipped: "Sent by courier or post",
+  digital: "Delivered online",
+};
+
+export const RETURN_LABEL: Readonly<Record<string, string>> = {
+  return_for_refund: "If a point fails, the item can be returned for a full refund",
+  no_returns: "No returns; a problem is decided as a dispute",
+};
+
+export const FEE_PAYER_LABEL: Readonly<Record<string, string>> = {
+  buyer: "The buyer pays the fee",
+  seller: "The seller pays the fee",
+  split: "The fee is shared equally",
+};
+
+/** Suggested points to check, per kind of deal (docs/08, templates). The writer can change them. */
+export const SUGGESTED_POINTS: Readonly<Record<string, readonly string[]>> = {
+  phone_electronics: ["It is the model described", "It switches on and works", "The screen has no cracks", "It is not locked to another account"],
+  vehicle: ["The papers are in the seller's name", "The chassis number matches the papers", "It starts and drives"],
+  service_stages: ["The work described is finished", "It matches what was agreed"],
+  bulk_supply: ["The quantity is as agreed", "The quality matches the sample"],
+  other: ["It is as described"],
+};
+
+/**
+ * The deal in plain words, from fixed sentence templates, so the same terms always give the same words
+ * (docs/08, section 3). Written for the person reading it.
+ */
+export function plainWords(deal: DealView): string {
+  const d = deal.terms.document;
+  const q = deal.terms.quote;
+  const you = deal.yourSide;
+  const other = you === "buyer" ? deal.sellerId : deal.buyerId;
+  const deadline = bothCalendars(d.delivery.deadline).gregorian;
+  const who = you === "buyer" ? `You buy ${d.item.title} from ${other}` : `You sell ${d.item.title} to ${other}`;
+  const pays = you === "buyer" ? `You pay ${birr(q.buyerPays)}` : `The buyer pays ${birr(q.buyerPays)}`;
+  const gets = you === "seller" ? `you receive ${birr(q.sellerReceives)}` : `the seller receives ${birr(q.sellerReceives)}`;
+  const returns =
+    d.returnRule === "return_for_refund"
+      ? "If any point fails, the item can go back for a full refund."
+      : "There are no returns; a problem is decided as a dispute.";
+  return `${who}. ${pays}, which is held until the item is delivered by ${deadline} and the buyer has had ${d.inspectionHours} hours to check it. Then ${gets}. ${returns}`;
+}
+
+/** Where the deal is, as steps for the timeline. */
+export const STEPS = [
+  { state: "PROPOSED", label: "Terms agreed by both sides" },
+  { state: "AGREED", label: "Buyer pays; money held" },
+  { state: "ACTIVE", label: "Seller delivers" },
+  { state: "INSPECTING", label: "Buyer checks the item" },
+  { state: "ACCEPTED", label: "Money released to the seller" },
+  { state: "COMPLETED", label: "Seller paid" },
+] as const;
+
+export function stepOf(state: string, step: string): "done" | "current" | "todo" {
+  const order = ["PROPOSED", "AGREED", "ACTIVE", "DELIVERED", "INSPECTING", "ACCEPTED", "COMPLETED"];
+  const at = order.indexOf(state === "DELIVERED" ? "INSPECTING" : state);
+  const here = order.indexOf(step);
+  if (at < 0) return "todo";
+  if (here < at) return "done";
+  return here === at ? (state === "COMPLETED" ? "done" : "current") : "todo";
+}

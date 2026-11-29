@@ -1,0 +1,379 @@
+import { randomUUID } from "node:crypto";
+import { useEffect } from "react";
+import { data, Form, Link, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
+import { api } from "../lib/api.server.js";
+import { DELIVERY_LABEL, type DealView, FEE_PAYER_LABEL, plainWords, RETURN_LABEL, STEPS, stepOf } from "../lib/deal.js";
+import { birr, bothCalendars, KEY_POINT_TEXT, problemMessage, status } from "../lib/format.js";
+import { requireUser } from "../lib/session.server.js";
+
+/**
+ * One deal, for either side, at every stage. Every action is a real form, so it works before the page
+ * has finished loading and with JavaScript off (docs/05, principle 9). Each form carries its own
+ * idempotency key, made when the page is drawn, so sending it twice does the thing once.
+ */
+
+export function meta() {
+  return [{ title: "Your deal" }];
+}
+
+const FORMS = ["confirm", "accept", "pay", "testPay", "deliver", "acceptDelivery"] as const;
+
+export async function loader({ request, params }: { request: Request; params: { id?: string } }) {
+  const userId = await requireUser(request);
+  const deal = await api<DealView>("GET", `/v1/deals/${encodeURIComponent(params.id ?? "")}`, { user: userId });
+  if (!deal.ok) {
+    if (deal.problem.status === 404) throw data("Not found", { status: 404 });
+    throw data(problemMessage(deal.problem.code), { status: deal.problem.status });
+  }
+  const keys = Object.fromEntries(FORMS.map((name) => [name, randomUUID()])) as Record<(typeof FORMS)[number], string>;
+  return { deal: deal.value, keys, userId };
+}
+
+interface Payment {
+  readonly paymentId: string;
+  readonly state: string;
+  readonly amount: { readonly amount: string; readonly currency: string };
+  readonly checkoutUrl: string | null;
+}
+
+type ActionResult = { readonly error?: string; readonly payment?: Payment; readonly paid?: boolean };
+
+export async function action({ request, params }: { request: Request; params: { id?: string } }): Promise<ActionResult> {
+  const userId = await requireUser(request);
+  const form = await request.formData();
+  const intent = String(form.get("intent") ?? "");
+  const key = String(form.get("idempotencyKey") ?? "");
+  const version = Number(form.get("version"));
+  const id = encodeURIComponent(params.id ?? "");
+  const call = (path: string, body?: unknown) => api<unknown>("POST", path, { user: userId, idempotencyKey: key, ...(body === undefined ? {} : { body }) });
+
+  let result: Awaited<ReturnType<typeof call>>;
+  switch (intent) {
+    case "confirm":
+      result = await call(`/v1/deals/${id}/key-points/${encodeURIComponent(String(form.get("point") ?? ""))}/confirm`, { version });
+      break;
+    case "accept":
+      result = await call(`/v1/deals/${id}/accept`, { version });
+      break;
+    case "pay": {
+      const payment = await api<Payment>("POST", `/v1/deals/${id}/payments`, { user: userId });
+      return payment.ok ? { payment: payment.value } : { error: problemMessage(payment.problem.code) };
+    }
+    case "testPay": {
+      const paid = await api<unknown>("POST", `/v1/test/payments/${encodeURIComponent(String(form.get("paymentId") ?? ""))}/pay`, { user: userId });
+      return paid.ok ? { paid: true } : { error: problemMessage(paid.problem.code) };
+    }
+    case "deliver":
+      result = await call(`/v1/deals/${id}/deliver`);
+      break;
+    case "acceptDelivery":
+      result = await call(`/v1/deals/${id}/accept-delivery`);
+      break;
+    default:
+      return { error: "That action is not available." };
+  }
+  if (!result.ok) {
+    if (result.problem.code === "TERMS_CHANGED") return { error: "The terms changed since you opened this page. Read them again below before you confirm." };
+    return { error: problemMessage(result.problem.code) };
+  }
+  return {};
+}
+
+function When({ at }: { readonly at: number }) {
+  const both = bothCalendars(at);
+  return (
+    <span>
+      {both.gregorian} <span className="muted">({both.ethiopian} in the Ethiopian calendar)</span>
+    </span>
+  );
+}
+
+/** What happens next, for this side, in this state. */
+function Next({ deal }: { readonly deal: DealView }) {
+  const buyer = deal.yourSide === "buyer";
+  switch (deal.state) {
+    case "PROPOSED":
+      return deal.agreement.yourMissingPoints.length > 0 || !deal.agreement[deal.yourSide].accepted ? (
+        <p>Read the terms below, confirm each key point, then accept.</p>
+      ) : (
+        <p>
+          You have accepted. Waiting for the other side to accept by <When at={deal.acceptanceDeadline} />.
+        </p>
+      );
+    case "AGREED":
+      return buyer ? (
+        <p>Both sides agreed. Pay now; the money is held until you have the item.</p>
+      ) : (
+        <p>
+          Both sides agreed. Waiting for the buyer to pay
+          {deal.fundingDeadline ? (
+            <>
+              {" "}
+              by <When at={deal.fundingDeadline} />
+            </>
+          ) : null}
+          . Do not hand over anything yet.
+        </p>
+      );
+    case "ACTIVE":
+      return buyer ? (
+        <p>The money is held. Wait for the seller to deliver.</p>
+      ) : (
+        <p>The money is held. You can now deliver. Mark the deal delivered when you have.</p>
+      );
+    case "DELIVERED":
+    case "INSPECTING":
+      return buyer ? (
+        <p>
+          Check the item against every point below
+          {deal.inspectionEndsAt ? (
+            <>
+              {" "}
+              before <When at={deal.inspectionEndsAt} />
+            </>
+          ) : null}
+          . Accept when you are happy.
+        </p>
+      ) : (
+        <p>
+          The buyer is checking the item
+          {deal.inspectionEndsAt ? (
+            <>
+              {" "}
+              until <When at={deal.inspectionEndsAt} />
+            </>
+          ) : null}
+          .
+        </p>
+      );
+    case "ACCEPTED":
+      return <p>The money is released to the seller and on its way.</p>;
+    case "COMPLETED":
+      return <p>Done. The seller has been paid.</p>;
+    default:
+      return <p>{status(deal.state).label}.</p>;
+  }
+}
+
+function useWaitForPayment(waiting: boolean) {
+  const revalidator = useRevalidator();
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setInterval(() => {
+      if (revalidator.state === "idle") void revalidator.revalidate();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [waiting, revalidator]);
+}
+
+export default function DealPage() {
+  const { deal, keys } = useLoaderData<typeof loader>();
+  const result = useActionData<typeof action>();
+  const navigation = useNavigation();
+  const busy = navigation.state !== "idle";
+  const chip = status(deal.state);
+  const d = deal.terms.document;
+  const q = deal.terms.quote;
+  const buyer = deal.yourSide === "buyer";
+  const mine = deal.agreement[deal.yourSide];
+  const waitingForPayment = deal.state === "AGREED" && result?.paid === true;
+  useWaitForPayment(waitingForPayment);
+
+  const held = ["ACTIVE", "DELIVERED", "INSPECTING", "RETURNING", "DISPUTED"].includes(deal.state);
+  const where = held ? "Held for this deal" : deal.state === "ACCEPTED" || deal.state === "COMPLETED" ? "Released to the seller" : "Not paid yet";
+
+  return (
+    <main aria-busy={busy}>
+      <section className="card moneybox" aria-labelledby="deal-heading">
+        <p className="eyebrow">
+          Deal {deal.id.slice(0, 8)} · you are the {deal.yourSide}
+        </p>
+        <h1 id="deal-heading">{d.item.title}</h1>
+        <span className={`chip ${chip.tone}`} data-state={deal.state}>
+          {chip.label}
+        </span>
+        <p className="amount">{birr(q.buyerPays)}</p>
+        <p className="where">{where}</p>
+        <div className="next">
+          <p className="eyebrow">What happens next</p>
+          <Next deal={deal} />
+        </div>
+      </section>
+
+      {result?.error ? (
+        <div className="banner danger" role="alert">
+          <span>{result.error}</span>
+        </div>
+      ) : null}
+
+      {/* The one main action for this side, at this stage. */}
+      {deal.state === "AGREED" && buyer ? (
+        result?.payment && !waitingForPayment ? (
+          <section className="card" aria-labelledby="pay-heading">
+            <h2 id="pay-heading">Pay {birr(result.payment.amount)}</h2>
+            <p className="muted">In test mode the payment page is simulated. With a real provider you would pay with telebirr, CBE Birr or a bank there.</p>
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="testPay" />
+              <input type="hidden" name="paymentId" value={result.payment.paymentId} />
+              <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+                Pay now (test)
+              </button>
+            </Form>
+          </section>
+        ) : waitingForPayment ? (
+          <div className="banner" role="status">
+            <span>
+              Payment sent. Waiting for the provider to confirm it; this page updates by itself. <Link to=".">Check again</Link>
+            </span>
+          </div>
+        ) : (
+          <Form method="post" replace className="card">
+            <input type="hidden" name="intent" value="pay" />
+            <input type="hidden" name="idempotencyKey" value={keys.pay} />
+            <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+              Pay {birr(q.buyerPays)}
+            </button>
+          </Form>
+        )
+      ) : null}
+
+      {deal.state === "ACTIVE" && !buyer ? (
+        <Form method="post" replace className="card">
+          <input type="hidden" name="intent" value="deliver" />
+          <input type="hidden" name="idempotencyKey" value={keys.deliver} />
+          <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+            I have delivered it
+          </button>
+        </Form>
+      ) : null}
+
+      {deal.state === "INSPECTING" && buyer ? (
+        <Form method="post" replace className="card">
+          <p>Accept only if every point below is true. Accepting releases the money to the seller.</p>
+          <input type="hidden" name="intent" value="acceptDelivery" />
+          <input type="hidden" name="idempotencyKey" value={keys.acceptDelivery} />
+          <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+            Everything is as agreed: release the money
+          </button>
+        </Form>
+      ) : null}
+
+      <section className="card" aria-labelledby="terms-heading">
+        <h2 id="terms-heading">The terms, version {deal.terms.version}</h2>
+        <p>{plainWords(deal)}</p>
+        <dl className="kv">
+          <div>
+            <dt>Price</dt>
+            <dd>{birr(q.price)}</dd>
+          </div>
+          <div>
+            <dt>Escrow fee</dt>
+            <dd>{birr(q.fee)}</dd>
+          </div>
+          <div>
+            <dt>VAT on the fee</dt>
+            <dd>{birr(q.vat)}</dd>
+          </div>
+          <div className="total">
+            <dt>The buyer pays</dt>
+            <dd>{birr(q.buyerPays)}</dd>
+          </div>
+          <div className="total">
+            <dt>The seller receives</dt>
+            <dd>{birr(q.sellerReceives)}</dd>
+          </div>
+        </dl>
+        <h3 className="after-action">The buyer accepts the item when all of these are true</h3>
+        <ol>
+          {d.acceptancePoints.map((point) => (
+            <li key={point}>{point}</li>
+          ))}
+        </ol>
+        <dl className="kv">
+          <div>
+            <dt>Condition</dt>
+            <dd>{d.item.condition}</dd>
+          </div>
+          {d.item.included !== "" ? (
+            <div>
+              <dt>Comes with</dt>
+              <dd>{d.item.included}</dd>
+            </div>
+          ) : null}
+          <div>
+            <dt>Delivery</dt>
+            <dd>{DELIVERY_LABEL[d.delivery.method] ?? d.delivery.method}</dd>
+          </div>
+          <div>
+            <dt>Delivered by</dt>
+            <dd>
+              <When at={d.delivery.deadline} />
+            </dd>
+          </div>
+          <div>
+            <dt>Time to check it</dt>
+            <dd>{d.inspectionHours} hours</dd>
+          </div>
+          <div>
+            <dt>Fee</dt>
+            <dd>{FEE_PAYER_LABEL[d.feePayer]}</dd>
+          </div>
+          <div>
+            <dt>If a point fails</dt>
+            <dd>{RETURN_LABEL[d.returnRule] ?? d.returnRule}</dd>
+          </div>
+        </dl>
+      </section>
+
+      {deal.state === "PROPOSED" && !mine.accepted ? (
+        <section className="card" aria-labelledby="confirm-heading">
+          <h2 id="confirm-heading">Confirm each key point</h2>
+          <p className="muted">You can accept only when you have confirmed all six.</p>
+          <ul className="points">
+            {Object.entries(KEY_POINT_TEXT).map(([point, text]) => {
+              const done = mine.confirmed.includes(point);
+              return (
+                <li key={point} data-point={point} data-done={done}>
+                  <div className="title">{text.title}</div>
+                  <p className="detail">{text.detail}</p>
+                  {done ? (
+                    <span className="done">✓ Confirmed</span>
+                  ) : (
+                    <Form method="post" replace preventScrollReset>
+                      <input type="hidden" name="intent" value="confirm" />
+                      <input type="hidden" name="point" value={point} />
+                      <input type="hidden" name="version" value={deal.terms.version} />
+                      <input type="hidden" name="idempotencyKey" value={`${keys.confirm}-${point}`} />
+                      <button type="submit" className="btn" disabled={busy}>
+                        I confirm this
+                      </button>
+                    </Form>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <Form method="post" replace>
+            <input type="hidden" name="intent" value="accept" />
+            <input type="hidden" name="version" value={deal.terms.version} />
+            <input type="hidden" name="idempotencyKey" value={keys.accept} />
+            <button type="submit" className="btn btn-primary btn-block" disabled={busy || deal.agreement.yourMissingPoints.length > 0}>
+              Accept these terms
+            </button>
+          </Form>
+        </section>
+      ) : null}
+
+      <section className="card" aria-labelledby="progress-heading">
+        <h2 id="progress-heading">Progress</h2>
+        <ol className="timeline">
+          {STEPS.map((step) => (
+            <li key={step.state} data-step={stepOf(deal.state, step.state)}>
+              {step.label}
+            </li>
+          ))}
+        </ol>
+      </section>
+    </main>
+  );
+}

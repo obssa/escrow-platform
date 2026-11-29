@@ -1,0 +1,195 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "./api.server.js";
+import { readWebConfig } from "./config.server.js";
+import { type DealView, plainWords, STEPS, stepOf } from "./deal.js";
+import { birr, bothCalendars, limitMessage, problemMessage, status } from "./format.js";
+
+// Obviously not a real secret: long enough for the rule, nothing else.
+const SECRET = "s".repeat(32);
+
+describe("money and dates on screen", () => {
+  it("shows amounts in birr, and a dash rather than a wrong number for anything unreadable", () => {
+    expect(birr({ amount: "5800000", currency: "ETB" })).toBe("ETB 58,000.00");
+    expect(birr({ amount: "1", currency: "ETB" })).toBe("ETB 0.01");
+    expect(birr({ amount: "-5", currency: "ETB" })).toBe("—");
+    expect(birr({ amount: "5", currency: "USD" })).toBe("—");
+    expect(birr(null)).toBe("—");
+    expect(birr(undefined)).toBe("—");
+  });
+
+  it("shows a date in both calendars, in Addis Ababa time", () => {
+    // 29 Nov 2026, 21:30 in Addis Ababa is 20 Hidar 2019 in the Ethiopian calendar.
+    const at = Date.UTC(2026, 10, 29, 18, 30);
+    const both = bothCalendars(at);
+    expect(both.gregorian).toContain("29 Nov 2026");
+    expect(both.gregorian).toContain("21:30");
+    expect(both.ethiopian).toBe("20 Hedar 2019");
+  });
+
+  it("has one wording for each deal state, and a fallback", () => {
+    expect(status("ACTIVE")).toEqual({ label: "Money held", tone: "held" });
+    expect(status("DISPUTED").tone).toBe("danger");
+    expect(status("SOMETHING_NEW")).toEqual({ label: "SOMETHING_NEW", tone: "muted" });
+  });
+
+  it("explains refusals and limits in plain words", () => {
+    expect(problemMessage("POINTS_NOT_CONFIRMED")).toBe("Confirm every key point before accepting.");
+    expect(problemMessage("NO_SUCH_CODE")).toBe("Something went wrong. Try again.");
+    expect(limitMessage({ code: "OVER_DAILY_LIMIT", side: "buyer" })).toBe("The buyer has reached their limit for today.");
+    expect(limitMessage({ code: "OVER_DEAL_LIMIT", side: "seller" })).toContain("The seller");
+    expect(limitMessage({ code: "OVER_LAUNCH_CAP_DEAL" })).toContain("While the service is new");
+    expect(limitMessage({ code: "LEVEL_CANNOT_TRANSACT" })).toContain("This deal");
+    expect(limitMessage({ code: "NO_SUCH_CODE" })).toBe("This deal is over a limit.");
+  });
+});
+
+const deal = (change: Partial<DealView> = {}, side: "buyer" | "seller" = "buyer"): DealView => ({
+  id: "019ad000-0000-7000-8000-000000000000",
+  state: "PROPOSED",
+  yourSide: side,
+  buyerId: "almaz",
+  sellerId: "abebe",
+  terms: {
+    version: 1,
+    fingerprint: "f",
+    document: {
+      category: "phone_electronics",
+      item: { title: "Samsung Galaxy A54", condition: "Used, like new", included: "" },
+      price: { amount: "5800000", currency: "ETB" },
+      feePayer: "seller",
+      delivery: { method: "in_person_code", deadline: Date.UTC(2026, 11, 6, 20, 59) },
+      inspectionHours: 24,
+      acceptancePoints: ["It switches on"],
+      returnRule: "return_for_refund",
+    },
+    quote: {
+      price: { amount: "5800000", currency: "ETB" },
+      fee: { amount: "87000", currency: "ETB" },
+      vat: { amount: "13050", currency: "ETB" },
+      buyerPays: { amount: "5800000", currency: "ETB" },
+      sellerReceives: { amount: "5699950", currency: "ETB" },
+    },
+  },
+  agreement: { buyer: { confirmed: [], accepted: true }, seller: { confirmed: [], accepted: false }, yourMissingPoints: [], agreed: false },
+  acceptanceDeadline: 0,
+  fundingDeadline: null,
+  inspectionEndsAt: null,
+  holding: null,
+  ...change,
+});
+
+describe("the deal in plain words", () => {
+  it("is written for the person reading it, from fixed sentences", () => {
+    expect(plainWords(deal())).toBe(
+      "You buy Samsung Galaxy A54 from abebe. You pay ETB 58,000.00, which is held until the item is delivered by 6 Dec 2026, 23:59 and the buyer has had 24 hours to check it. Then the seller receives ETB 56,999.50. If any point fails, the item can go back for a full refund.",
+    );
+    const forSeller = plainWords(deal({}, "seller"));
+    expect(forSeller).toMatch(/^You sell Samsung Galaxy A54 to almaz\. The buyer pays/);
+    expect(forSeller).toContain("Then you receive ETB 56,999.50.");
+  });
+
+  it("says when there are no returns", () => {
+    const noReturns = deal();
+    const document = { ...noReturns.terms.document, returnRule: "no_returns" };
+    expect(plainWords({ ...noReturns, terms: { ...noReturns.terms, document } })).toContain("There are no returns");
+  });
+});
+
+describe("the progress timeline", () => {
+  it("marks steps done, current and still to come", () => {
+    expect(STEPS.map((s) => stepOf("ACTIVE", s.state))).toEqual(["done", "done", "current", "todo", "todo", "todo"]);
+    expect(stepOf("DELIVERED", "INSPECTING")).toBe("current");
+    expect(STEPS.map((s) => stepOf("COMPLETED", s.state))).toEqual(["done", "done", "done", "done", "done", "done"]);
+    expect(stepOf("CANCELLED", "PROPOSED")).toBe("todo");
+  });
+});
+
+describe("the web server's settings", () => {
+  it("needs a session secret and refuses live mode", () => {
+    expect(readWebConfig({ SESSION_SECRET: SECRET })).toEqual({ apiUrl: "http://127.0.0.1:8080", sessionSecret: SECRET, mode: "test", secureCookies: false });
+    expect(readWebConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(true);
+    expect(() => readWebConfig({})).toThrow("SESSION_SECRET");
+    expect(() => readWebConfig({ SESSION_SECRET: "short" })).toThrow("SESSION_SECRET");
+    expect(() => readWebConfig({ SESSION_SECRET: SECRET, MODE: "live" })).toThrow("live mode");
+    expect(() => readWebConfig({ SESSION_SECRET: SECRET, API_URL: "http://api/with/path" })).toThrow("API_URL");
+  });
+});
+
+describe("signing in (test mode)", () => {
+  beforeEach(() => {
+    vi.stubEnv("SESSION_SECRET", SECRET);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("keeps the person in a signed cookie that cannot be edited", async () => {
+    const { currentUser, signIn, signOut, requireUser } = await import("./session.server.js");
+    const signedIn = await signIn(new Request("http://web/sign-in"), "almaz", "/deals/new");
+    expect(signedIn.status).toBe(302);
+    expect(signedIn.headers.get("location")).toBe("/deals/new");
+    const cookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    expect(cookie).toMatch(/^escrow_session=/);
+    expect(signedIn.headers.get("set-cookie")).toMatch(/HttpOnly/i);
+
+    const withCookie = new Request("http://web/", { headers: { cookie } });
+    expect(await currentUser(withCookie)).toBe("almaz");
+    expect(await requireUser(withCookie)).toBe("almaz");
+
+    const [name = "", value = ""] = cookie.split("=");
+    const edited = `${name}=${value.slice(0, -3)}abc`;
+    expect(await currentUser(new Request("http://web/", { headers: { cookie: edited } }))).toBeNull();
+
+    const out = await signOut(withCookie);
+    expect(out.headers.get("set-cookie")).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/i);
+  });
+
+  it("sends someone who is not signed in to sign in, and back afterwards", async () => {
+    const { requireUser } = await import("./session.server.js");
+    const thrown = await requireUser(new Request("http://web/deals/abc")).catch((response: unknown) => response);
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).headers.get("location")).toBe("/sign-in?back=%2Fdeals%2Fabc");
+  });
+
+  it("accepts only plain names and follows only same-site paths", async () => {
+    const { isValidName, safeBack } = await import("./session.server.js");
+    expect(isValidName("almaz_1")).toBe(true);
+    for (const bad of ["", "has space", "x".repeat(101), "<script>"]) expect(isValidName(bad)).toBe(false);
+    expect(safeBack("/deals/1")).toBe("/deals/1");
+    for (const bad of [null, "https://evil.example", "//evil.example", "deals"]) expect(safeBack(bad)).toBe("/");
+  });
+});
+
+describe("calls to the API", () => {
+  beforeEach(() => {
+    vi.stubEnv("SESSION_SECRET", SECRET);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("sends who is asking and the idempotency key, and returns the answer", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      seen.push({ url, init });
+      return Promise.resolve(new Response(JSON.stringify({ id: "d1" }), { status: 201 }));
+    });
+    expect(await api("POST", "/v1/deals", { user: "almaz", body: { a: 1 }, idempotencyKey: "k1" })).toEqual({ ok: true, value: { id: "d1" } });
+    expect(seen[0]?.url).toBe("http://127.0.0.1:8080/v1/deals");
+    expect(seen[0]?.init.headers).toMatchObject({ "x-test-user": "almaz", "idempotency-key": "k1", "content-type": "application/json" });
+    expect(seen[0]?.init.body).toBe('{"a":1}');
+  });
+
+  it("passes on a refusal with its code, and copes with an answer it cannot read or no answer at all", async () => {
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify({ code: "OVER_LIMITS", title: "x", reasons: [] }), { status: 422 })));
+    expect(await api("GET", "/v1/deals/x", { user: "almaz" })).toEqual({ ok: false, problem: { code: "OVER_LIMITS", title: "x", reasons: [], status: 422 } });
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response("<html>", { status: 502 })));
+    expect(await api("GET", "/v1/deals/x", { user: "almaz" })).toEqual({
+      ok: false,
+      problem: { status: 502, code: "UNEXPECTED", title: "Something went wrong. Try again." },
+    });
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
+    expect(await api("GET", "/v1/deals/x", { user: "almaz" })).toMatchObject({ ok: false, problem: { code: "API_UNAVAILABLE", status: 503 } });
+  });
+});

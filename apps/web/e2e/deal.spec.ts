@@ -1,0 +1,157 @@
+import { type Browser, expect, type Page, test } from "@playwright/test";
+import { API_URL } from "./stack.js";
+
+/**
+ * Two people make one deal from start to finish in a real browser, against the real API, worker
+ * and database, with the simulated payment provider.
+ */
+
+const POINTS = ["price", "item", "deadline", "release", "problem", "safety"] as const;
+let serial = 0;
+const name = (role: string): string => `${role}_${Date.now().toString(36)}_${++serial}`;
+
+async function personIn(browser: Browser, who: string, javaScript = true): Promise<Page> {
+  const context = await browser.newContext({ javaScriptEnabled: javaScript });
+  const page = await context.newPage();
+  await page.goto("/sign-in");
+  await page.getByLabel("Your name").fill(who);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByText(`Signed in as ${who}`)).toBeVisible();
+  return page;
+}
+
+/** The seller writes the terms and sends them to the buyer. Returns the deal's address. */
+async function proposeAsSeller(page: Page, buyer: string, price = "20,000"): Promise<string> {
+  await page.getByRole("link", { name: "Start a deal" }).click();
+  await page.getByLabel("I am selling").check();
+  await page.getByLabel("The other person").fill(buyer);
+  await page.getByLabel("Exactly what is sold").fill("Samsung Galaxy A54, 128 GB, black");
+  await page.getByLabel("Condition").fill("Used, like new");
+  await page.getByLabel("Price in birr").fill(price);
+  await page.getByRole("button", { name: "Send the terms" }).click();
+  await expect(page).toHaveURL(/\/deals\/[0-9a-f-]{36}$/);
+  return new URL(page.url()).pathname;
+}
+
+async function confirmAndAccept(page: Page): Promise<void> {
+  for (const point of POINTS) {
+    await page.locator(`[data-point=${point}]`).getByRole("button", { name: "I confirm this" }).click();
+    await expect(page.locator(`[data-point=${point}][data-done=true]`)).toBeVisible();
+  }
+  await page.getByRole("button", { name: "Accept these terms" }).click();
+}
+
+const chip = (page: Page) => page.locator(".chip");
+
+test("a deal from proposal to the seller being paid", async ({ browser }) => {
+  const buyerName = name("buyer");
+  const sellerName = name("seller");
+  const seller = await personIn(browser, sellerName);
+  const buyer = await personIn(browser, buyerName);
+
+  const deal = await proposeAsSeller(seller, buyerName);
+  await expect(chip(seller)).toHaveText("Waiting for agreement");
+  await expect(seller.getByText("You have accepted.")).toBeVisible();
+
+  await buyer.goto(deal);
+  await expect(buyer.getByRole("heading", { level: 1 })).toHaveText("Samsung Galaxy A54, 128 GB, black");
+  await expect(buyer.getByText(`You buy Samsung Galaxy A54, 128 GB, black from ${sellerName}.`)).toBeVisible();
+  await expect(buyer.getByRole("button", { name: "Accept these terms" })).toBeDisabled();
+  await confirmAndAccept(buyer);
+  await expect(chip(buyer)).toHaveText("Agreed, waiting for payment");
+
+  await buyer.getByRole("button", { name: /^Pay ETB 20,000\.00$/ }).click();
+  await buyer.getByRole("button", { name: "Pay now (test)" }).click();
+  // The page updates by itself once the provider has confirmed the payment.
+  await expect(chip(buyer)).toHaveText("Money held", { timeout: 20_000 });
+
+  await seller.reload();
+  await expect(chip(seller)).toHaveText("Money held");
+  await seller.getByRole("button", { name: "I have delivered it" }).click();
+  await expect(chip(seller)).toHaveText("Buyer is checking");
+
+  await buyer.reload();
+  await buyer.getByRole("button", { name: "Everything is as agreed: release the money" }).click();
+  await expect(chip(buyer)).toHaveText(/Money released|Completed/);
+
+  // The worker sends the payout and the provider confirms it.
+  await expect(async () => {
+    await seller.reload();
+    await expect(chip(seller)).toHaveText("Completed");
+  }).toPass({ timeout: 20_000 });
+});
+
+test("every step of agreeing works with JavaScript turned off", async ({ browser }) => {
+  const buyerName = name("buyer");
+  const seller = await personIn(browser, name("seller"));
+  const deal = await proposeAsSeller(seller, buyerName);
+
+  const buyer = await personIn(browser, buyerName, false);
+  await buyer.goto(deal);
+  await confirmAndAccept(buyer);
+  await expect(chip(buyer)).toHaveText("Agreed, waiting for payment");
+});
+
+test("terms that changed after the page was opened cannot be confirmed unseen", async ({ browser, request }) => {
+  const buyerName = name("buyer");
+  const sellerName = name("seller");
+  const seller = await personIn(browser, sellerName);
+  const deal = await proposeAsSeller(seller, buyerName);
+  const buyer = await personIn(browser, buyerName);
+  await buyer.goto(deal);
+
+  // Meanwhile the seller changes the price, straight through the API.
+  const dealId = deal.split("/").pop() ?? "";
+  const current = await (await request.get(`${API_URL}/v1/deals/${dealId}`, { headers: { "x-test-user": sellerName } })).json();
+  const changed = await request.post(`${API_URL}/v1/deals/${dealId}/terms`, {
+    headers: { "x-test-user": sellerName, "idempotency-key": `change-${dealId}`, "content-type": "application/json" },
+    data: { terms: { ...current.terms.document, price: { amount: "10000000", currency: "ETB" } }, reason: "New price" },
+  });
+  expect(changed.status()).toBe(200);
+
+  await buyer.locator("[data-point=price]").getByRole("button", { name: "I confirm this" }).click();
+  await expect(buyer.getByRole("alert")).toContainText("The terms changed since you opened this page");
+  await expect(buyer.getByRole("heading", { name: "The terms, version 2" })).toBeVisible();
+  await expect(buyer.locator("[data-point=price][data-done=false]")).toBeVisible();
+});
+
+test("the terms form explains what is wrong", async ({ browser }) => {
+  const seller = await personIn(browser, name("seller"));
+  await seller.goto("/deals/new");
+  await seller.getByLabel("The other person").fill(name("buyer"));
+  await seller.getByLabel("Exactly what is sold").fill("A phone");
+  await seller.getByLabel("Condition").fill("New");
+  await seller.getByLabel("Price in birr").fill("lots");
+  await seller.getByRole("button", { name: "Send the terms" }).click();
+  await expect(seller.getByRole("alert")).toContainText("Write the price in birr");
+
+  await seller.getByLabel("Price in birr").fill("5,000,000");
+  await seller.getByRole("button", { name: "Send the terms" }).click();
+  await expect(seller.getByRole("alert")).toContainText("This deal is over a limit");
+  await expect(seller.getByRole("alert")).toContainText("While the service is new, deals this large are not accepted yet.");
+});
+
+test("someone who is not part of a deal cannot see it, and nobody can without signing in", async ({ browser }) => {
+  const seller = await personIn(browser, name("seller"));
+  const deal = await proposeAsSeller(seller, name("buyer"));
+
+  const stranger = await personIn(browser, name("stranger"));
+  const response = await stranger.goto(deal);
+  expect(response?.status()).toBe(404);
+  await expect(stranger.getByRole("heading", { level: 1 })).toHaveText("Not found");
+
+  const anonymous = await (await browser.newContext()).newPage();
+  await anonymous.goto(deal);
+  await expect(anonymous).toHaveURL(/\/sign-in\?back=/);
+});
+
+test("pages fit a phone screen and have one main heading", async ({ browser }) => {
+  const seller = await personIn(browser, name("seller"));
+  const deal = await proposeAsSeller(seller, name("buyer"));
+  for (const path of ["/", "/deals/new", deal]) {
+    await seller.goto(path);
+    expect(await seller.locator("h1").count()).toBe(1);
+    const overflow = await seller.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+  }
+});
