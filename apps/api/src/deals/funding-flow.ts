@@ -20,6 +20,7 @@ import { confirmCollection, type Headers, type PaymentProvider, receiveCallback 
 import { transact } from "../platform/db.js";
 import { publish, storeCallback } from "../platform/queue.js";
 import { type Actor, asParty, type Context, loadDeal, type MoneyView, MS, recordEvent, TS, UUID } from "./agreement-flow.js";
+import { queueReturn } from "./refund-flow.js";
 
 /**
  * Paying into a holding. See docs/02-architecture.md, section 7, and docs/03, sections 3 and 4.
@@ -258,7 +259,9 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
       const reason = lateSuccess ? "LATE_SUCCESS" : outcome.outcome === "mismatch" ? "AMOUNT_MISMATCH" : "DEAL_NOT_WAITING_FOR_MONEY";
       entry = unmatchedPayment({ paymentId: payment.id, provider: ctx.provider.code, paid: outcome.paid, providerCharge: outcome.providerCharge });
       await setPayment(tx, ctx, payment.id, collected, { result: "unmatched", reason });
-      // Someone has to give this money back. The outbox makes sure it is not forgotten.
+      // The money goes back in full, to the payment it came from. Queued in this transaction, so it is never forgotten.
+      await queueReturn(tx, ctx, { dealId: deal.id, paymentId: payment.id, amount: outcome.paid, reason });
+      // A person is told too: money that could not be used can point to a mistake worth looking at.
       await publish(tx, ctx.mode, "payment.unmatched", { paymentId: payment.id, dealId: deal.id, reason });
     }
     // These entries always balance and only add to a balance, so a refusal would be a bug. unwrap stops loudly.

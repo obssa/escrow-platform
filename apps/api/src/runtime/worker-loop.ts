@@ -1,4 +1,5 @@
 import { pollOpenPayments } from "../deals/funding-flow.js";
+import { pollSubmittedRefunds } from "../deals/refund-flow.js";
 import { pollSubmittedPayouts, type ReleaseContext, releaseElapsedInspections } from "../deals/release-flow.js";
 import { type PassOptions, processInbox, processOutbox } from "../deals/worker.js";
 
@@ -14,7 +15,7 @@ export interface WorkerOptions {
   readonly pass: PassOptions;
   /** How long to rest between rounds. */
   readonly intervalMs: number;
-  /** Ask the provider about open payments and payouts every this-many rounds. Callbacks cover the rest. */
+  /** Ask the provider about open payments, payouts and refunds every this-many rounds. Callbacks cover the rest. */
   readonly pollEveryRounds: number;
   /** Stops the loop after the round in progress. */
   readonly signal: AbortSignal;
@@ -48,6 +49,7 @@ export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "p
     ["outbox", () => processOutbox(ctx, { ...options.pass, onError: (error) => options.onError("outbox", error) })],
     ["poll_payments", polling ? () => pollOpenPayments(ctx, options.pass.limit, (error) => options.onError("poll_payments", error)) : undefined],
     ["poll_payouts", polling ? () => pollSubmittedPayouts(ctx, options.pass.limit, (error) => options.onError("poll_payouts", error)) : undefined],
+    ["poll_refunds", polling ? () => pollSubmittedRefunds(ctx, options.pass.limit, (error) => options.onError("poll_refunds", error)) : undefined],
     ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
   ];
   for (const [name, run] of steps) {

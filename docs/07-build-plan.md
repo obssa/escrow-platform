@@ -44,9 +44,25 @@ Each release ends with something that works and a gate that must pass before the
 
 R1 is complete. The race test that the design lists for a release and a dispute at the same instant waits for disputes to be built.
 
-Known gaps after step 7, to be closed in later steps: sending unmatched money back; expiry of unanswered and unpaid deals; requeueing a payout after a person has looked at it; the handover code; refunds; disputes; real sign-in; a production build. The service can be started and tried in test mode (`pnpm sandbox`, see the README).
+Known gaps after step 7, to be closed in later steps: expiry of unanswered and unpaid deals; requeueing a payout after a person has looked at it; the handover code; refunds; disputes; real sign-in; a production build. The service can be started and tried in test mode (`pnpm sandbox`, see the README).
 
 Open dependency findings (29 Nov 2026): two of moderate severity, both in `glob` and `minimatch` as pulled in by the test-only tool `testcontainers`. They are not in anything that ships. CI fails on findings of high severity or above.
+
+## R2 steps that do not need the provider's answers
+
+R2 cannot go live without the payment company's answers (see below). These steps can be built and tested on the simulator meanwhile, one pull request each, in this order.
+
+| #   | Step                                                                                                                        | State       |
+| --- | --------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| 1   | Send back money that could not be used, automatically (docs/03, section 4.3)                                                | In progress |
+| 2   | Fixes from the independent review of the first load-run changes (limits counted on the day terms change; midnight; workers) | To do       |
+| 3   | A person requeues a payout or refund after fixing its cause                                                                 | To do       |
+| 4   | Expiry of unanswered proposals and unpaid deals                                                                             | To do       |
+| 5   | Handover code                                                                                                               | To do       |
+| 6   | Cancelling by agreement: refunds out of a holding                                                                           | To do       |
+| 7   | Disputes tied to an agreed term; the release-and-dispute race test                                                          | To do       |
+| 8   | Back office for one operator: the queues of messages for people                                                             | To do       |
+| 9   | Real sign-in, and Amharic in the web app                                                                                    | To do       |
 
 ## Technical tests that gate later features
 

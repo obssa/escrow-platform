@@ -1,10 +1,11 @@
 import type { Queryable } from "@escrow/ledger";
 import { backoffSeconds, failedOnce, finish, publish, type QueueName, retryLater, setAside, takeInbox, takeOutbox } from "../platform/queue.js";
 import { settlePayment } from "./funding-flow.js";
+import { sendRefund, settleRefund } from "./refund-flow.js";
 import { type ReleaseContext, sendPayout, settlePayout } from "./release-flow.js";
 
 /**
- * The background work: handling stored provider callbacks and sending payouts.
+ * The background work: handling stored provider callbacks, and sending payouts and refunds.
  * See docs/02-architecture.md, section 6, and docs/adr/0002-background-jobs.md.
  *
  * Each function does one pass and returns. They can run as often as wanted and from as many workers
@@ -109,7 +110,6 @@ const DEFAULT_CONCURRENCY = 8;
 const LATER: Readonly<Record<string, string>> = {
   retry: "PROVIDER_UNAVAILABLE",
   not_yet: "NOT_YET",
-  no_handler: "NO_HANDLER_YET",
   paused: "PAYOUTS_PAUSED",
   wait: "NOT_BEFORE",
 };
@@ -125,22 +125,24 @@ export async function processInbox(ctx: ReleaseContext, options: PassOptions): P
       let outcome: string;
       if (message.kind === "collection") outcome = await settlePayment(ctx, message.reference);
       else if (message.kind === "transfer") outcome = await settlePayout(ctx, message.reference);
-      else outcome = "no_handler";
+      else outcome = await settleRefund(ctx, message.reference);
       return LATER[outcome] ?? null;
     }),
   );
 }
 
 /** The outbox topics this worker acts on. Other topics are messages for people and are read by the back office. */
-export const WORKER_TOPICS = ["payout.send"] as const;
+export const WORKER_TOPICS = ["payout.send", "refund.send"] as const;
 
-/** Sends the payouts of this worker's mode that are ready. One that must wait is tried again later. */
+/** Sends the payouts and refunds of this worker's mode that are ready. One that must wait is tried again later. */
 export async function processOutbox(ctx: ReleaseContext, options: PassOptions): Promise<Pass> {
   const rows = await takeOutbox(ctx.pool, ctx.mode, options.limit, options.leaseSeconds, WORKER_TOPICS);
   return pass(rows, options.concurrency ?? DEFAULT_CONCURRENCY, (message) =>
     handle(ctx, ctx.pool, "outbox", message, options, async () => {
-      const { payoutId } = message.payload as { readonly payoutId?: unknown };
-      const sent = typeof payoutId === "string" ? await sendPayout(ctx, payoutId) : "unknown";
+      const { payoutId, refundId } = message.payload as { readonly payoutId?: unknown; readonly refundId?: unknown };
+      let sent: string = "unknown";
+      if (message.topic === "payout.send" && typeof payoutId === "string") sent = await sendPayout(ctx, payoutId);
+      else if (message.topic === "refund.send" && typeof refundId === "string") sent = await sendRefund(ctx, refundId);
       return LATER[sent] ?? null;
     }),
   );

@@ -330,12 +330,10 @@ describe("things that are not payments we know", () => {
     expect(await settlePayment(context(), "not-a-payment")).toBe("unknown");
   });
 
-  it("a callback about a refund waits until refunds are handled", async () => {
-    const payout = sim.forgeCallback("refund", "rf_1", "kit-secret");
-    await receiveProviderCallback(context(), payout.rawBody, payout.headers);
-    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
-    const stored = await db.app.query("SELECT last_error FROM app.inbox WHERE reference = 'rf_1'");
-    expect(stored.rows).toEqual([{ last_error: "NO_HANDLER_YET" }]);
+  it("a callback about a refund we do not know is put aside and nothing happens", async () => {
+    const stray = sim.forgeCallback("refund", "rf_1", "kit-secret");
+    await receiveProviderCallback(context(), stray.rawBody, stray.headers);
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
   });
 
   it("a test payment is invisible to live mode", async () => {
