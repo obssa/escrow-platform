@@ -186,6 +186,11 @@ describe("believing a payout or refund", () => {
       outcome: "mismatch",
       reason: "REFERENCE",
     });
+    // The charge only matters once the transfer is made: a pending or failed answer is read as such, whatever it says.
+    expect(await confirmTransfer(answering({ transfer: { ...sent, state: "pending", charge: santim(-5n) } }), "transfer", wanted)).toEqual({
+      outcome: "not_yet",
+    });
+    expect((await confirmTransfer(answering({ transfer: { ...sent, state: "failed", charge: dollars } }), "transfer", wanted)).outcome).toBe("failed");
     // A charge below zero, or in another currency, cannot be right (independent review of #22).
     for (const charge of [santim(-5n), dollars]) {
       expect(await confirmTransfer(answering({ transfer: { ...sent, charge } }), "refund", wanted)).toEqual({ outcome: "mismatch", reason: "CHARGE" });

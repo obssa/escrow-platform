@@ -1,7 +1,7 @@
 import { err, ok } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
-import type { CollectionStatus, TransferStatus } from "@escrow/payments";
+import type { CollectionStatus, ProviderError, TransferStatus } from "@escrow/payments";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, DAY, failure, HOUR, START, terms, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -457,11 +457,11 @@ describe("reviews of #22 and #24: one worker at a time sends a payout, and a slo
       }),
     });
     expect(await sendPayout(slow, payoutId)).toBe("submitted");
-    expect(resend).toBe("refused");
-    // Before the fix the second worker booked the payout as failed, though the first request went through.
+    // The first request had no answer yet, so the refusal proves nothing: the send waits and is tried again.
+    expect(resend).toBe("in_flight");
     expect(await one("SELECT state, attention, provider_reference IS NOT NULL AS known FROM app.payouts WHERE id = $1", [payoutId])).toEqual({
       state: "SUBMITTED",
-      attention: "RESEND_REFUSED_INSUFFICIENT_BALANCE",
+      attention: null,
       known: true,
     });
     expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
@@ -507,5 +507,63 @@ describe("reviews of #22 and #24: one worker at a time sends a payout, and a slo
     const odd = context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(ok({ ...status, charge: ETB(-5n) })) }) });
     expect(await settlePayout(odd, payoutId)).toBe("mismatch");
     expect(await one("SELECT state, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED", attention: "CHARGE_MISMATCH" });
+  });
+});
+
+describe("review of #26: a refusal is never booked too early, and never left standing", () => {
+  const unansweredLongAgo = (payoutId: string) =>
+    db.owner.query("UPDATE app.payouts SET unanswered_at = now() - interval '3 minutes' WHERE id = $1", [payoutId]);
+  const refusing = (error: ProviderError) => context({ provider: providerLike({ createTransfer: () => Promise.resolve(err(error)) }) });
+
+  it("a first request that never arrived, then a refused resend: it waits, then the failure is booked and a person can requeue it", async () => {
+    const { holdingId, payoutId } = await released();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
+    expect(await sim.verifyTransfer(payoutId)).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+
+    // The outbox keeps the message, and waits long enough for an unanswered request to have been made or not.
+    expect(await processOutbox(refusing({ code: "INSUFFICIENT_BALANCE" }), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
+    const message = await one(
+      "SELECT last_error, available_at > now() + interval '100 seconds' AS later FROM app.outbox WHERE topic = 'payout.send' AND payload ->> 'payoutId' = $1 AND done_at IS NULL",
+      [payoutId],
+    );
+    expect(message).toEqual({ last_error: "EARLIER_REQUEST_MAY_STILL_HAPPEN", later: true });
+    expect(await one("SELECT state, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED", attention: null });
+
+    // Once that time has passed, the same refusal is real: the money is owed to the seller again and a person is told.
+    await unansweredLongAgo(payoutId);
+    expect(await sendPayout(refusing({ code: "INSUFFICIENT_BALANCE" }), payoutId)).toBe("refused");
+    expect(await one("SELECT state, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({
+      state: "NEEDS_ATTENTION",
+      attention: "PROVIDER_INSUFFICIENT_BALANCE",
+    });
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(97_700n);
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("a first request that threw, then a refused resend: it waits, then the failure is booked", async () => {
+    const { payoutId } = await released();
+    const breaking = context({ provider: providerLike({ createTransfer: () => Promise.reject(new Error("socket hang up")) }) });
+    await expect(sendPayout(breaking, payoutId)).rejects.toThrow("socket hang up");
+    expect(await sendPayout(refusing({ code: "REJECTED", reason: "account closed" }), payoutId)).toBe("in_flight");
+    await unansweredLongAgo(payoutId);
+    expect(await sendPayout(refusing({ code: "REJECTED", reason: "account closed" }), payoutId)).toBe("refused");
+    expect(await one("SELECT state, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({
+      state: "NEEDS_ATTENTION",
+      attention: "PROVIDER_REJECTED",
+    });
+  });
+
+  it("a refusal whose status check had no answer is a definite answer: the resend's refusal is booked at once", async () => {
+    const { payoutId } = await released();
+    const unsure = context({
+      provider: providerLike({
+        createTransfer: () => Promise.resolve(err({ code: "REJECTED", reason: "account closed" })),
+        verifyTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" })),
+      }),
+    });
+    expect(await sendPayout(unsure, payoutId)).toBe("retry");
+    expect(await sendPayout(refusing({ code: "REJECTED", reason: "account closed" }), payoutId)).toBe("refused");
+    expect(await one("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "NEEDS_ATTENTION" });
   });
 });

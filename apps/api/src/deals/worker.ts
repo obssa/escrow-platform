@@ -3,6 +3,7 @@ import { backoffSeconds, type Claim, failedOnce, finish, publish, type QueueName
 import { settlePayment } from "./funding-flow.js";
 import { sendRefund, settleRefund } from "./refund-flow.js";
 import { type ReleaseContext, sendPayout, settlePayout } from "./release-flow.js";
+import { SEND_CLAIM_MS } from "./sending.js";
 
 /**
  * The background work: handling stored provider callbacks, and sending payouts and refunds.
@@ -73,7 +74,7 @@ async function handle(
       await finish(db, queue, row);
       return "handled";
     }
-    await retryLater(db, queue, row, later, options.retrySeconds);
+    await retryLater(db, queue, row, later, LATER_DELAY_SECONDS[later] ?? options.retrySeconds);
     return "deferred";
   } catch (error) {
     options.onError?.(error);
@@ -110,6 +111,9 @@ async function pass<T extends Row>(rows: readonly T[], concurrency: number, each
 
 const DEFAULT_CONCURRENCY = 8;
 
+/** Waits that need longer than the usual retry: until an earlier unanswered request can no longer be made. */
+const LATER_DELAY_SECONDS: Readonly<Record<string, number>> = { EARLIER_REQUEST_MAY_STILL_HAPPEN: SEND_CLAIM_MS / 1000 };
+
 /** Waits that are not failures. */
 const LATER: Readonly<Record<string, string>> = {
   retry: "PROVIDER_UNAVAILABLE",
@@ -117,6 +121,7 @@ const LATER: Readonly<Record<string, string>> = {
   paused: "PAYOUTS_PAUSED",
   wait: "NOT_BEFORE",
   busy: "SENDING_ELSEWHERE",
+  in_flight: "EARLIER_REQUEST_MAY_STILL_HAPPEN",
 };
 
 /**

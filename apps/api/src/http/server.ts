@@ -3,11 +3,12 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
-import { acceptDelivery, approvePayout, markDelivered, payoutsPaused, type ReleaseContext, setPayoutsPaused } from "../deals/release-flow.js";
+import { requeueRefund } from "../deals/refund-flow.js";
+import { acceptDelivery, approvePayout, markDelivered, type ReleaseContext, requeuePayout, switchPayouts } from "../deals/release-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
-import { changeTermsBody, pauseBody, proposeBody, seenVersionBody } from "./schemas.js";
+import { changeTermsBody, pauseBody, proposeBody, requeueBody, seenVersionBody } from "./schemas.js";
 
 /**
  * The HTTP layer. See docs/02-architecture.md, section 8.
@@ -214,7 +215,8 @@ export const routes: readonly Route[] = [
     summary: "Approve a payout that is waiting for a person.",
     access: "staff",
     permission: "payout.approve",
-    handle: async (call) => plain(await approvePayout(call.ctx, call.staff.staffId, id(call))),
+    idempotent: true,
+    handle: async (call) => answer(await approvePayout(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
   },
   {
     method: "PUT",
@@ -222,11 +224,44 @@ export const routes: readonly Route[] = [
     summary: "Stop every payout from being sent, or allow them again.",
     access: "staff",
     permission: "payouts.pause",
+    idempotent: true,
     body: pauseBody,
-    handle: async ({ ctx, staff, body }) => {
-      await setPayoutsPaused(ctx, staff.staffId, (body as z.infer<typeof pauseBody>).paused);
-      return { status: 200, body: { paused: await payoutsPaused(ctx) } };
-    },
+    handle: async ({ ctx, staff, body, idempotencyKey }) =>
+      answer(await switchPayouts(ctx, staff.staffId, { idempotencyKey, paused: (body as z.infer<typeof pauseBody>).paused })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/payouts/:id/requeue",
+    summary: "Send a payout again after fixing what stopped it. Refused while the provider may still make an earlier attempt.",
+    access: "staff",
+    permission: "payout.requeue",
+    idempotent: true,
+    body: requeueBody,
+    handle: async (call) =>
+      answer(
+        await requeuePayout(call.ctx, call.staff.staffId, {
+          idempotencyKey: call.idempotencyKey,
+          payoutId: id(call),
+          reason: (call.body as z.infer<typeof requeueBody>).reason,
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/refunds/:id/requeue",
+    summary: "Send a refund again after fixing what stopped it. Refused while the provider may still make an earlier attempt.",
+    access: "staff",
+    permission: "refund.requeue",
+    idempotent: true,
+    body: requeueBody,
+    handle: async (call) =>
+      answer(
+        await requeueRefund(call.ctx, call.staff.staffId, {
+          idempotencyKey: call.idempotencyKey,
+          refundId: id(call),
+          reason: (call.body as z.infer<typeof requeueBody>).reason,
+        }),
+      ),
   },
 ];
 

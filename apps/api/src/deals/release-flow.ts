@@ -32,7 +32,18 @@ import { type Answer, type IdempotencyError, idempotent } from "../platform/idem
 import { publish } from "../platform/queue.js";
 import { type Actor, asParty, type DealRow, type DealView, loadDeal, recordEvent, TS, UUID, view } from "./agreement-flow.js";
 import type { FundingContext } from "./funding-flow.js";
-import { bounded, claimSend, PROVIDER_CALL_MS, releaseSend } from "./sending.js";
+import {
+  bounded,
+  claimSend,
+  oldReferenceIsDead,
+  PROVIDER_CALL_MS,
+  type RequeueError,
+  type RequeueReason,
+  releaseSend,
+  requestAnswered,
+  requestStarts,
+  type Started,
+} from "./sending.js";
 
 /**
  * From delivery to the seller being paid. See docs/03-domain-and-money.md, sections 3, 4 and 9.
@@ -290,24 +301,29 @@ interface PayoutRow {
   readonly seller_id: string;
   /** The worker sending it now, if any. */
   readonly sender: string | null;
+  /** The reference given to the provider: the payout's id, or a new one after a person requeued it. */
+  readonly reference: string;
 }
 
-const PAYOUT_COLUMNS = `p.id, p.deal_id, p.holding_id, p.state, p.amount::text AS amount, p.attempt, (extract(epoch FROM p.not_before) * 1000)::bigint::text AS not_before, d.seller_id, p.sender`;
+const PAYOUT_COLUMNS = `p.id, p.deal_id, p.holding_id, p.state, p.amount::text AS amount, p.attempt, (extract(epoch FROM p.not_before) * 1000)::bigint::text AS not_before, d.seller_id, p.sender, coalesce(p.retry_reference, p.id)::text AS reference`;
 
+/** Finds a payout of this mode by its id, or by the reference it was last sent under (a callback names that). */
 async function readPayout(db: Queryable, ctx: ReleaseContext, payoutId: string): Promise<PayoutRow | null> {
   if (!UUID.test(payoutId)) return null;
-  const result = await db.query(`SELECT ${PAYOUT_COLUMNS} FROM app.payouts p JOIN app.deals d ON d.id = p.deal_id WHERE p.id = $1 AND d.mode = $2`, [
-    payoutId,
-    ctx.mode,
-  ]);
+  const result = await db.query(
+    `SELECT ${PAYOUT_COLUMNS} FROM app.payouts p JOIN app.deals d ON d.id = p.deal_id WHERE (p.id = $1 OR p.retry_reference = $1) AND d.mode = $2`,
+    [payoutId, ctx.mode],
+  );
   return (result.rows[0] as PayoutRow | undefined) ?? null;
 }
 
 /** Locks the deal, then the payout, and returns the payout's state as it is now. Every writer locks in this order. */
 async function lockPayout(tx: Queryable, ctx: ReleaseContext, payout: PayoutRow): Promise<PayoutRow> {
   await loadDeal(tx, ctx, payout.deal_id, true);
-  const locked = await tx.query("SELECT state, attempt, sender FROM app.payouts WHERE id = $1 FOR UPDATE", [payout.id]);
-  return { ...payout, ...(locked.rows[0] as Pick<PayoutRow, "state" | "attempt" | "sender">) };
+  const locked = await tx.query("SELECT state, attempt, sender, coalesce(retry_reference, id)::text AS reference FROM app.payouts WHERE id = $1 FOR UPDATE", [
+    payout.id,
+  ]);
+  return { ...payout, ...(locked.rows[0] as Pick<PayoutRow, "state" | "attempt" | "sender" | "reference">) };
 }
 
 async function recordPayoutEvent(
@@ -319,16 +335,12 @@ async function recordPayoutEvent(
   to: PayoutState,
   actor: "system" | "operator",
   actorId: string,
+  reason: string | null = null,
 ): Promise<void> {
-  await tx.query(`INSERT INTO app.payout_events (payout_id, event, from_state, to_state, actor, actor_id, at) VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)})`, [
-    payoutId,
-    event,
-    from,
-    to,
-    actor,
-    actorId,
-    ctx.now(),
-  ]);
+  await tx.query(
+    `INSERT INTO app.payout_events (payout_id, event, from_state, to_state, actor, actor_id, at, reason) VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)}, $8)`,
+    [payoutId, event, from, to, actor, actorId, ctx.now(), reason],
+  );
 }
 
 /** Moves a payout through one or more steps of its state machine and records each. Every step must be allowed. */
@@ -350,10 +362,16 @@ async function movePayout(
   return state;
 }
 
-/** Marks a payout as needing a person, once, and queues the message that tells them. */
-async function needsAttention(db: Queryable, mode: ReleaseContext["mode"], payout: PayoutRow, code: string): Promise<void> {
-  const marked = await db.query("UPDATE app.payouts SET attention = $2 WHERE id = $1 AND attention IS DISTINCT FROM $2 RETURNING 1", [payout.id, code]);
-  if (marked.rows.length === 1) await publish(db, mode, "payout.attention", { payoutId: payout.id, dealId: payout.deal_id, code });
+/** The same, in a transaction of its own, so the mark and its message are kept together or not at all. */
+async function flagPayout(ctx: ReleaseContext, payout: PayoutRow, code: string): Promise<void> {
+  unwrap(await transact(ctx.pool, async (tx): Promise<Result<null, never>> => ok(await needsAttention(tx, ctx.mode, payout, code))));
+}
+
+/** Marks a payout as needing a person, once, and queues the message that tells them. Call it inside a transaction. */
+async function needsAttention(tx: Queryable, mode: ReleaseContext["mode"], payout: PayoutRow, code: string): Promise<null> {
+  const marked = await tx.query("UPDATE app.payouts SET attention = $2 WHERE id = $1 AND attention IS DISTINCT FROM $2 RETURNING 1", [payout.id, code]);
+  if (marked.rows.length === 1) await publish(tx, mode, "payout.attention", { payoutId: payout.id, dealId: payout.deal_id, code });
+  return null;
 }
 
 /**
@@ -382,42 +400,123 @@ async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, 
   );
 }
 
+/** A payout that cannot be sent as it is waits for a person. */
+async function parkPayout(ctx: ReleaseContext, payout: PayoutRow, code: string): Promise<void> {
+  unwrap(
+    await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
+      const current = await lockPayout(tx, ctx, payout);
+      if (current.state !== "QUEUED" && current.state !== "APPROVED") return ok(null);
+      await movePayout(tx, ctx, current, "system", "", "park");
+      await needsAttention(tx, ctx.mode, current, code);
+      return ok(null);
+    }),
+  );
+}
+
 export type PayoutError = { readonly code: "NOT_FOUND" } | { readonly code: "WRONG_PAYOUT_STATE"; readonly state: PayoutState };
+
+export type Requeued = { readonly payoutId: string; readonly state: PayoutState };
+
+/**
+ * A person sends a payout again after fixing what stopped it (docs/03, section 3.4). The HTTP layer checks
+ * that they are allowed to. Only a payout waiting for a person can be requeued.
+ *
+ * After a failed attempt, the old reference is checked with the provider first, and the payout goes out under a
+ * new reference: a requeue is refused while the provider may still make the old transfer. A payout that needed a
+ * person's approval needs it again. The reason is kept with the payout's history.
+ */
+export async function requeuePayout(
+  ctx: ReleaseContext,
+  operatorId: string,
+  input: { readonly idempotencyKey: string; readonly payoutId: string; readonly reason: RequeueReason },
+): Promise<Result<Answer<Requeued>, PayoutError | RequeueError | IdempotencyError>> {
+  const payout = await readPayout(ctx.pool, ctx, input.payoutId);
+  if (payout === null) return err({ code: "NOT_FOUND" });
+  // Asked before the transaction, never inside it. A repeat of a request that already went through is
+  // answered from its stored response below, whatever the provider says now.
+  const sentBefore = payout.state === "NEEDS_ATTENTION" && payout.attempt > 0;
+  const old = sentBefore ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount: birrAmount(payout.amount) }) : null;
+
+  const id = { scope: `staff:${operatorId} payouts.requeue`, key: input.idempotencyKey, request: { payoutId: payout.id, reason: input.reason } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<Requeued, PayoutError | RequeueError>> => {
+      const current = await lockPayout(tx, ctx, payout);
+      if (current.state !== "NEEDS_ATTENTION") return err({ code: "WRONG_PAYOUT_STATE", state: current.state });
+      // A payout that was sent before goes out under a new reference, and only once the provider has said the old
+      // one will never be made. If it changed between the read and the lock, the check was about something else.
+      const sent = current.attempt > 0;
+      if (sent) {
+        if (old === null || current.attempt !== payout.attempt || current.reference !== payout.reference) return err({ code: "CHANGED_MEANWHILE" });
+        if (old !== "dead") return err({ code: old });
+      }
+
+      const next = unwrap(transition(payoutMachine, current.state, "requeue", "operator"));
+      await recordPayoutEvent(tx, ctx, current.id, "requeue", current.state, next, "operator", operatorId, input.reason);
+      let state: PayoutState = next;
+      // A payout that needed a person's approval before needs it again.
+      const approval = await tx.query("SELECT 1 FROM app.payout_events WHERE payout_id = $1 AND event = 'require_approval' LIMIT 1", [current.id]);
+      if (approval.rows.length > 0) state = await movePayout(tx, ctx, { ...current, state }, "system", "", "require_approval");
+      await tx.query(
+        `UPDATE app.payouts SET state = $2, attention = NULL, sender = NULL, sender_until = NULL, unanswered_at = NULL,
+                retry_reference = CASE WHEN $3 THEN uuidv7() ELSE retry_reference END, updated_at = ${TS(4)} WHERE id = $1`,
+        [current.id, state, sent, ctx.now()],
+      );
+      if (state === "QUEUED") await publish(tx, ctx.mode, "payout.send", { payoutId: current.id, dealId: current.deal_id });
+      return ok({ payoutId: current.id, state });
+    }),
+  );
+}
 
 export type Approved = { readonly payoutId: string; readonly state: PayoutState };
 
 /** A staff member approves a payout that was waiting for a person. The HTTP layer checks that they are allowed to. */
-export function approvePayout(ctx: ReleaseContext, operatorId: string, payoutId: string): Promise<Result<Approved, PayoutError>> {
-  return transact(ctx.pool, async (tx): Promise<Result<Approved, PayoutError>> => {
-    const payout = await readPayout(tx, ctx, payoutId);
-    if (payout === null) return err({ code: "NOT_FOUND" });
-    const current = await lockPayout(tx, ctx, payout);
-    if (current.state !== "AWAITING_APPROVAL") return err({ code: "WRONG_PAYOUT_STATE", state: current.state });
-    const state = await movePayout(tx, ctx, current, "operator", operatorId, "approve");
-    await publish(tx, ctx.mode, "payout.send", { payoutId, dealId: payout.deal_id });
-    return ok({ payoutId, state });
-  });
+export function approvePayout(
+  ctx: ReleaseContext,
+  operatorId: string,
+  input: { readonly idempotencyKey: string; readonly payoutId: string },
+): Promise<Result<Answer<Approved>, PayoutError | IdempotencyError>> {
+  const id = { scope: `staff:${operatorId} payouts.approve`, key: input.idempotencyKey, request: { payoutId: input.payoutId } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<Approved, PayoutError>> => {
+      const payout = await readPayout(tx, ctx, input.payoutId);
+      if (payout === null) return err({ code: "NOT_FOUND" });
+      const current = await lockPayout(tx, ctx, payout);
+      if (current.state !== "AWAITING_APPROVAL") return err({ code: "WRONG_PAYOUT_STATE", state: current.state });
+      const state = await movePayout(tx, ctx, current, "operator", operatorId, "approve");
+      await publish(tx, ctx.mode, "payout.send", { payoutId: current.id, dealId: payout.deal_id });
+      return ok({ payoutId: current.id, state });
+    }),
+  );
 }
 
 /** Stops, or allows again, every payout from being sent. Money already with the provider is not affected. */
 export async function setPayoutsPaused(ctx: ReleaseContext, operatorId: string, paused: boolean): Promise<void> {
-  // Taking the switch's row lock waits for any payout that is being handed over right now, so once
-  // this returns, no payout is handed to the provider until the switch is turned off again.
-  unwrap(
-    await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
-      await tx.query(`UPDATE app.switches SET is_on = $1, changed_by = $2, changed_at = ${TS(3)} WHERE name = 'payouts_paused'`, [
-        paused,
-        operatorId,
-        ctx.now(),
-      ]);
-      await tx.query(`INSERT INTO app.switch_events (name, is_on, changed_by, at) VALUES ('payouts_paused', $1, $2, ${TS(3)})`, [
-        paused,
-        operatorId,
-        ctx.now(),
-      ]);
-      return ok(null);
+  unwrap(await transact(ctx.pool, async (tx): Promise<Result<null, never>> => ok(await writePauseSwitch(tx, ctx, operatorId, paused))));
+}
+
+/** The same, for a person through the API: with an idempotency key, so a repeated request is recorded once. */
+export function switchPayouts(
+  ctx: ReleaseContext,
+  operatorId: string,
+  input: { readonly idempotencyKey: string; readonly paused: boolean },
+): Promise<Result<Answer<{ readonly paused: boolean }>, IdempotencyError>> {
+  const id = { scope: `staff:${operatorId} payouts.pause`, key: input.idempotencyKey, request: { paused: input.paused } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<{ readonly paused: boolean }, never>> => {
+      await writePauseSwitch(tx, ctx, operatorId, input.paused);
+      return ok({ paused: input.paused });
     }),
   );
+}
+
+/**
+ * Taking the switch's row lock waits for any payout or refund that is being handed over right now, so once
+ * the transaction commits, nothing more is handed to the provider until the switch is turned off again.
+ */
+async function writePauseSwitch(tx: Queryable, ctx: ReleaseContext, operatorId: string, paused: boolean): Promise<null> {
+  await tx.query(`UPDATE app.switches SET is_on = $1, changed_by = $2, changed_at = ${TS(3)} WHERE name = 'payouts_paused'`, [paused, operatorId, ctx.now()]);
+  await tx.query(`INSERT INTO app.switch_events (name, is_on, changed_by, at) VALUES ('payouts_paused', $1, $2, ${TS(3)})`, [paused, operatorId, ctx.now()]);
+  return null;
 }
 
 export async function payoutsPaused(ctx: ReleaseContext): Promise<boolean> {
@@ -426,6 +525,8 @@ export async function payoutsPaused(ctx: ReleaseContext): Promise<boolean> {
 }
 
 export type Sent =
+  /** Refused, but an earlier request whose answer never came may still be made. Tried again later. */
+  | "in_flight"
   /** Another worker is sending it right now. Tried again later. */
   | "busy"
   /** Handed to the provider. Whether it arrived is found out later by `settlePayout`. */
@@ -461,7 +562,9 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
 
   const destination = await ctx.destinations.payoutDestinationOf(payout.seller_id);
   if (destination === null) {
-    await needsAttention(ctx.pool, ctx.mode, payout, "NO_DESTINATION");
+    // Nothing can be sent until the seller has an account to be paid into. The payout waits for a person,
+    // who requeues it once that is fixed.
+    await parkPayout(ctx, payout, "NO_DESTINATION");
     return "no_destination";
   }
 
@@ -469,26 +572,31 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   //    stop if payouts are paused, otherwise record that it is being sent. A retry changes nothing here.
   //    Only one worker sends it at a time: this one takes the payout's send claim, or waits for the other.
   const sender = crypto.randomUUID();
+  // The payout as it is under the lock: a person may have requeued it, with a new reference, since it was read.
+  let locked = payout;
   const go = unwrap(
-    await transact(ctx.pool, async (tx): Promise<Result<"first" | "again" | "paused" | "busy" | "nothing_to_do", never>> => {
+    await transact(ctx.pool, async (tx): Promise<Result<Started | "paused" | "busy" | "nothing_to_do", never>> => {
       const current = await lockPayout(tx, ctx, payout);
+      locked = current;
       const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused' FOR SHARE");
       if ((paused.rows[0] as { is_on: boolean }).is_on) return ok("paused");
       if (current.state !== "QUEUED" && current.state !== "APPROVED" && current.state !== "SUBMITTED") return ok("nothing_to_do");
       if (!(await claimSend(tx, "payouts", current.id, sender))) return ok("busy");
-      if (current.state === "SUBMITTED") return ok("again");
-      const attempt = current.attempt + 1;
-      await movePayout(tx, ctx, current, "system", "", "submit");
-      await tx.query("UPDATE app.payouts SET attempt = $2 WHERE id = $1", [current.id, attempt]);
-      unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
-      return ok("first");
+      if (current.state !== "SUBMITTED") {
+        const attempt = current.attempt + 1;
+        await movePayout(tx, ctx, current, "system", "", "submit");
+        await tx.query("UPDATE app.payouts SET attempt = $2 WHERE id = $1", [current.id, attempt]);
+        unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
+      }
+      // From here until the provider answers, the outcome of this request is unknown.
+      return ok(await requestStarts(tx, "payouts", current.id));
     }),
   );
-  if (go !== "first" && go !== "again") return go;
+  if (typeof go === "string") return go;
 
   // 2. Ask the provider to make the transfer. Not in a transaction. The claim is given up however this ends.
   try {
-    return await handOver(ctx, payout, destination, sender, go === "first");
+    return await handOver(ctx, locked, destination, sender, go);
   } finally {
     await releaseSend(ctx.pool, "payouts", payout.id, sender);
   }
@@ -496,26 +604,25 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
 
 const NO_ANSWER = { ok: false, error: { code: "UNAVAILABLE" } } as const;
 
-async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Destination, sender: string, first: boolean): Promise<Sent> {
-  const expected = { reference: payout.id, amount: birrAmount(payout.amount) };
+async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Destination, sender: string, started: Started): Promise<Sent> {
+  const expected = { reference: payout.reference, amount: birrAmount(payout.amount) };
   const transfer = await bounded(ctx.provider.createTransfer({ ...expected, destination }), PROVIDER_CALL_MS, NO_ANSWER);
+  // No answer, or cut off: the provider may still make this request, so it stays recorded as unanswered.
+  if (!transfer.ok && transfer.error.code === "UNAVAILABLE") return "retry";
+  await requestAnswered(ctx.pool, "payouts", payout.id, sender, started);
   if (!transfer.ok) {
-    if (transfer.error.code === "UNAVAILABLE") return "retry";
     // A refusal can mean the provider already has a transfer under this reference (an earlier send whose
     // answer was lost). Only when the provider confirms it has none is the money owed to the seller again.
     const known = await bounded(confirmTransfer(ctx.provider, "transfer", expected), PROVIDER_CALL_MS, { outcome: "retry", error: NO_ANSWER.error });
     if (known.outcome === "confirmed" || known.outcome === "not_yet") return "submitted";
     if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") return "retry";
     if (known.outcome === "mismatch") {
-      await needsAttention(ctx.pool, ctx.mode, payout, `${known.reason}_MISMATCH`);
+      await flagPayout(ctx, payout, `${known.reason}_MISMATCH`);
       return "refused";
     }
-    // A resend may overlap an earlier request the provider is still handling, so its refusal proves nothing.
-    // The payout stays sent; a person is told, and the provider's own status still decides.
-    if (!first) {
-      await needsAttention(ctx.pool, ctx.mode, payout, `RESEND_REFUSED_${transfer.error.code}`);
-      return "refused";
-    }
+    // An earlier request whose answer never came may still be made by the provider, so this refusal proves
+    // nothing yet. The send is tried again once that time has safely passed (docs/03, section 4.2).
+    if (started.earlierMayStillHappen) return "in_flight";
     // Nothing is booked when another worker has taken the payout over since: its send counts.
     return (await failPayout(ctx, payout, `PROVIDER_${transfer.error.code}`, sender)) ? "refused" : "nothing_to_do";
   }
@@ -538,12 +645,12 @@ export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promi
   if (payout === null) return "unknown";
   if (payout.state !== "SUBMITTED") return "already_settled";
 
-  const outcome = await confirmTransfer(ctx.provider, "transfer", { reference: payout.id, amount: birrAmount(payout.amount) });
+  const outcome = await confirmTransfer(ctx.provider, "transfer", { reference: payout.reference, amount: birrAmount(payout.amount) });
   if (outcome.outcome === "not_yet") return "not_yet";
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
   if (outcome.outcome === "retry") return outcome.error.code === "NOT_FOUND" ? "not_yet" : "retry";
   if (outcome.outcome === "mismatch") {
-    await needsAttention(ctx.pool, ctx.mode, payout, `${outcome.reason}_MISMATCH`);
+    await flagPayout(ctx, payout, `${outcome.reason}_MISMATCH`);
     return "mismatch";
   }
   if (outcome.outcome === "failed") {
@@ -552,7 +659,8 @@ export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promi
 
   const settled = await transact(ctx.pool, async (tx): Promise<Result<PayoutSettled, never>> => {
     const current = await lockPayout(tx, ctx, payout);
-    if (current.state !== "SUBMITTED") return ok("already_settled");
+    // The answer is about the reference read above; a payout requeued since is a different attempt.
+    if (current.state !== "SUBMITTED" || current.reference !== payout.reference) return ok("already_settled");
     await movePayout(tx, ctx, current, "system", "", "confirm");
     const entry = payoutConfirmed({
       payoutId: current.id,

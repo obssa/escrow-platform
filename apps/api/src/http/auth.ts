@@ -25,6 +25,10 @@ export const STAFF_PERMISSIONS = {
   "payout.approve": ["administrator", "finance"],
   /** Stop or allow all payouts. */
   "payouts.pause": ["administrator", "finance"],
+  /** Send a payout again after fixing what stopped it. */
+  "payout.requeue": ["administrator", "finance"],
+  /** Send a refund again after fixing what stopped it. */
+  "refund.requeue": ["administrator", "finance"],
 } as const satisfies Record<string, readonly StaffRole[]>;
 
 export type StaffPermission = keyof typeof STAFF_PERMISSIONS;

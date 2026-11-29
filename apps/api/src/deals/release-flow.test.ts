@@ -16,6 +16,7 @@ import {
   payoutsPaused,
   pollSubmittedPayouts,
   releaseElapsedInspections,
+  requeuePayout,
   sendPayout,
   setPayoutsPaused,
   settlePayout,
@@ -354,10 +355,12 @@ describe("paying the seller", () => {
     const account = kit.destinations.get(seller);
     kit.destinations.delete(seller);
     expect(await sendPayout(context(), payoutId)).toBe("no_destination");
-    expect(await sendPayout(context(), payoutId)).toBe("no_destination");
-    expect(await payoutRow(payoutId)).toMatchObject({ state: "QUEUED", attempt: 0, attention: "NO_DESTINATION" });
+    // Parked for a person: trying again does nothing until a person has fixed it and requeued it.
+    expect(await sendPayout(context(), payoutId)).toBe("nothing_to_do");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION", attempt: 0, attention: "NO_DESTINATION" });
     expect(await messages("payout.attention", deal.id)).toBe(1);
     if (account !== undefined) kit.destinations.set(seller, account);
+    value(await requeuePayout(context(), "finance_1", { idempotencyKey: key(), payoutId, reason: "DESTINATION_FIXED" }));
     expect(await sendPayout(context(), payoutId)).toBe("submitted");
   });
 
@@ -401,9 +404,15 @@ describe("paying the seller", () => {
     clock.now = START + 48 * HOUR;
     expect(await sendPayout(context(), payoutId)).toBe("not_ready");
 
-    expect(await approvePayout(context(), "operator_1", payoutId)).toEqual({ ok: true, value: { payoutId, state: "APPROVED" } });
-    expect(failure(await approvePayout(context(), "operator_1", payoutId))).toEqual({ code: "WRONG_PAYOUT_STATE", state: "APPROVED" });
-    expect(failure(await approvePayout(context(), "operator_1", "nope"))).toEqual({ code: "NOT_FOUND" });
+    const request = { idempotencyKey: key(), payoutId };
+    expect(await approvePayout(context(), "operator_1", request)).toEqual({ ok: true, value: { response: { payoutId, state: "APPROVED" }, replayed: false } });
+    // The same request again is answered from its record; a new one finds it already approved.
+    expect(await approvePayout(context(), "operator_1", request)).toEqual({ ok: true, value: { response: { payoutId, state: "APPROVED" }, replayed: true } });
+    expect(failure(await approvePayout(context(), "operator_1", { idempotencyKey: key(), payoutId }))).toEqual({
+      code: "WRONG_PAYOUT_STATE",
+      state: "APPROVED",
+    });
+    expect(failure(await approvePayout(context(), "operator_1", { idempotencyKey: key(), payoutId: "nope" }))).toEqual({ code: "NOT_FOUND" });
     const approval = await one("SELECT event, actor, actor_id FROM app.payout_events WHERE payout_id = $1 AND event = 'approve'", [payoutId]);
     expect(approval).toEqual({ event: "approve", actor: "operator", actor_id: "operator_1" });
 

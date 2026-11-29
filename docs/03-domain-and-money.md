@@ -190,7 +190,14 @@ stateDiagram-v2
 
 ### 3.4 Payout and refund
 
-`QUEUED → SUBMITTED → CONFIRMED`. Over the review threshold: `QUEUED → AWAITING_APPROVAL → APPROVED → SUBMITTED`, or `→ NEEDS_ATTENTION` if rejected. A failed transfer goes `SUBMITTED → FAILED → NEEDS_ATTENTION`, and an operator requeues it once the cause is fixed (R2 step 3). The machine also allows `FAILED → SUBMITTED` for automatic retries; none are made yet, because a refused transfer usually needs a person.
+`QUEUED → SUBMITTED → CONFIRMED`. Over the review threshold: `QUEUED → AWAITING_APPROVAL → APPROVED → SUBMITTED`, or `→ NEEDS_ATTENTION` if rejected. A failed transfer goes `SUBMITTED → FAILED → NEEDS_ATTENTION`. A payout that cannot be sent as it is (for example the seller has no account to be paid into) is parked: `QUEUED → NEEDS_ATTENTION`. The machine also allows `FAILED → SUBMITTED` for automatic retries; none are made yet, because a refused transfer usually needs a person.
+
+**Requeueing (built).** A person with the payout permission (administrator or finance) sends a payout or refund that waits for them again, once the cause is fixed: `NEEDS_ATTENTION → QUEUED`, with a reason from a fixed list (`DESTINATION_FIXED`, `BALANCE_TOPPED_UP`, `PROVIDER_ISSUE_RESOLVED`, `APPROVAL_RECONSIDERED`) and an idempotency key. The code is `requeuePayout` in `apps/api/src/deals/release-flow.ts` and `requeueRefund` in `refund-flow.ts`.
+
+- After a failed attempt, the old reference is checked with the provider first. The requeue is refused while the provider reports it as made or still in hand (`PROVIDER_STILL_HAS_IT`: a person reconciles it with the provider), cannot be asked, or answers oddly. Only a reported failure, or a provider that has never heard of it, lets it go.
+- The new attempt goes out under a new reference, because a provider may keep answering a failed reference with that failure. The payout or refund keeps its id and its ledger history; each attempt has its own ledger entries.
+- A payout that needed a person's approval before needs it again: requeueing never skips an approval.
+- The person, the reason and the time are kept with the payout's or refund's history. Nothing is changed if it moved on while the request was being handled (`CHANGED_MEANWHILE`).
 
 Our reference for a transfer is created once and reused on every retry, so the provider treats retries as the same transfer.
 
@@ -257,23 +264,23 @@ The code is `apps/api/src/deals/release-flow.ts` and `worker.ts`.
 5. A worker sends each payout that is ready. The payout's id is the reference given to the provider, so sending it again never pays twice.
 6. The provider's answer is read with a verify call, started by its callback or by the poll. When the last payout of a deal is confirmed, the deal is `COMPLETED`.
 
-| Situation                                                       | What happens                                                                                                                |
-| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Payouts are paused                                              | Nothing is sent. Payouts stay queued until the switch is turned off                                                         |
-| The payout is delayed or awaits approval                        | It is not sent before its time, or before a staff member approves it                                                        |
-| The provider does not answer                                    | It is sent again later with the same reference                                                                              |
-| The transfer was made but the answer was lost                   | Sending again returns the same transfer; it is paid once                                                                    |
-| The provider or the bank refuses the transfer                   | The money is owed to the seller again in the ledger, and a message is queued for a person                                   |
-| The provider's answer does not match what we sent               | It is never treated as paid. A message is queued for a person, once                                                         |
-| Two workers try to send the same payout                         | One sends; the other waits. A slow worker whose refusal was overtaken by another worker's send books nothing                |
-| A resend of the payout is refused                               | Nothing is booked: an earlier request may still be in hand at the provider. A person is told; the provider's status decides |
-| The provider reports a charge below zero or in another currency | It is never booked. A message is queued for a person                                                                        |
-| The seller has no account to pay into                           | Nothing is sent. A message is queued for a person, once                                                                     |
-| The money is frozen                                             | It is not released by an acceptance or by the end of the checking time                                                      |
+| Situation                                                       | What happens                                                                                                             |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Payouts are paused                                              | Nothing is sent. Payouts stay queued until the switch is turned off                                                      |
+| The payout is delayed or awaits approval                        | It is not sent before its time, or before a staff member approves it                                                     |
+| The provider does not answer                                    | It is sent again later with the same reference                                                                           |
+| The transfer was made but the answer was lost                   | Sending again returns the same transfer; it is paid once                                                                 |
+| The provider or the bank refuses the transfer                   | The money is owed to the seller again in the ledger, and a message is queued for a person                                |
+| The provider's answer does not match what we sent               | It is never treated as paid. A message is queued for a person, once                                                      |
+| Two workers try to send the same payout                         | One sends; the other waits. A slow worker whose refusal was overtaken by another worker's send books nothing             |
+| A refusal while an earlier request may still be made            | Nothing is booked yet. The send waits until that request could no longer be made (2 minutes), then the refusal is booked |
+| The provider reports a charge below zero or in another currency | It is never booked. A message is queued for a person                                                                     |
+| The seller has no account to pay into                           | Nothing is sent. The payout is parked for a person, who requeues it once the account is added                            |
+| The money is frozen                                             | It is not released by an acceptance or by the end of the checking time                                                   |
 
 Tests cover each row, one whole deal with every balance checked at each stage, and ten workers sending or settling the same payout at the same moment.
 
-Not built yet: requeueing a payout that a person has looked at; the handover code; refunds out of a holding; disputes; the back-office screens that read the queued messages.
+Not built yet: the handover code; refunds out of a holding; disputes; the back-office screens that read the queued messages.
 
 ### 4.3 Sending back money that could not be used (built)
 
@@ -293,14 +300,14 @@ The code is `apps/api/src/deals/refund-flow.ts`.
 | The provider or the bank could not make the refund              | The money is owed back again, and a message is queued for a person                                                                      |
 | The provider's answer does not match what we sent               | It is never treated as returned. A message is queued for a person, once                                                                 |
 | Two workers try to send the same refund                         | One sends; the other waits. A slow worker whose refusal was overtaken by another worker's send books nothing                            |
-| A resend of the refund is refused                               | Nothing is booked: an earlier request may still be in hand at the provider. A person is told; the provider's status decides             |
+| A refusal while an earlier request may still be made            | Nothing is booked yet. The send waits until that request could no longer be made (2 minutes), then the refusal is booked                |
 | The provider reports a charge below zero or in another currency | It is never booked. A message is queued for a person                                                                                    |
 
 **Who bears the provider's charge.** The provider keeps its charge on the original payment and does not return it on a refund **[Confirmed]** for Chapa. For money that could not be used, the platform bears that charge and returns the whole amount: the person did not get a deal, and keeping part of it would need a disclosed rule that counsel has approved **[Counsel]**. The operating buffer (section 2.2) covers the difference. A refund the provider refuses because our balance is too low goes to a person.
 
 Tests cover each row, one return followed through every ledger balance, ten workers sending or settling the same refund at the same moment, and a second worker or a person changing a refund while the first waits for its lock.
 
-Not built yet: a person requeueing a refund (or payout) after fixing its cause.
+A person can requeue a refund that waits for them, as for a payout (section 3.4).
 
 ## 5. Rules engine
 
