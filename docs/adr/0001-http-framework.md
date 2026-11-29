@@ -1,6 +1,6 @@
 # ADR 0001: Fastify without NestJS for the HTTP layer
 
-Date: 29 Nov 2026 · Status: accepted, easy to reverse · Replaces the "NestJS on Fastify" choice in the first version of `02-architecture.md`
+Date: 29 Nov 2026 · Status: accepted, easy to reverse, confirmed 29 Nov 2026 (ADR 0004) · Replaces the "NestJS on Fastify" choice in the first version of `02-architecture.md`
 
 ## Decision
 

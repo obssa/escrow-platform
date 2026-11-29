@@ -1,6 +1,6 @@
 # ADR 0003: React Router 8 in framework mode for the web app
 
-Date: 29 Nov 2026 · Status: accepted · Answers the R1 technical test "Which front-end framework?"
+Date: 29 Nov 2026 · Status: accepted, confirmed 29 Nov 2026 (ADR 0004) · Answers the R1 technical test "Which front-end framework?"
 
 ## Decision
 
