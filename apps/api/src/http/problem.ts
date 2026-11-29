@@ -70,6 +70,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   NOT_NEGOTIATING: [409, "The dispute is no longer in its time to agree"],
   MONEY_NOT_FROZEN: [409, "The money is not frozen by this dispute"],
   OFFER_CLOSED: [409, "This offer is no longer open"],
+  ALREADY_HANDLED: [409, "This work item was handled already"],
   REQUEST_CLOSED: [409, "This request to cancel is no longer open"],
   NOT_CANCELLABLE: [409, "This deal can no longer be cancelled"],
   PAYMENT_JUST_STARTED: [409, "A payment was just started. Try again in a moment"],

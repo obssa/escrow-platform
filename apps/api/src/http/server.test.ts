@@ -312,6 +312,28 @@ describe("who may do what", () => {
     expect([notYet.status, notYet.body.code]).toEqual([409, "NOT_APPEALED"]);
   });
 
+  it("the work queue shows each role its messages for people, and an item is handled with a note", async () => {
+    const { dealId, buyer } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    // Paid the wrong amount: the money is owed back and a person is told.
+    sim.customerPays(payment.body.paymentId, { amount: 1n, currency: "ETB" });
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    expect((await call("GET", "/v1/staff/work")).status).toBe(401);
+    const queue = await call("GET", "/v1/staff/work", { staff: "staff_1:finance" });
+    const item = (queue.body.items as { id: string; topic: string; payload: { dealId: string } }[]).find((i) => i.payload.dealId === dealId);
+    expect(item?.topic).toBe("payment.unmatched");
+    const support = await call("GET", "/v1/staff/work", { staff: "staff_2:support" });
+    expect((support.body.items as { id: string }[]).some((i) => i.id === item?.id)).toBe(false);
+    const url = `/v1/staff/work/${item?.id}/handled`;
+    expect((await call("POST", url, { staff: "staff_1:finance", key: key(), body: { note: " " } })).status).toBe(400);
+    expect((await call("POST", url, { staff: "staff_2:support", key: key(), body: { note: "Mine?" } })).status).toBe(404);
+    const handled = await call("POST", url, { staff: "staff_1:finance", key: key(), body: { note: "Return is on its way." } });
+    expect([handled.status, handled.body.handledBy]).toEqual([200, "staff_1"]);
+    const again = await call("POST", url, { staff: "staff_1:finance", key: key(), body: { note: "Again." } });
+    expect([again.status, again.body.code]).toEqual([409, "ALREADY_HANDLED"]);
+  });
+
   it("either side cancels a deal not yet paid, once; a stranger cannot", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     expect((await call("POST", `/v1/deals/${dealId}/cancel`, { user: kit.person(), key: key() })).status).toBe(404);

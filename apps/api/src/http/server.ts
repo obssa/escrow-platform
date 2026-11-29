@@ -1,6 +1,7 @@
 import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
+import { handleWork, listWork } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
@@ -29,6 +30,7 @@ import {
   changeTermsBody,
   decideBody,
   disputeBody,
+  handledBody,
   handoverBody,
   offerAnswerBody,
   offerBody,
@@ -373,6 +375,31 @@ export const routes: readonly Route[] = [
       // The same answer whether this was the first copy or a repeat: the provider only needs to know we have it.
       return { status: 200, body: { received: true } };
     },
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/work",
+    summary: "The work queue: messages for people that this staff member's role handles, oldest first (at most 50).",
+    access: "staff",
+    permission: "work.handle",
+    handle: async (call) => ({ status: 200, body: await listWork(call.ctx, call.staff, 50) }),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/work/:id/handled",
+    summary: "Mark a work item handled, saying what was done. It moves no money: the tools that do have their own routes.",
+    access: "staff",
+    permission: "work.handle",
+    idempotent: true,
+    body: handledBody,
+    handle: async (call) =>
+      answer(
+        await handleWork(call.ctx, call.staff, {
+          idempotencyKey: call.idempotencyKey,
+          workId: id(call),
+          note: (call.body as z.infer<typeof handledBody>).note,
+        }),
+      ),
   },
   {
     method: "GET",

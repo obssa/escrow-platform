@@ -550,6 +550,12 @@ Rules already built that need a second person, and so wait while there is only o
 - An appeal is decided by a case handler other than the one who decided first: while there is one, an appealed dispute's money stays frozen.
 - Not built yet: a second person for dispute decisions above a threshold (docs/04).
 
+### 9.1 The work queue (built)
+
+The code is `apps/api/src/backoffice/work.ts`. Endpoints: `GET /v1/staff/work` and `POST /v1/staff/work/{id}/handled` (`{ "note": "…" }`).
+
+Every message the system queues for a person is a work item: a payout waiting for approval or needing attention, a refund or payment needing attention, money that could not be used, a deal to review, a locked handover code, a dispute in review or appealed. Each role sees only the items it handles (finance: money; dispute handler: disputes; support and compliance: deal reviews; administrator: all), in its mode, oldest first. Marking an item handled records who, in which role, and what they did, in rows only ever added to; it moves no money, since the tools that do (approve, requeue, lift or resolve a hold, decide a dispute) have their own routes and rules. Messages for customers (to be sent by SMS) and work for the worker are not in the queue.
+
 ## 10. Tests this document requires
 
 - Every allowed transition is tested; every disallowed pair is tested to be rejected.
