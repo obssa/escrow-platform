@@ -3,9 +3,10 @@ import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createKit, HOUR, START, value } from "../../test/kit.js";
+import { createKit, HOUR, START, terms, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
-import { getDeal } from "./agreement-flow.js";
+import { round } from "../runtime/worker-loop.js";
+import { getDeal, requestTermsChange } from "./agreement-flow.js";
 import { expireIfOverdue, expireOverdueDeals } from "./expiry-flow.js";
 import { pollOpenPayments, settlePayment, startPayment } from "./funding-flow.js";
 
@@ -16,7 +17,7 @@ import { pollOpenPayments, settlePayment, startPayment } from "./funding-flow.js
 
 let db: TestDatabase;
 const kit = createKit(() => db);
-const { sim, clock, context, proposed, agreed, providerLike } = kit;
+const { sim, clock, context, proposed, agreed, providerLike, key } = kit;
 const MINUTE = 60_000;
 const ETB = (amount: bigint) => ({ amount, currency: "ETB" as const });
 /** The placeholder rule set: 72 hours to accept, 48 hours to pay, 30 minutes of grace for a payment in progress. */
@@ -276,5 +277,171 @@ describe("what expiry leaves alone", () => {
     // The next pass picks up the one that failed, whichever it was.
     expect((await expireOverdueDeals(context(), 100)).error).toBe(0);
     expect([await dealState(first.deal.id), await dealState(second.deal.id)]).toEqual(["EXPIRED", "EXPIRED"]);
+  });
+});
+
+describe("review of #28: expiry is never early, never stuck in silence, and never blocks the others", () => {
+  const day = 24 * HOUR;
+
+  it("a payment begun just in time, after the provider was asked, gets its grace: the deal is looked at again", async () => {
+    clock.now = START + 400 * day;
+    const base = clock.now;
+    const { deal, buyer } = await agreed({ delivery: { method: "shipped", deadline: base + 30 * day } });
+    clock.now = base + PAY + 1;
+    const pool = new pg.Pool({ connectionString: db.appUri, max: 4 });
+    let begun = false;
+    const racing = new Proxy(pool, {
+      get(target, property) {
+        if (property !== "query") return Reflect.get(target, property, target);
+        return async (sql: string, params?: unknown[]) => {
+          const result = await target.query(sql, params);
+          if (!begun && sql.includes("FROM app.payments WHERE deal_id = $1 AND state IN ('CREATED', 'PENDING') ORDER BY id")) {
+            begun = true;
+            // Begun at the deadline itself, so it was allowed; it commits after expiry asked about the deal's payments.
+            const now = clock.now;
+            clock.now = base + PAY;
+            value(await startPayment(context(), { userId: buyer }, deal.id));
+            clock.now = now;
+          }
+          return result;
+        };
+      },
+    }) as unknown as pg.Pool;
+    expect(await expireIfOverdue(context({ pool: racing }), deal.id)).toBe("postponed");
+    expect(await dealState(deal.id)).toBe("AGREED");
+    await pool.end();
+    // Looked at again at once: now the new payment is asked about and gets the grace time.
+    expect(await expireIfOverdue(context(), deal.id)).toBe("expired");
+  });
+
+  it("the watch for late payments has its own share of the poll, asks each in turn, and ends on a definite answer", async () => {
+    clock.now = START + 500 * day;
+    const base = clock.now;
+    const later = { delivery: { method: "shipped" as const, deadline: base + 30 * day } };
+    const watched: string[] = [];
+    for (let n = 0; n < 3; n += 1) {
+      const { deal, buyer } = await agreed(later);
+      watched.push(value(await startPayment(context(), { userId: buyer }, deal.id)).paymentId);
+    }
+    await db.owner.query(
+      "UPDATE app.payments SET state = 'EXPIRED', reason = 'DEAL_EXPIRED', watch_until = to_timestamp($2 / 1000.0), watch_asked_at = NULL WHERE id = ANY($1)",
+      [watched, base + 3 * day],
+    );
+    // Plenty of open payments, more than the limit: the watch still gets its turn.
+    for (let n = 0; n < 4; n += 1) {
+      const { deal, buyer } = await agreed(later);
+      value(await startPayment(context(), { userId: buyer }, deal.id));
+    }
+    const asked: string[] = [];
+    const pending = context({
+      provider: providerLike({
+        verifyCollection: async (reference) => {
+          asked.push(reference);
+          const status = value(await sim.verifyCollection(reference));
+          return ok({ ...status, state: "pending" });
+        },
+      }),
+    });
+    for (let n = 0; n < 3; n += 1) await pollOpenPayments(pending, 4);
+    // One watched payment per poll (a quarter of the limit), each in turn.
+    expect(asked.filter((r) => watched.includes(r)).sort()).toEqual([...watched].sort());
+
+    // The provider says one was never paid: it is no longer asked about.
+    const ended = watched[0] as string;
+    const failedForOne = context({
+      provider: providerLike({
+        verifyCollection: async (reference) => {
+          const status = value(await sim.verifyCollection(reference));
+          return ok({ ...status, state: reference === ended ? "failed" : "pending" });
+        },
+      }),
+    });
+    await db.owner.query("UPDATE app.payments SET watch_asked_at = NULL WHERE id = $1", [ended]);
+    await pollOpenPayments(failedForOne, 4);
+    expect((await one("SELECT watch_until FROM app.payments WHERE id = $1", [ended])).watch_until).toBeNull();
+
+    // An answer that cannot be right about a watched one is reported once, and the watch ends.
+    const odd = watched[1] as string;
+    await db.owner.query("UPDATE app.payments SET watch_asked_at = NULL WHERE id = $1", [odd]);
+    const wrong = context({
+      provider: providerLike({
+        verifyCollection: async (reference) => {
+          const status = value(await sim.verifyCollection(reference));
+          return ok(reference === odd ? { ...status, state: "succeeded", paid: ETB(0n) } : { ...status, state: "pending" });
+        },
+      }),
+    });
+    await pollOpenPayments(wrong, 4);
+    await pollOpenPayments(wrong, 4);
+    expect((await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'payment.attention' AND payload ->> 'paymentId' = $1", [odd])).rows).toHaveLength(1);
+    expect((await one("SELECT watch_until FROM app.payments WHERE id = $1", [odd])).watch_until).toBeNull();
+    // Payments that are no longer watched, or never paid, are asked "not paid" and are finished with.
+    const notFound = context({ provider: providerLike({ verifyCollection: () => Promise.resolve({ ok: false, error: { code: "NOT_FOUND" } }) }) });
+    const third = watched[2] as string;
+    await db.owner.query("UPDATE app.payments SET watch_asked_at = NULL WHERE id = $1", [third]);
+    await pollOpenPayments(notFound, 4);
+    expect((await one("SELECT watch_until FROM app.payments WHERE id = $1", [third])).watch_until).toBeNull();
+  });
+
+  it("a deal held open by a provider that gives no usable answer is reported to a person once, a day after its deadline", async () => {
+    clock.now = START + 600 * day;
+    const base = clock.now;
+    const { deal, buyer } = await agreed({ delivery: { method: "shipped", deadline: base + 30 * day } });
+    value(await startPayment(context(), { userId: buyer }, deal.id));
+    const unusable = context({ provider: providerLike({ verifyCollection: () => Promise.resolve({ ok: false, error: { code: "REJECTED", reason: "x" } }) }) });
+    const reports = async () =>
+      (await db.app.query("SELECT payload FROM app.outbox WHERE topic = 'deal.review_needed' AND payload ->> 'dealId' = $1", [deal.id])).rows;
+    clock.now = base + PAY + HOUR;
+    expect(await expireIfOverdue(unusable, deal.id)).toBe("postponed");
+    expect(await reports()).toEqual([]);
+    clock.now = base + PAY + day + 1;
+    expect(await expireIfOverdue(unusable, deal.id)).toBe("postponed");
+    clock.now += 2 * MINUTE;
+    expect(await expireIfOverdue(unusable, deal.id)).toBe("postponed");
+    expect(await reports()).toEqual([{ payload: { dealId: deal.id, reasons: ["EXPIRY_HELD_BY_PROVIDER"] } }]);
+  });
+
+  it("a deal that cannot be decided, or whose expiry fails, is put back so it never holds up the others", async () => {
+    clock.now = START + 700 * day;
+    const later = { delivery: { method: "shipped" as const, deadline: clock.now + 30 * day } };
+    const { deal } = await proposed(later);
+    clock.now += ACCEPT + 1;
+    expect(await expireIfOverdue(context({ ruleSets: [] }), deal.id)).toBe("skipped");
+    expect((await one("SELECT expiry_next_at IS NOT NULL AS back FROM app.deals WHERE id = $1", [deal.id])).back).toBe(true);
+
+    const { deal: other } = await proposed({ delivery: { method: "shipped", deadline: clock.now + 30 * day } });
+    clock.now += ACCEPT + 2 * MINUTE;
+    const breaking = context({ ruleSets: null as never });
+    const tally = await expireOverdueDeals(breaking, 100);
+    expect(tally.error).toBeGreaterThanOrEqual(1);
+    expect((await one("SELECT expiry_next_at IS NOT NULL AS back FROM app.deals WHERE id = $1", [other.id])).back).toBe(true);
+  });
+
+  it("an agreed deal past its time to pay cannot be brought back by changing its terms", async () => {
+    clock.now = START + 800 * day;
+    const { deal, buyer } = await agreed({ delivery: { method: "shipped", deadline: clock.now + 30 * day } });
+    clock.now += PAY + HOUR;
+    const change = await requestTermsChange(
+      context(),
+      { userId: buyer },
+      {
+        idempotencyKey: key(),
+        dealId: deal.id,
+        terms: terms({ delivery: { method: "shipped", deadline: clock.now + 30 * day }, inspectionHours: 48 }),
+        reason: "later",
+      },
+    );
+    expect(change).toEqual({ ok: false, error: { code: "FUNDING_WINDOW_CLOSED" } });
+  });
+
+  it("expiry asks the provider, so it runs in the rounds that poll, and not in the others", async () => {
+    clock.now = START + 900 * day;
+    const { deal } = await proposed({ delivery: { method: "shipped", deadline: clock.now + 30 * day } });
+    clock.now += ACCEPT + 1;
+    const pass = { limit: 50, leaseSeconds: 60, retrySeconds: 0 };
+    await round(context(), { pass, onError: () => {} }, false);
+    expect(await dealState(deal.id)).toBe("PROPOSED");
+    await round(context(), { pass, onError: () => {} }, true);
+    expect(await dealState(deal.id)).toBe("EXPIRED");
   });
 });

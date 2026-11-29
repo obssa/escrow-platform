@@ -26,6 +26,12 @@ export type Expiry =
 /** How long an overdue deal that could not expire yet is left alone before it is looked at again. */
 const LOOK_AGAIN_MS = 60_000;
 
+/** How long after its deadline a deal held open by a provider that gives no usable answer is reported to a person. */
+const REPORT_STUCK_AFTER_MS = 24 * 3_600_000;
+
+/** How long a payment closed by expiry is still asked about, in case it was paid after all. Reconciliation covers the rest. */
+export const LATE_PAYMENT_WATCH_MS = 3 * 24 * 3_600_000;
+
 /** What the provider's answers about the deal's open payments mean for its expiry. */
 function openPaymentsAfter(outcomes: readonly Settled[]): "none" | "pending" | "unanswered" {
   if (outcomes.includes("retry")) return "unanswered";
@@ -39,12 +45,14 @@ export async function expireIfOverdue(ctx: FundingContext, dealId: string): Prom
 
   // 1. For an agreed deal that is past its time to pay: ask the provider about each payment still in progress.
   const outcomes: Settled[] = [];
+  const asked = new Set<string>();
   if (read.state === "AGREED" && read.funding_deadline !== null && ctx.now() > Number(read.funding_deadline)) {
     const open = await ctx.pool.query("SELECT id FROM app.payments WHERE deal_id = $1 AND state IN ('CREATED', 'PENDING') ORDER BY id", [read.id]);
     for (const row of open.rows as { id: string }[]) {
       const settled = await settlePayment(ctx, row.id);
       if (settled === "funded") return "funded";
       outcomes.push(settled);
+      asked.add(row.id);
     }
   }
 
@@ -52,9 +60,13 @@ export async function expireIfOverdue(ctx: FundingContext, dealId: string): Prom
   const result = await transact(ctx.pool, async (tx): Promise<Result<Expiry, never>> => {
     const deal = await loadDeal(tx, ctx, dealId, true);
     if (deal === null) return ok("skipped");
-    const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
-    if (!rules.ok) return ok("skipped");
     const now = ctx.now();
+    const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
+    if (!rules.ok) {
+      // It cannot be decided now; it is looked at again later, so it never holds up the others.
+      await tx.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [deal.id, now + LOOK_AGAIN_MS]);
+      return ok("skipped");
+    }
     const deadline = deal.state === "PROPOSED" ? Number(deal.acceptance_deadline) : deal.funding_deadline === null ? null : Number(deal.funding_deadline);
     const decision = decideExpiry(rules.value, { deal: deal.state, deadline, now, openPayments: openPaymentsAfter(outcomes) });
 
@@ -62,14 +74,33 @@ export async function expireIfOverdue(ctx: FundingContext, dealId: string): Prom
       const waiting = decision.reasons.includes("PAYMENT_MAY_STILL_ARRIVE") || decision.reasons.includes("PROVIDER_UNANSWERED");
       if (!waiting) return ok("skipped");
       await tx.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [deal.id, now + LOOK_AGAIN_MS]);
+      // Held open a day past its deadline because the provider gives no usable answer: a person is told, once.
+      if (decision.reasons.includes("PROVIDER_UNANSWERED") && deadline !== null && now > deadline + REPORT_STUCK_AFTER_MS) {
+        const first = await tx.query(`UPDATE app.deals SET expiry_flagged_at = ${TS(2)} WHERE id = $1 AND expiry_flagged_at IS NULL RETURNING 1`, [
+          deal.id,
+          now,
+        ]);
+        if (first.rows.length === 1) await publish(tx, ctx.mode, "deal.review_needed", { dealId: deal.id, reasons: ["EXPIRY_HELD_BY_PROVIDER"] });
+      }
       return ok("postponed");
     }
 
     // Payments still shown as in progress are closed on our side. If one is paid after all, it is sent back.
     const open = await tx.query("SELECT id, state FROM app.payments WHERE deal_id = $1 AND state IN ('CREATED', 'PENDING') FOR UPDATE", [deal.id]);
-    for (const payment of open.rows as { id: string; state: "CREATED" | "PENDING" }[]) {
+    const rows = open.rows as { id: string; state: "CREATED" | "PENDING" }[];
+    // A payment started since the provider was asked (it was begun just in time) has not been given its grace: look again.
+    if (rows.some((payment) => !asked.has(payment.id))) {
+      await tx.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [deal.id, now]);
+      return ok("postponed");
+    }
+    for (const payment of rows) {
       const closed = unwrap(transition(paymentMachine, payment.state, "expire", "system"));
-      await tx.query(`UPDATE app.payments SET state = $2, reason = 'DEAL_EXPIRED', updated_at = ${TS(3)} WHERE id = $1`, [payment.id, closed, now]);
+      await tx.query(`UPDATE app.payments SET state = $2, reason = 'DEAL_EXPIRED', watch_until = ${TS(4)}, updated_at = ${TS(3)} WHERE id = $1`, [
+        payment.id,
+        closed,
+        now,
+        now + LATE_PAYMENT_WATCH_MS,
+      ]);
     }
     // Nothing was paid into it, so the holding simply closes. A holding with money in it is never touched here.
     const holdings = await tx.query("SELECT id FROM app.holdings WHERE deal_id = $1 AND state = 'UNFUNDED' FOR UPDATE", [deal.id]);
@@ -106,6 +137,8 @@ export async function expireOverdueDeals(ctx: FundingContext, limit: number, onE
     } catch (error) {
       onError?.(error);
       tally.error += 1;
+      // Looked at again later, so a deal that keeps failing never holds up the others.
+      await ctx.pool.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [row.id, now + LOOK_AGAIN_MS]);
     }
   }
   return tally;

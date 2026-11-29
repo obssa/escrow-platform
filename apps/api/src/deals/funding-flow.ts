@@ -207,11 +207,15 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
   } as const);
   if (outcome.outcome === "not_yet") return closed ? "already_settled" : "not_yet";
   if (outcome.outcome === "retry") {
+    if (closed && outcome.error.code === "NOT_FOUND") await endWatch(ctx, payment.id);
     if (closed) return "already_settled";
     // The provider has never heard of a payment we have not finished opening: the buyer cannot have paid it.
     return outcome.error.code === "NOT_FOUND" && payment.state === "CREATED" ? "not_yet" : "retry";
   }
-  if (closed && outcome.outcome === "failed") return "already_settled";
+  if (closed && outcome.outcome === "failed") {
+    await endWatch(ctx, payment.id);
+    return "already_settled";
+  }
 
   const settled = await transact(ctx.pool, async (tx): Promise<Result<Settled, never>> => {
     // Deal first, then payment: every writer takes locks in this order.
@@ -232,6 +236,8 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
     if (outcome.outcome === "invalid" || (outcome.outcome === "mismatch" && outcome.reason !== "AMOUNT")) {
       const reason = outcome.outcome === "invalid" ? `PROVIDER_${outcome.reason}` : `${outcome.reason}_MISMATCH`;
       if (!lateSuccess) await setPayment(tx, ctx, payment.id, advance(state, ...toPending, "fail"), { reason });
+      // A person is told once; a payment that was being watched is no longer asked about.
+      if (lateSuccess) await tx.query("UPDATE app.payments SET watch_until = NULL WHERE id = $1", [payment.id]);
       await publish(tx, ctx.mode, "payment.attention", { paymentId: payment.id, dealId: deal.id, reason });
       return ok("anomaly");
     }
@@ -283,13 +289,16 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
   return unwrap(settled);
 }
 
+/** The provider has said a watched payment was not paid: it is no longer asked about. */
+async function endWatch(ctx: FundingContext, paymentId: string): Promise<void> {
+  await ctx.pool.query("UPDATE app.payments SET watch_until = NULL WHERE id = $1 AND watch_until IS NOT NULL", [paymentId]);
+}
+
 /**
  * Asks the provider about every payment that is still open, oldest first.
  * This is what finds a payment whose callback was lost. Run it on a schedule.
  */
 /** How long a payment closed because its deal expired is still asked about. Reconciliation covers the rest. */
-const LATE_PAYMENT_WATCH_MS = 3 * 24 * 3_600_000;
-
 export async function pollOpenPayments(ctx: FundingContext, limit: number, onError?: (error: unknown) => void): Promise<Record<Settled | "error", number>> {
   const tally: Record<Settled | "error", number> = {
     funded: 0,
@@ -302,16 +311,23 @@ export async function pollOpenPayments(ctx: FundingContext, limit: number, onErr
     unknown: 0,
     error: 0,
   };
-  // Open payments first. Then, for a few days, payments we closed because their deal expired while the provider
-  // still showed them in progress: if one is paid after all, it is found here and sent back (section 4.4).
   const open = await ctx.pool.query(
-    `SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id
-      WHERE d.mode = $1 AND (p.state IN ('CREATED', 'PENDING') OR (p.state = 'EXPIRED' AND p.reason = 'DEAL_EXPIRED' AND p.updated_at > ${TS(3)}))
-      ORDER BY p.state = 'EXPIRED', p.id LIMIT $2`,
-    [ctx.mode, limit, ctx.now() - LATE_PAYMENT_WATCH_MS],
+    "SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id WHERE p.state IN ('CREATED', 'PENDING') AND d.mode = $1 ORDER BY p.id LIMIT $2",
+    [ctx.mode, limit],
+  );
+  // Payments closed because their deal expired while the provider still showed them in progress, each in turn
+  // and with a share of the poll of their own: if one is paid after all, it is found here and sent back (section 4.4).
+  const watched = await ctx.pool.query(
+    `UPDATE app.payments SET watch_asked_at = clock_timestamp()
+      WHERE id IN (
+        SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id
+         WHERE p.watch_until > ${TS(3)} AND d.mode = $1
+         ORDER BY p.watch_asked_at NULLS FIRST, p.id LIMIT $2 FOR UPDATE OF p SKIP LOCKED)
+      RETURNING id`,
+    [ctx.mode, Math.max(1, Math.ceil(limit / 4)), ctx.now()],
   );
   // One payment that fails to settle must not stop the others from being checked.
-  for (const row of open.rows) {
+  for (const row of [...open.rows, ...watched.rows]) {
     try {
       tally[await settlePayment(ctx, (row as { id: string }).id)] += 1;
     } catch (error) {

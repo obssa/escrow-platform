@@ -85,6 +85,8 @@ export type DealError =
   | { readonly code: "QUOTE_REFUSED"; readonly reason: QuoteError["code"] }
   | { readonly code: "WRONG_STATE"; readonly state: DealState }
   | { readonly code: "ACCEPTANCE_WINDOW_CLOSED" }
+  /** The time to pay has passed: the deal is to expire, and cannot be brought back by changing its terms. */
+  | { readonly code: "FUNDING_WINDOW_CLOSED" }
   | { readonly code: "UNKNOWN_KEY_POINT" }
   /** The terms changed after the person read them. They must read the new version first. */
   | { readonly code: "TERMS_CHANGED"; readonly version: number }
@@ -574,6 +576,7 @@ export function requestTermsChange(
       const now = ctx.now();
       if (deal.state !== "PROPOSED" && deal.state !== "AGREED") return err({ code: "WRONG_STATE", state: deal.state });
       if (deal.state === "PROPOSED" && now > Number(deal.acceptance_deadline)) return err({ code: "ACCEPTANCE_WINDOW_CLOSED" });
+      if (deal.state === "AGREED" && deal.funding_deadline !== null && now > Number(deal.funding_deadline)) return err({ code: "FUNDING_WINDOW_CLOSED" });
       if (input.reason.trim().length < 1 || input.reason.length > 500)
         return err({ code: "INVALID_TERMS", problems: ["a reason of 1 to 500 characters is needed for a change"] });
 

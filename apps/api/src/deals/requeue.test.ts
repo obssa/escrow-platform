@@ -490,7 +490,7 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
       "SELECT last_error, available_at > now() + interval '250 seconds' AS later FROM app.outbox WHERE topic = 'payout.send' AND payload ->> 'payoutId' = $1 AND done_at IS NULL",
       [payoutId],
     );
-    expect(message).toEqual({ last_error: "NO_DESTINATION", later: true });
+    expect(message).toEqual({ last_error: "HELD_FOR_A_PERSON", later: true });
     expect((await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'payout.attention' AND payload ->> 'payoutId' = $1", [payoutId])).rows).toHaveLength(1);
     // Once the account is back, the send goes on.
     destinations.set(seller, account as NonNullable<typeof account>);
@@ -498,31 +498,165 @@ describe("review of #27: a stale answer, or a request still on its way, can neve
     await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE done_at IS NULL");
   });
 
-  it("the account is looked up again for a payout requeued while it was being read, and a missing one is tried later", async () => {
+  it("a payout requeued while it was being read is not sent on what was read, and is tried again at once", async () => {
     const { seller, payoutId } = await failedPayout();
     value(await requeue(payoutId));
     const account = destinations.get(seller) as NonNullable<ReturnType<typeof destinations.get>>;
     let lookups = 0;
-    // While this worker looks up the account, the payout is requeued again (a new reference), and the account is
-    // then gone: the second lookup, made because the payout changed, finds nothing, so nothing is sent.
+    // While this worker looks up the account, the payout is requeued again (a new reference).
     const meanwhile = context({
       destinations: {
         payoutDestinationOf: async () => {
           lookups += 1;
-          if (lookups === 1) {
-            await db.owner.query("UPDATE app.payouts SET retry_reference = uuidv7() WHERE id = $1", [payoutId]);
-            return account;
-          }
-          return null;
+          await db.owner.query("UPDATE app.payouts SET retry_reference = uuidv7() WHERE id = $1", [payoutId]);
+          return account;
         },
       },
     });
-    expect(await sendPayout(meanwhile, payoutId)).toBe("retry");
-    expect(lookups).toBe(2);
-    // Nothing went to the provider, so nothing is left counted as an unanswered request, and the claim is free.
-    expect(await one("SELECT sender, unanswered_at FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ sender: null, unanswered_at: null });
-    // With the account there, the next try sends it.
+    expect(await sendPayout(meanwhile, payoutId)).toBe("changed");
+    expect(lookups).toBe(1);
+    // Nothing was recorded as sent, nothing went to the provider, and the claim is free.
+    expect(await one("SELECT state, attempt, sender, unanswered_at FROM app.payouts WHERE id = $1", [payoutId])).toEqual({
+      state: "QUEUED",
+      attempt: 1,
+      sender: null,
+      unanswered_at: null,
+    });
+    // The next try reads it afresh and sends it.
     expect(await sendPayout(context(), payoutId)).toBe("submitted");
+  });
+
+  it("a payout already sent with no account, which the provider never made, goes to a person who can requeue it", async () => {
+    const { seller, holdingId, payoutId } = await released();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    const account = destinations.get(seller) as NonNullable<ReturnType<typeof destinations.get>>;
+    destinations.delete(seller);
+    // While the unanswered request may still arrive, it stays sent.
+    expect(await sendPayout(context(), payoutId)).toBe("held");
+    await unansweredLongAgo("payouts", payoutId);
+    // Another worker takes it up while the provider is being asked: nothing is booked under it.
+    const claiming = context({
+      provider: providerLike({
+        verifyTransfer: async (reference) => {
+          await db.owner.query("UPDATE app.payouts SET sender = uuidv7(), sender_until = now() + interval '1 minute' WHERE id = $1", [payoutId]);
+          return sim.verifyTransfer(reference);
+        },
+      }),
+    });
+    expect(await sendPayout(claiming, payoutId)).toBe("held");
+    await db.owner.query("UPDATE app.payouts SET sender = NULL, sender_until = NULL WHERE id = $1", [payoutId]);
+    // Once it cannot, and the provider has never heard of it, the failure is booked and the money is owed again.
+    expect(await sendPayout(context(), payoutId)).toBe("no_destination");
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "NO_DESTINATION" });
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(97_700n);
+    destinations.set(seller, account);
+    expect(value(await requeuePayout(context(), "finance_1", { idempotencyKey: key(), payoutId, reason: "DESTINATION_FIXED" })).response.state).toBe("QUEUED");
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+
+    // One the provider still shows as in progress stays sent.
+    const other = await released();
+    sim.faults.transfers = "stay_pending";
+    expect(await sendPayout(context(), other.payoutId)).toBe("submitted");
+    const otherAccount = destinations.get(other.seller) as NonNullable<ReturnType<typeof destinations.get>>;
+    destinations.delete(other.seller);
+    await unansweredLongAgo("payouts", other.payoutId);
+    expect(await sendPayout(context(), other.payoutId)).toBe("held");
+    expect(await payoutOf(other.payoutId)).toMatchObject({ state: "SUBMITTED", attention: "NO_DESTINATION" });
+    destinations.set(other.seller, otherAccount);
+  });
+
+  it("a 'made' answer about a replaced attempt holds the new one, and is never silent even if the new one was made too", async () => {
+    // The new attempt is queued but not sent: it is parked, and nothing goes out.
+    const first = await failedPayout();
+    const status = value(await sim.verifyTransfer(first.payoutId));
+    let once = false;
+    const slow = (payoutId: string, after: () => Promise<unknown>) =>
+      context({
+        provider: providerLike({
+          verifyTransfer: async () => {
+            if (!once) {
+              once = true;
+              await after();
+            }
+            return ok({ ...status, reference: payoutId, state: "succeeded" });
+          },
+        }),
+      });
+    await db.owner.query("UPDATE app.payouts SET state = 'SUBMITTED' WHERE id = $1", [first.payoutId]);
+    const queued = slow(first.payoutId, async () => {
+      await db.owner.query("UPDATE app.payouts SET state = 'NEEDS_ATTENTION' WHERE id = $1", [first.payoutId]);
+      value(await requeue(first.payoutId));
+    });
+    expect(await settlePayout(queued, first.payoutId)).toBe("mismatch");
+    expect(await payoutOf(first.payoutId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE" });
+    expect(await sendPayout(context(), first.payoutId)).toBe("nothing_to_do");
+
+    // The new attempt was already made: both were, and a person is told.
+    const second = await released();
+    sim.faults.transfers = "stay_pending";
+    expect(await sendPayout(context(), second.payoutId)).toBe("submitted");
+    once = false;
+    const confirmed = slow(second.payoutId, () =>
+      db.owner.query("UPDATE app.payouts SET retry_reference = uuidv7(), state = 'CONFIRMED' WHERE id = $1", [second.payoutId]),
+    );
+    expect(await settlePayout(confirmed, second.payoutId)).toBe("mismatch");
+    expect(await payoutOf(second.payoutId)).toMatchObject({ state: "CONFIRMED", attention: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE" });
+
+    // A held attempt already sent is never sent again.
+    const third = await released();
+    expect(await sendPayout(context(), third.payoutId)).toBe("submitted");
+    await db.owner.query("UPDATE app.payouts SET attention = 'PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE' WHERE id = $1", [third.payoutId]);
+    expect(await sendPayout(context(), third.payoutId)).toBe("held");
+    sim.faults.transfers = "succeed";
+  });
+
+  it("refunds: a held refund is never sent, a 'made' answer about a replaced attempt holds the new one, and a changed one is retried", async () => {
+    const deal = await agreed();
+    const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    sim.customerPays(payment.paymentId, ETB(99_900n));
+    expect(await settlePayment(context(), payment.paymentId)).toBe("unmatched");
+    const refundId = (await one("SELECT id FROM app.refunds WHERE payment_id = $1", [payment.paymentId])).id as string;
+    sim.faults.transfers = "stay_pending";
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+    const status = value(await sim.verifyRefund(refundId));
+    let once = false;
+    const slow = context({
+      provider: providerLike({
+        verifyRefund: async () => {
+          if (!once) {
+            once = true;
+            await db.owner.query("UPDATE app.refunds SET state = 'QUEUED', retry_reference = uuidv7() WHERE id = $1", [refundId]);
+          }
+          return ok({ ...status, state: "succeeded" });
+        },
+      }),
+    });
+    expect(await settleRefund(slow, refundId)).toBe("mismatch");
+    expect(await refundOf(refundId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE" });
+    await db.owner.query("UPDATE app.refunds SET state = 'SUBMITTED' WHERE id = $1", [refundId]);
+    expect(await sendRefund(context(), refundId)).toBe("held");
+
+    // Changed between the read and the lock: tried again at once, nothing sent.
+    await db.owner.query("UPDATE app.refunds SET attention = NULL, state = 'QUEUED' WHERE id = $1", [refundId]);
+    const pool = new pg.Pool({ connectionString: db.appUri, max: 3 });
+    let flipped = false;
+    const flipping = new Proxy(pool, {
+      get(target, property) {
+        if (property !== "query") return Reflect.get(target, property, target);
+        return async (sql: string, params?: unknown[]) => {
+          const result = await target.query(sql, params);
+          if (!flipped && sql.includes("FROM app.refunds r JOIN app.deals d")) {
+            flipped = true;
+            await db.owner.query("UPDATE app.refunds SET retry_reference = uuidv7() WHERE id = $1", [refundId]);
+          }
+          return result;
+        };
+      },
+    }) as unknown as pg.Pool;
+    expect(await sendRefund(context({ pool: flipping }), refundId)).toBe("changed");
+    await pool.end();
+    sim.faults.transfers = "succeed";
   });
 
   it("the person who requeued a payout cannot also approve it, and approvers are told it waits for them", async () => {

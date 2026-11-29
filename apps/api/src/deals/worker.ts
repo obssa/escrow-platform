@@ -114,8 +114,8 @@ const DEFAULT_CONCURRENCY = 8;
 /** Waits that need longer than the usual retry: until an earlier unanswered request can no longer be made. */
 const LATER_DELAY_SECONDS: Readonly<Record<string, number>> = {
   EARLIER_REQUEST_MAY_STILL_HAPPEN: SEND_CLAIM_MS / 1000,
-  // A person has to add the seller's account; there is no point asking again every few seconds.
-  NO_DESTINATION: 300,
+  // A person has to act first (add the seller's account, reconcile with the provider); no point asking every few seconds.
+  HELD_FOR_A_PERSON: 300,
 };
 
 /** Waits that are not failures. */
@@ -126,7 +126,8 @@ const LATER: Readonly<Record<string, string>> = {
   wait: "NOT_BEFORE",
   busy: "SENDING_ELSEWHERE",
   in_flight: "EARLIER_REQUEST_MAY_STILL_HAPPEN",
-  held: "NO_DESTINATION",
+  held: "HELD_FOR_A_PERSON",
+  changed: "CHANGED_SINCE_READ",
 };
 
 /**

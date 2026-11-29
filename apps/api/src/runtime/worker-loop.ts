@@ -51,7 +51,7 @@ export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "p
     ["poll_payments", polling ? () => pollOpenPayments(ctx, options.pass.limit, (error) => options.onError("poll_payments", error)) : undefined],
     ["poll_payouts", polling ? () => pollSubmittedPayouts(ctx, options.pass.limit, (error) => options.onError("poll_payouts", error)) : undefined],
     ["poll_refunds", polling ? () => pollSubmittedRefunds(ctx, options.pass.limit, (error) => options.onError("poll_refunds", error)) : undefined],
-    ["expire_deals", () => expireOverdueDeals(ctx, options.pass.limit, (error) => options.onError("expire_deals", error))],
+    ["expire_deals", polling ? () => expireOverdueDeals(ctx, options.pass.limit, (error) => options.onError("expire_deals", error)) : undefined],
     ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
   ];
   for (const [name, run] of steps) {

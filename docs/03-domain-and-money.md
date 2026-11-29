@@ -198,7 +198,7 @@ stateDiagram-v2
 - The new attempt goes out under a new reference, because a provider may keep answering a failed reference with that failure. The payout or refund keeps its id and its ledger history; each attempt has its own ledger entries.
 - It is refused while a request under the old reference went out less than 2 minutes ago without an answer (`REQUEST_MAY_STILL_ARRIVE`): the provider may still make it, so "never heard of it" proves nothing yet. That the provider never makes a request received later than that is an assumption to check with it **[Verify]**.
 - A payout that needed a person's approval before needs it again: requeueing never skips an approval, the approvers are told, and the person who requeued it cannot approve it (`SAME_PERSON`).
-- A failure, a mismatch or a success is only ever booked for the attempt the provider's answer was about. A "made" answer about an attempt that has been replaced since contradicts what the provider said earlier: nothing is booked and a person is told (`PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE`).
+- A failure, a mismatch or a success is only ever booked for the attempt the provider's answer was about. A "made" answer about an attempt that has been replaced since contradicts what the provider said earlier: nothing is booked, a person is told (`PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE`), and the new attempt is held: one not yet sent is parked, and nothing more is sent while the mark stands. This is checked even when the new attempt has already been made, which is the case where the money may have gone out twice.
 - The person, the reason and the time are kept with the payout's or refund's history. Nothing is changed if it moved on while the request was being handled (`CHANGED_MEANWHILE`).
 
 Our reference for a transfer is created once and reused on every retry, so the provider treats retries as the same transfer.
@@ -266,20 +266,20 @@ The code is `apps/api/src/deals/release-flow.ts` and `worker.ts`.
 5. A worker sends each payout that is ready. The payout's id is the reference given to the provider, so sending it again never pays twice.
 6. The provider's answer is read with a verify call, started by its callback or by the poll. When the last payout of a deal is confirmed, the deal is `COMPLETED`.
 
-| Situation                                                          | What happens                                                                                                             |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| Payouts are paused                                                 | Nothing is sent. Payouts stay queued until the switch is turned off                                                      |
-| The payout is delayed or awaits approval                           | It is not sent before its time, or before a staff member approves it                                                     |
-| The provider does not answer                                       | It is sent again later with the same reference                                                                           |
-| The transfer was made but the answer was lost                      | Sending again returns the same transfer; it is paid once                                                                 |
-| The provider or the bank refuses the transfer                      | The money is owed to the seller again in the ledger, and a message is queued for a person                                |
-| The provider's answer does not match what we sent                  | It is never treated as paid. A message is queued for a person, once                                                      |
-| Two workers try to send the same payout                            | One sends; the other waits. A slow worker whose refusal was overtaken by another worker's send books nothing             |
-| A refusal while an earlier request may still be made               | Nothing is booked yet. The send waits until that request could no longer be made (2 minutes), then the refusal is booked |
-| The provider reports a charge below zero or in another currency    | It is never booked. A message is queued for a person                                                                     |
-| The seller has no account to pay into                              | Nothing is sent. The payout is parked for a person, who requeues it once the account is added                            |
-| A payout already sent, whose seller now has no account to pay into | It stays sent (an earlier request may still be made). A person is told, and sending is tried again every 5 minutes       |
-| The money is frozen                                                | It is not released by an acceptance or by the end of the checking time                                                   |
+| Situation                                                          | What happens                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Payouts are paused                                                 | Nothing is sent. Payouts stay queued until the switch is turned off                                                                                                                                                                      |
+| The payout is delayed or awaits approval                           | It is not sent before its time, or before a staff member approves it                                                                                                                                                                     |
+| The provider does not answer                                       | It is sent again later with the same reference                                                                                                                                                                                           |
+| The transfer was made but the answer was lost                      | Sending again returns the same transfer; it is paid once                                                                                                                                                                                 |
+| The provider or the bank refuses the transfer                      | The money is owed to the seller again in the ledger, and a message is queued for a person                                                                                                                                                |
+| The provider's answer does not match what we sent                  | It is never treated as paid. A message is queued for a person, once                                                                                                                                                                      |
+| Two workers try to send the same payout                            | One sends; the other waits. A slow worker whose refusal was overtaken by another worker's send books nothing                                                                                                                             |
+| A refusal while an earlier request may still be made               | Nothing is booked yet. The send waits until that request could no longer be made (2 minutes), then the refusal is booked                                                                                                                 |
+| The provider reports a charge below zero or in another currency    | It is never booked. A message is queued for a person                                                                                                                                                                                     |
+| The seller has no account to pay into                              | Nothing is sent. The payout is parked for a person, who requeues it once the account is added                                                                                                                                            |
+| A payout already sent, whose seller now has no account to pay into | It stays sent while an earlier request may still be made or the provider shows it in progress, and a person is told. Once the provider says it never made it, the failure is booked and a person can requeue it after adding the account |
+| The money is frozen                                                | It is not released by an acceptance or by the end of the checking time                                                                                                                                                                   |
 
 Tests cover each row, one whole deal with every balance checked at each stage, and ten workers sending or settling the same payout at the same moment.
 
@@ -314,7 +314,7 @@ A person can requeue a refund that waits for them, as for a payout (section 3.4)
 
 ### 4.4 Deals that run out of time (built)
 
-The code is `apps/api/src/deals/expiry-flow.ts`; the decision is `decideExpiry` in `packages/domain/src/decisions.ts`. A worker step looks for overdue deals every round.
+The code is `apps/api/src/deals/expiry-flow.ts`; the decision is `decideExpiry` in `packages/domain/src/decisions.ts`. A worker step looks for overdue deals in every round that polls the provider (it asks the provider, so it never holds up the other work).
 
 | Deal       | Expires when                                                                           | Event                |
 | ---------- | -------------------------------------------------------------------------------------- | -------------------- |
@@ -322,11 +322,11 @@ The code is `apps/api/src/deals/expiry-flow.ts`; the decision is `decideExpiry` 
 | `AGREED`   | The time to pay (rule set: `fundingHours`) has passed, and no payment may still arrive | `funding_elapsed`    |
 
 1. Before an agreed deal expires, every payment of it still in progress is settled with the provider. A buyer who paid in time gets the deal, even if the provider's message was lost.
-2. It does not expire while the provider cannot say whether the buyer paid, nor within the grace time (rule set: `paymentGraceMinutes`, 30 in the placeholder) while the provider still shows a payment in progress. Such a deal is looked at again a minute later, so it never crowds out the others.
+2. It does not expire while the provider cannot say whether the buyer paid, nor within the grace time (rule set: `paymentGraceMinutes`, 30 in the placeholder) while the provider still shows a payment in progress. Such a deal is looked at again a minute later, so it never crowds out the others; so is one that cannot be decided or whose expiry fails. A deal held open a day past its deadline because the provider gives no usable answer is reported to a person, once. A payment begun just in time, after the provider was asked, makes the deal wait for the next look, so it gets its grace too.
 3. Under the deal's lock: payments still shown as in progress are closed on our side, the empty holding closes, the deal becomes `EXPIRED` with a decision record (`deal_expiry`), and a message is queued so both people can be told. An expired deal no longer counts against anyone's limits.
-4. A payment closed this way is still asked about for three days. If the provider reports it paid after all, it is recorded as owed back and sent back automatically (section 4.3). After that, the daily reconciliation is the safety net.
+4. A payment closed this way is still asked about for three days, each in turn and with a share of every poll of its own, so open payments never crowd it out. A definite "not paid" from the provider ends the watch early; an answer that cannot be right is reported once and ends it too. If the provider reports it paid after all, it is recorded as owed back and sent back automatically (section 4.3). After that, the daily reconciliation is the safety net.
 
-A payment and the expiry at the same instant are serialised by the deal's lock: the deal ends up either active, or expired with the money owed back, never both. Tests cover each row and that race.
+An agreed deal past its time to pay cannot be brought back by changing its terms (`FUNDING_WINDOW_CLOSED`). A payment and the expiry at the same instant are serialised by the deal's lock: the deal ends up either active, or expired with the money owed back, never both. Tests cover each row and that race.
 
 How long the provider's checkout stays open after its expiry time decides the right grace time **[Verify]**.
 
