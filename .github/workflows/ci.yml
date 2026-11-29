@@ -32,6 +32,10 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Lint and format check
         run: pnpm lint
+      - name: Type check
+        run: pnpm typecheck
+      - name: Unit and property tests with coverage floors
+        run: pnpm test
       - name: Colour contrast (WCAG 2.2 AA, both themes)
         run: pnpm check:contrast
       - name: Dependency audit

@@ -11,6 +11,8 @@
     "lint": "biome check .",
     "format": "biome check --write .",
     "check:contrast": "node scripts/contrast.mjs",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test:coverage",
     "serve:prototype": "node scripts/serve.mjs prototype 4173",
     "test:prototype": "playwright test"
   },

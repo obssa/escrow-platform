@@ -3,4 +3,13 @@ packages:
   - "packages/*"
 
 # Supply-chain guard: do not install a package version until it has been public for 7 days.
+# `node scripts/safe-version.mjs <name>` prints the newest version this rule accepts.
 minimumReleaseAge: 10080
+
+# One place for tool versions. Packages refer to these with "catalog:".
+catalog:
+  "@types/node": 24.19.2
+  "@vitest/coverage-v8": 5.1.1
+  fast-check: 4.10.3
+  typescript: 7.0.2
+  vitest: 5.1.1
