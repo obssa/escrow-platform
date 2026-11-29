@@ -66,6 +66,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     parties: sandbox.parties,
     provider: sandbox.provider,
     destinations: sandbox.destinations,
+    secrets: { handoverCode: config.handoverCodeSecret },
   };
 
   const app = buildServer({ ctx, auth: testAuthenticator(), testRoutes: sandbox.routes, onError: (error) => report.error("request", error) });

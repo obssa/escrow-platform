@@ -59,6 +59,7 @@ export function createKit(db: () => TestDatabase) {
     parties: { levelOf: (id) => Promise.resolve(levels.get(id) ?? null) },
     provider: sim,
     destinations: { payoutDestinationOf: (id) => Promise.resolve(destinations.get(id) ?? null) },
+    secrets: { handoverCode: "h".repeat(32) },
     ...change,
   });
 

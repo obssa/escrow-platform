@@ -15,11 +15,21 @@ import { round, runWorker, sleep } from "./worker-loop.js";
 
 describe("configuration", () => {
   const url = "postgres://app:secret@127.0.0.1:5432/escrow";
+  const secret = "s".repeat(32);
 
-  it("needs only the database address and fills in safe defaults", () => {
-    expect(readConfig({ DATABASE_URL: url })).toEqual({
+  it("needs only the database address and the handover code secret, and fills in safe defaults", () => {
+    expect(readConfig({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret })).toEqual({
       ok: true,
-      value: { databaseUrl: url, migrationDatabaseUrl: null, host: "127.0.0.1", port: 8080, mode: "test", workerIntervalMs: 1_000, poolSize: 10 },
+      value: {
+        databaseUrl: url,
+        migrationDatabaseUrl: null,
+        host: "127.0.0.1",
+        port: 8080,
+        mode: "test",
+        workerIntervalMs: 1_000,
+        poolSize: 10,
+        handoverCodeSecret: secret,
+      },
     });
   });
 
@@ -32,6 +42,7 @@ describe("configuration", () => {
       MODE: "test",
       WORKER_INTERVAL_MS: "250",
       DATABASE_POOL_SIZE: "25",
+      HANDOVER_CODE_SECRET: secret,
     });
     expect(config).toEqual({
       ok: true,
@@ -43,6 +54,7 @@ describe("configuration", () => {
         mode: "test",
         workerIntervalMs: 250,
         poolSize: 25,
+        handoverCodeSecret: secret,
       },
     });
   });
@@ -52,17 +64,22 @@ describe("configuration", () => {
       const config = readConfig(env);
       return config.ok ? [] : config.error;
     };
-    expect(problems({})[0]).toContain("DATABASE_URL");
-    expect(problems({ DATABASE_URL: "mysql://x" })).toEqual(["DATABASE_URL: must be a postgres:// address"]);
-    expect(problems({ DATABASE_URL: url, MIGRATION_DATABASE_URL: "nope" })).toEqual(["MIGRATION_DATABASE_URL: must be a postgres:// address"]);
-    expect(problems({ DATABASE_URL: url, PORT: "70000" })[0]).toContain("PORT");
-    expect(problems({ DATABASE_URL: url, PORT: "eighty" })[0]).toContain("PORT");
-    expect(problems({ DATABASE_URL: url, WORKER_INTERVAL_MS: "1" })[0]).toContain("WORKER_INTERVAL_MS");
-    expect(problems({ DATABASE_URL: url, MODE: "production" })[0]).toContain("MODE");
+    expect(problems({ HANDOVER_CODE_SECRET: secret })[0]).toContain("DATABASE_URL");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: "mysql://x" })).toEqual(["DATABASE_URL: must be a postgres:// address"]);
+    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, MIGRATION_DATABASE_URL: "nope" })).toEqual([
+      "MIGRATION_DATABASE_URL: must be a postgres:// address",
+    ]);
+    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, PORT: "70000" })[0]).toContain("PORT");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, PORT: "eighty" })[0]).toContain("PORT");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, WORKER_INTERVAL_MS: "1" })[0]).toContain("WORKER_INTERVAL_MS");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, MODE: "production" })[0]).toContain("MODE");
+    // No secret, or one too short to resist guessing, stops it at start-up.
+    expect(problems({ DATABASE_URL: url })).toEqual(["HANDOVER_CODE_SECRET: Invalid input: expected string, received undefined"]);
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: "short" })).toEqual(["HANDOVER_CODE_SECRET: must be at least 32 characters"]);
   });
 
   it("cannot be started in live mode", () => {
-    expect(readConfig({ DATABASE_URL: url, MODE: "live" })).toEqual({
+    expect(readConfig({ DATABASE_URL: url, MODE: "live", HANDOVER_CODE_SECRET: secret })).toEqual({
       ok: false,
       error: ["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."],
     });
@@ -246,6 +263,7 @@ describe("the running service in test mode", () => {
       mode: "test",
       workerIntervalMs: 20,
       poolSize: 5,
+      handoverCodeSecret: "r".repeat(32),
     };
     running = await start(config, reporter);
   });
@@ -342,7 +360,16 @@ describe("the running service in test mode", () => {
   });
 
   it("reports trouble, keeps running, and recovers when the trouble ends", async () => {
-    const config: Config = { databaseUrl: db.appUri, migrationDatabaseUrl: null, host: "127.0.0.1", port: 0, mode: "test", workerIntervalMs: 20, poolSize: 2 };
+    const config: Config = {
+      databaseUrl: db.appUri,
+      migrationDatabaseUrl: null,
+      host: "127.0.0.1",
+      port: 0,
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 2,
+      handoverCodeSecret: "r".repeat(32),
+    };
     const seen = new Set<string>();
     const service = await start(config, { info: () => {}, error: (where) => void seen.add(where) });
     const wait = async (where: string): Promise<void> => {
@@ -391,7 +418,16 @@ describe("the running service in test mode", () => {
   });
 
   it("starts again on a database that is already migrated, without the owner's login, and stops cleanly", async () => {
-    const config: Config = { databaseUrl: db.appUri, migrationDatabaseUrl: null, host: "127.0.0.1", port: 0, mode: "test", workerIntervalMs: 20, poolSize: 2 };
+    const config: Config = {
+      databaseUrl: db.appUri,
+      migrationDatabaseUrl: null,
+      host: "127.0.0.1",
+      port: 0,
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 2,
+      handoverCodeSecret: "r".repeat(32),
+    };
     const events: string[] = [];
     const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });
     expect((await fetch(`${second.url}/readyz`)).status).toBe(200);

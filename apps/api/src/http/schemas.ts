@@ -49,6 +49,9 @@ export const changeTermsBody = z.object({ terms, reason: z.string().max(500) }).
 
 export const pauseBody = z.object({ paused: z.boolean() }).strict();
 
+/** The handover code the seller enters: exactly six digits. */
+export const handoverBody = z.object({ code: z.string().regex(/^\d{6}$/, "six digits") }).strict();
+
 /** Why a person sends a payout or refund again: one of a fixed list of codes, never free text. */
 export const requeueBody = z.object({ reason: z.enum(REQUEUE_REASONS) }).strict();
 

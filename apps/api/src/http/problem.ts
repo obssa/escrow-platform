@@ -19,6 +19,8 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   ONLY_THE_BUYER_PAYS: [403, "Only the buyer can pay for this deal"],
   ONLY_THE_SELLER_DELIVERS: [403, "Only the seller can mark this deal delivered"],
   ONLY_THE_BUYER_ACCEPTS: [403, "Only the buyer can accept the delivery"],
+  ONLY_THE_BUYER_GETS_THE_CODE: [403, "Only the buyer can get the handover code"],
+  ONLY_THE_SELLER_ENTERS_THE_CODE: [403, "Only the seller can enter the handover code"],
   NOT_FOUND: [404, "Not found"],
   UNSUPPORTED_MEDIA_TYPE: [415, "Send the request body as application/json"],
   PAYLOAD_TOO_LARGE: [413, "The request body is too large"],
@@ -38,6 +40,9 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   ACCEPTANCE_WINDOW_CLOSED: [409, "The time to accept these terms has passed"],
   TERMS_CHANGED: [409, "The terms have changed since you read them. Read the new version first"],
   FUNDING_WINDOW_CLOSED: [409, "The time to pay for this deal has passed"],
+  NOT_IN_PERSON: [409, "This deal was not agreed as an in-person handover"],
+  NO_CODE_ISSUED: [409, "The buyer has not asked for a handover code yet"],
+  HANDOVER_LOCKED: [409, "Too many wrong codes. The buyer can ask for a new one"],
   TEST_ACTION_REFUSED: [409, "The simulated provider refused this"],
 
   // The content is refused

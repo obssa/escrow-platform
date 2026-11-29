@@ -20,6 +20,8 @@ const schema = z.object({
   /** How long the background worker rests between passes, in milliseconds. */
   WORKER_INTERVAL_MS: z.coerce.number().int().min(10).max(60_000).default(1_000),
   DATABASE_POOL_SIZE: z.coerce.number().int().min(1).max(100).default(10),
+  /** The key for the keyed hash of handover codes. A long random value, kept outside the database and the code. */
+  HANDOVER_CODE_SECRET: z.string().min(32, "must be at least 32 characters"),
 });
 
 export interface Config {
@@ -30,6 +32,7 @@ export interface Config {
   readonly mode: "test";
   readonly workerIntervalMs: number;
   readonly poolSize: number;
+  readonly handoverCodeSecret: string;
 }
 
 export function readConfig(env: Readonly<Record<string, string | undefined>>): Result<Config, readonly string[]> {
@@ -46,5 +49,6 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     mode: value.MODE,
     workerIntervalMs: value.WORKER_INTERVAL_MS,
     poolSize: value.DATABASE_POOL_SIZE,
+    handoverCodeSecret: value.HANDOVER_CODE_SECRET,
   });
 }
