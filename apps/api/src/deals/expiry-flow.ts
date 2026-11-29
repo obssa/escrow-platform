@@ -1,4 +1,5 @@
 import { dealMachine, decideExpiry, holdingMachine, ok, paymentMachine, type Result, ruleSetVersion, transition, unwrap } from "@escrow/domain";
+import type { Queryable } from "@escrow/ledger";
 import { transact } from "../platform/db.js";
 import { publish } from "../platform/queue.js";
 import { loadDeal, recordDecision, recordEvent, TS } from "./agreement-flow.js";
@@ -31,6 +32,19 @@ const REPORT_STUCK_AFTER_MS = 24 * 3_600_000;
 
 /** How long a payment closed by expiry is still asked about, in case it was paid after all. Reconciliation covers the rest. */
 export const LATE_PAYMENT_WATCH_MS = 3 * 24 * 3_600_000;
+
+/**
+ * A deal a day past its deadline that still cannot expire is reported to a person, once, whatever holds it up: a
+ * provider that gives no usable answer, a rule set that cannot be read, or an expiry that keeps failing.
+ */
+async function reportIfLong(db: Queryable, ctx: FundingContext, dealId: string, now: number, reason: string): Promise<void> {
+  const first = await db.query(
+    `UPDATE app.deals SET expiry_flagged_at = ${TS(2)}
+      WHERE id = $1 AND expiry_flagged_at IS NULL AND coalesce(funding_deadline, acceptance_deadline) < ${TS(3)} RETURNING 1`,
+    [dealId, now, now - REPORT_STUCK_AFTER_MS],
+  );
+  if (first.rows.length === 1) await publish(db, ctx.mode, "deal.review_needed", { dealId, reasons: [reason] });
+}
 
 /** What the provider's answers about the deal's open payments mean for its expiry. */
 function openPaymentsAfter(outcomes: readonly Settled[]): "none" | "pending" | "unanswered" {
@@ -65,6 +79,7 @@ export async function expireIfOverdue(ctx: FundingContext, dealId: string): Prom
     if (!rules.ok) {
       // It cannot be decided now; it is looked at again later, so it never holds up the others.
       await tx.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [deal.id, now + LOOK_AGAIN_MS]);
+      await reportIfLong(tx, ctx, deal.id, now, "EXPIRY_RULES_UNAVAILABLE");
       return ok("skipped");
     }
     const deadline = deal.state === "PROPOSED" ? Number(deal.acceptance_deadline) : deal.funding_deadline === null ? null : Number(deal.funding_deadline);
@@ -75,13 +90,7 @@ export async function expireIfOverdue(ctx: FundingContext, dealId: string): Prom
       if (!waiting) return ok("skipped");
       await tx.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [deal.id, now + LOOK_AGAIN_MS]);
       // Held open a day past its deadline because the provider gives no usable answer: a person is told, once.
-      if (decision.reasons.includes("PROVIDER_UNANSWERED") && deadline !== null && now > deadline + REPORT_STUCK_AFTER_MS) {
-        const first = await tx.query(`UPDATE app.deals SET expiry_flagged_at = ${TS(2)} WHERE id = $1 AND expiry_flagged_at IS NULL RETURNING 1`, [
-          deal.id,
-          now,
-        ]);
-        if (first.rows.length === 1) await publish(tx, ctx.mode, "deal.review_needed", { dealId: deal.id, reasons: ["EXPIRY_HELD_BY_PROVIDER"] });
-      }
+      if (decision.reasons.includes("PROVIDER_UNANSWERED")) await reportIfLong(tx, ctx, deal.id, now, "EXPIRY_HELD_BY_PROVIDER");
       return ok("postponed");
     }
 
@@ -137,8 +146,9 @@ export async function expireOverdueDeals(ctx: FundingContext, limit: number, onE
     } catch (error) {
       onError?.(error);
       tally.error += 1;
-      // Looked at again later, so a deal that keeps failing never holds up the others.
+      // Looked at again later, so a deal that keeps failing never holds up the others; reported if it goes on.
       await ctx.pool.query(`UPDATE app.deals SET expiry_next_at = ${TS(2)} WHERE id = $1`, [row.id, now + LOOK_AGAIN_MS]);
+      await reportIfLong(ctx.pool, ctx, row.id, now, "EXPIRY_FAILING");
     }
   }
   return tally;

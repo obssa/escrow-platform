@@ -118,6 +118,8 @@ export const payoutMachine = defineMachine({
     ["QUEUED", "park", "NEEDS_ATTENTION", system],
     ["AWAITING_APPROVAL", "approve", "APPROVED", operator],
     ["AWAITING_APPROVAL", "reject", "NEEDS_ATTENTION", operator],
+    // Held while it waited for approval (the provider said an earlier attempt was made): a person must look first.
+    ["AWAITING_APPROVAL", "park", "NEEDS_ATTENTION", system],
     ["APPROVED", "submit", "SUBMITTED", system],
     ["APPROVED", "park", "NEEDS_ATTENTION", system],
     ["SUBMITTED", "confirm", "CONFIRMED", system],

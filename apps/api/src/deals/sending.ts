@@ -50,7 +50,7 @@ export interface Started {
 export async function requestStarts(tx: Queryable, table: Sendable, id: string): Promise<Started> {
   const result = await tx.query(
     `WITH before AS (SELECT unanswered_at FROM app.${table} WHERE id = $1)
-     UPDATE app.${table} SET unanswered_at = clock_timestamp() WHERE id = $1
+     UPDATE app.${table} SET unanswered_at = clock_timestamp(), requests = requests + 1 WHERE id = $1
      RETURNING (SELECT unanswered_at::text FROM before) AS before,
                coalesce((SELECT unanswered_at FROM before) > clock_timestamp() - make_interval(secs => $2), false) AS recent`,
     [id, SEND_CLAIM_MS / 1000],

@@ -269,6 +269,7 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
     } else {
       const reason = lateSuccess ? "LATE_SUCCESS" : outcome.outcome === "mismatch" ? "AMOUNT_MISMATCH" : "DEAL_NOT_WAITING_FOR_MONEY";
       entry = unmatchedPayment({ paymentId: payment.id, provider: ctx.provider.code, paid: outcome.paid, providerCharge: outcome.providerCharge });
+      if (lateSuccess) await tx.query("UPDATE app.payments SET watch_until = NULL WHERE id = $1", [payment.id]);
       await setPayment(tx, ctx, payment.id, collected, { result: "unmatched", reason });
       // The money goes back in full, to the payment it came from. Queued in this transaction, so it is never forgotten.
       await queueReturn(tx, ctx, {
@@ -311,10 +312,18 @@ export async function pollOpenPayments(ctx: FundingContext, limit: number, onErr
     unknown: 0,
     error: 0,
   };
+  // Each open payment in turn, least recently asked first, so with more than one poll takes none is left out.
   const open = await ctx.pool.query(
-    "SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id WHERE p.state IN ('CREATED', 'PENDING') AND d.mode = $1 ORDER BY p.id LIMIT $2",
+    `UPDATE app.payments SET watch_asked_at = clock_timestamp()
+      WHERE id IN (
+        SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id
+         WHERE p.state IN ('CREATED', 'PENDING') AND d.mode = $1
+         ORDER BY p.watch_asked_at NULLS FIRST, p.id LIMIT $2 FOR UPDATE OF p SKIP LOCKED)
+      RETURNING id`,
     [ctx.mode, limit],
   );
+  // Watches whose time is over are ended, so they no longer take room in the watch.
+  await ctx.pool.query(`UPDATE app.payments SET watch_until = NULL WHERE watch_until IS NOT NULL AND watch_until <= ${TS(1)}`, [ctx.now()]);
   // Payments closed because their deal expired while the provider still showed them in progress, each in turn
   // and with a share of the poll of their own: if one is paid after all, it is found here and sent back (section 4.4).
   const watched = await ctx.pool.query(
