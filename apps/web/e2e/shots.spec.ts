@@ -52,4 +52,13 @@ test("screens", async ({ browser }, info) => {
   await buyer.screenshot({ path: `${dir}/7-handover-code-buyer-dark.png`, fullPage: true });
   await seller.getByLabel("The buyer's handover code").fill("123456");
   await seller.screenshot({ path: `${dir}/8-enter-code-seller.png`, fullPage: true });
+  await seller.getByText("Ask to cancel").click();
+  await seller.getByRole("button", { name: "Ask the buyer to cancel" }).click();
+  await expect(seller.getByRole("heading", { name: "You asked to cancel" })).toBeVisible();
+  await seller.screenshot({ path: `${dir}/9-asked-to-cancel-seller.png`, fullPage: true });
+  await buyer.reload();
+  await buyer.screenshot({ path: `${dir}/10-cancel-asked-buyer-dark.png`, fullPage: true });
+  await buyer.getByRole("button", { name: "Agree to cancel" }).click();
+  await expect(buyer.locator(".chip")).toHaveText("Cancelled");
+  await buyer.screenshot({ path: `${dir}/11-cancelled-buyer-dark.png`, fullPage: true });
 });

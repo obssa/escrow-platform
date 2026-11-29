@@ -45,6 +45,8 @@ export interface DealView {
   readonly fundingDeadline: number | null;
   readonly inspectionEndsAt: number | null;
   readonly holding: { readonly id: string; readonly state: string; readonly amount: MoneyView } | null;
+  /** One side's open request to cancel a paid deal, waiting for the other side. */
+  readonly cancelRequest: { readonly id: string; readonly askedBy: "buyer" | "seller"; readonly askedAt: number } | null;
 }
 
 export const CATEGORY_LABEL: Readonly<Record<string, string>> = {

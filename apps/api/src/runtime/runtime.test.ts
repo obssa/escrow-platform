@@ -1,4 +1,5 @@
 import { KEY_POINTS } from "@escrow/domain";
+import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, START, terms, value } from "../../test/kit.js";
@@ -207,6 +208,28 @@ describe("the worker", () => {
 
     await sleep(5_000, soon.signal);
     expect(Date.now() - early).toBeLessThan(1_000);
+  });
+});
+
+describe("the sandbox's own money at the provider", () => {
+  let db: TestDatabase;
+  const kit = createKit(() => db);
+  beforeAll(async () => {
+    db = await freshDatabase({ migrations: allMigrations() });
+  });
+  afterAll(async () => {
+    await db.close();
+  });
+
+  it("is put there once when the sandbox starts, and recorded, so the provider's charge on a refund is covered", async () => {
+    const sandbox = createSandbox(() => START);
+    const ctx = kit.context({ provider: sandbox.provider });
+    await sandbox.pump(ctx);
+    await sandbox.pump(ctx);
+    expect(value(await sandbox.provider.getBalance()).available.amount).toBe(100_000_000n);
+    expect(await balanceOf(db.app, accounts.operatingBuffer(sandbox.provider.code))).toBe(100_000_000n);
+    expect(await balanceOf(db.app, accounts.providerBalance(sandbox.provider.code))).toBe(100_000_000n);
+    expect((await checkLedger(db.app)).ok).toBe(true);
   });
 });
 

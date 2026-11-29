@@ -1,5 +1,6 @@
-import { randomBytes } from "node:crypto";
-import type { Level } from "@escrow/domain";
+import { randomBytes, randomUUID } from "node:crypto";
+import { type Level, money, unwrap } from "@escrow/domain";
+import { bufferToppedUp, post } from "@escrow/ledger";
 import { type Destination, Simulator } from "@escrow/payments";
 import { z } from "zod";
 import type { PartyDirectory } from "../deals/agreement-flow.js";
@@ -14,12 +15,16 @@ import type { Call, Route, RouteResponse } from "../http/server.js";
  * - A simulated payment provider, living in this process.
  * - A directory in which every well-formed user id is a verified person with a made-up bank account.
  * - Test-only endpoints that play the customer's part at the provider ("the buyer pays now").
+ * - Our own money at the simulated provider (the operating buffer), put there when the sandbox starts and recorded in the
+ *   ledger, as operations will do in live mode: the provider keeps its charge on a refund, and the buffer covers it.
  *
  * None of this can be reached in live mode: the server refuses to start with test routes there.
  */
 
 const USER_ID = /^[A-Za-z0-9_-]{1,100}$/;
 const SANDBOX_LEVEL: Level = "L2";
+/** The operating buffer the sandbox starts with: 1,000,000.00 birr. */
+const SANDBOX_BUFFER = unwrap(money(100_000_000n));
 
 export interface Sandbox {
   readonly provider: Simulator;
@@ -44,6 +49,7 @@ export function createSandbox(now: () => number): Sandbox {
     throw new Refusal("TEST_ACTION_REFUSED", { reason: result.error.reason });
   };
   const paymentId = (call: Call): string => call.params["id"] as string;
+  let buffered = false;
 
   const routes: Route[] = [
     {
@@ -82,6 +88,13 @@ export function createSandbox(now: () => number): Sandbox {
     },
     routes,
     pump: async (ctx) => {
+      // The first time: put the operating buffer at the provider, and record it. The simulator lives only in this
+      // process, so each start puts its own.
+      if (!buffered) {
+        buffered = true;
+        provider.topUp(SANDBOX_BUFFER);
+        unwrap(await post(ctx.pool, unwrap(bufferToppedUp({ transferId: randomUUID(), provider: ctx.provider.code, amount: SANDBOX_BUFFER }))));
+      }
       provider.processOutgoing();
       for (const callback of provider.takeDueCallbacks()) await receiveProviderCallback(ctx, callback.rawBody, callback.headers);
     },
