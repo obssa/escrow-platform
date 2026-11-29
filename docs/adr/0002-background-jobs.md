@@ -1,6 +1,6 @@
 # ADR 0002: Keep our own outbox for background work; pg-boss is the fallback
 
-Date: 29 Nov 2026 · Status: accepted, easy to reverse · Answers the R1 technical test "Does DBOS hold up under our payout load and work with PgBouncer?"
+Date: 29 Nov 2026 · Status: accepted, easy to reverse, confirmed 29 Nov 2026 (ADR 0004) · Answers the R1 technical test "Does DBOS hold up under our payout load and work with PgBouncer?"
 
 ## Decision
 
