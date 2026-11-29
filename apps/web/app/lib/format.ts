@@ -85,6 +85,7 @@ export function problemMessage(code: string): string {
     UNAUTHENTICATED: "Sign in again.",
     NOT_FOUND: "This deal could not be found.",
     NEEDS_BOTH_SIDES: "The money is already held. Ask the other side to agree to cancel.",
+    MONEY_NOT_SIMPLY_HELD: "Part of the money is under review, so the deal cannot be cancelled this way.",
     NOT_CANCELLABLE: "This deal can no longer be cancelled.",
     PROVIDER_UNANSWERED: "We could not check with the payment provider whether the buyer has paid. Try again in a minute.",
     PAYMENT_JUST_STARTED: "A payment was just started. Try again in a moment.",

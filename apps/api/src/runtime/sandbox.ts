@@ -91,9 +91,9 @@ export function createSandbox(now: () => number): Sandbox {
       // The first time: put the operating buffer at the provider, and record it. The simulator lives only in this
       // process, so each start puts its own.
       if (!buffered) {
-        buffered = true;
-        provider.topUp(SANDBOX_BUFFER);
         unwrap(await post(ctx.pool, unwrap(bufferToppedUp({ transferId: randomUUID(), provider: ctx.provider.code, amount: SANDBOX_BUFFER }))));
+        provider.topUp(SANDBOX_BUFFER);
+        buffered = true;
       }
       provider.processOutgoing();
       for (const callback of provider.takeDueCallbacks()) await receiveProviderCallback(ctx, callback.rawBody, callback.headers);

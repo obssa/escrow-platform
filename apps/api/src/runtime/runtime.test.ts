@@ -231,6 +231,17 @@ describe("the sandbox's own money at the provider", () => {
     expect(await balanceOf(db.app, accounts.providerBalance(sandbox.provider.code))).toBe(100_000_000n);
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
+
+  it("is recorded before it is put there: if recording fails, the next round tries again", async () => {
+    const sandbox = createSandbox(() => START);
+    const before = await balanceOf(db.app, accounts.operatingBuffer(sandbox.provider.code));
+    const down = { query: () => Promise.reject(new Error("database down")) } as never;
+    await expect(sandbox.pump(kit.context({ provider: sandbox.provider, pool: down }))).rejects.toThrow("database down");
+    expect(value(await sandbox.provider.getBalance()).available.amount).toBe(0n);
+    await sandbox.pump(kit.context({ provider: sandbox.provider }));
+    expect(value(await sandbox.provider.getBalance()).available.amount).toBe(100_000_000n);
+    expect(await balanceOf(db.app, accounts.operatingBuffer(sandbox.provider.code))).toBe(before + 100_000_000n);
+  });
 });
 
 describe("the running service in test mode", () => {

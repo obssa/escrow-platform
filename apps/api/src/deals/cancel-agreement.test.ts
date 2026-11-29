@@ -51,7 +51,12 @@ describe("both sides agree", () => {
 
     const request = key();
     const done = value(await answer(buyer, deal.id, requestId, true, context(), request));
-    expect(done.response).toMatchObject({ state: "CANCELLED", cancelRequest: null, holding: { state: "REFUND_PENDING" } });
+    expect(done.response).toMatchObject({
+      state: "CANCELLED",
+      cancelRequest: null,
+      holding: { state: "REFUND_PENDING" },
+      moneyBack: { amount: { amount: "100000", currency: "ETB" }, returned: false },
+    });
     expect(value(await answer(buyer, deal.id, requestId, true, context(), request)).replayed).toBe(true);
 
     const paymentId = (await one("SELECT id FROM app.payments WHERE holding_id = $1 AND result = 'funded'", [holdingId])).id as string;
@@ -89,6 +94,7 @@ describe("both sides agree", () => {
     sim.processOutgoing();
     expect(await settleRefund(context(), refund.id)).toBe("confirmed");
     expect((await one("SELECT state FROM app.holdings WHERE id = $1", [holdingId])).state).toBe("REFUNDED");
+    expect((await one("SELECT 1 AS ok FROM app.refunds WHERE holding_id = $1 AND state = 'CONFIRMED'", [holdingId])).ok).toBe(1);
     expect(await balanceOf(db.app, accounts.owedBack(paymentId))).toBe(0n);
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
@@ -155,6 +161,11 @@ describe("the deal moves on", () => {
     const requestId = await requestOf(buyer, deal.id);
     value(await markDelivered(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id }));
     expect(await one("SELECT state, closed_by_id FROM app.cancel_requests WHERE id = $1", [requestId])).toEqual({ state: "LAPSED", closed_by_id: "" });
+    // How it closed is in the deal's history too.
+    expect(await one("SELECT event, actor FROM app.deal_events WHERE deal_id = $1 AND event LIKE 'cancel%' ORDER BY id DESC LIMIT 1", [deal.id])).toEqual({
+      event: "cancel_request_lapsed",
+      actor: "system",
+    });
     expect(failure(await answer(seller, deal.id, requestId, true))).toEqual({ code: "REQUEST_CLOSED" });
     expect(failure(await ask(seller, deal.id))).toEqual({ code: "WRONG_STATE", state: "INSPECTING" });
   });

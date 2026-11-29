@@ -76,6 +76,7 @@ const deal = (change: Partial<DealView> = {}, side: "buyer" | "seller" = "buyer"
   inspectionEndsAt: null,
   holding: null,
   cancelRequest: null,
+  moneyBack: null,
   ...change,
 });
 

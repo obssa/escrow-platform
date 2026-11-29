@@ -129,6 +129,8 @@ describe("a payment on its way", () => {
     expect(await balanceOf(db.app, accounts.owedBack(payment.paymentId))).toBe(100_000n);
     expect((await one("SELECT state FROM app.refunds WHERE payment_id = $1", [payment.paymentId])).state).toBe("QUEUED");
     expect(await dealState(deal.id)).toBe("CANCELLED");
+    // Both sides are told the money is going back, not that nothing was paid (review of #40).
+    expect(value(await getDeal(context(), { userId: buyer }, deal.id)).moneyBack).toEqual({ amount: { amount: "100000", currency: "ETB" }, returned: false });
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
 
