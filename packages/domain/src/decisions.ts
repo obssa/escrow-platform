@@ -327,6 +327,8 @@ export interface OpenDisputeInputs {
   readonly now: number;
   /** When the buyer's checking time ends, while the buyer checks the item. */
   readonly inspectionEndsAt: number | null;
+  /** Whether the money is released by itself when the checking time ends, for this deal's category. */
+  readonly autoRelease: boolean;
   /** Every holding of the deal that is not closed. */
   readonly holdings: readonly HoldingState[];
 }
@@ -336,7 +338,7 @@ export type OpenDisputeReason =
   | "NOT_DISPUTABLE"
   /** While the buyer checks the item, only the buyer may open a dispute. */
   | "ONLY_THE_BUYER_NOW"
-  /** The checking time is over: the money is being released. */
+  /** The checking time is over and the money is released by itself. */
   | "CHECKING_TIME_OVER"
   /** Part of the money is not simply held. */
   | "MONEY_NOT_HELD";
@@ -351,14 +353,17 @@ const DISPUTABLE: readonly DealState[] = ["ACTIVE", "DELIVERED", "INSPECTING", "
 
 /**
  * A dispute may be opened while the money is held and not yet released (docs/03, section 8): by either side while the
- * seller delivers, and by the buyer alone while checking the item, until the checking time ends. Opening it freezes the
+ * seller delivers, and by the buyer alone while checking the item. When the checking time ends, the money is released
+ * by itself where the rule set says so; where it does not (it waits for the buyer or a person), either side may then
+ * open a dispute, so the money never waits with no way forward (review of #42). Opening it freezes the
  * money, which then moves only by an offer both sides accept or by a recorded decision.
  */
 export function decideOpenDispute(rules: RuleSet, inputs: OpenDisputeInputs): OpenDisputeDecision {
   const reasons: OpenDisputeReason[] = [];
   if (!DISPUTABLE.includes(inputs.deal)) reasons.push("NOT_DISPUTABLE");
-  if (inputs.deal === "INSPECTING" && inputs.side !== "buyer") reasons.push("ONLY_THE_BUYER_NOW");
-  if (inputs.deal === "INSPECTING" && (inputs.inspectionEndsAt === null || inputs.now >= inputs.inspectionEndsAt)) reasons.push("CHECKING_TIME_OVER");
+  const checkingOver = inputs.inspectionEndsAt === null || inputs.now >= inputs.inspectionEndsAt;
+  if (inputs.deal === "INSPECTING" && !checkingOver && inputs.side !== "buyer") reasons.push("ONLY_THE_BUYER_NOW");
+  if (inputs.deal === "INSPECTING" && checkingOver && inputs.autoRelease) reasons.push("CHECKING_TIME_OVER");
   if (inputs.holdings.length === 0 || inputs.holdings.some((holding) => holding !== "FUNDED")) reasons.push("MONEY_NOT_HELD");
   const allowed = reasons.length === 0;
   return {

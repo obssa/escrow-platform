@@ -55,7 +55,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   MONEY_NOT_SIMPLY_HELD: [409, "Part of the money is not simply held, so it cannot be cancelled this way"],
   NOT_DISPUTABLE: [409, "This deal cannot be disputed now: the money is not held, or a dispute is already open"],
   ONLY_THE_BUYER_NOW: [403, "While the buyer checks the item, only the buyer can open a dispute"],
-  CHECKING_TIME_OVER: [409, "The time to check the item is over: the money is being released"],
+  CHECKING_TIME_OVER: [409, "The time to check the item is over, and the money is released to the seller by itself"],
   MONEY_NOT_HELD: [409, "Part of the money is not simply held"],
   REASON_NOT_FOR_YOUR_SIDE: [422, "That reason is not one your side can give"],
   UNKNOWN_POINT: [422, "That is not one of the agreed points"],

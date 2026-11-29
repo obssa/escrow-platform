@@ -121,13 +121,19 @@ export async function queueReturn(
 export async function queueHoldingRefund(
   tx: Queryable,
   ctx: FundingContext,
-  p: { readonly dealId: string; readonly holdingId: string; readonly paymentId: string; readonly amount: Money },
+  p: {
+    readonly dealId: string;
+    readonly holdingId: string;
+    readonly paymentId: string;
+    readonly amount: Money;
+    readonly reason: "CANCELLED_BY_AGREEMENT" | "DISPUTE_DECIDED_FOR_BUYER";
+  },
 ): Promise<string | null> {
   const created = await tx.query(
     `INSERT INTO app.refunds (deal_id, payment_id, holding_id, source, state, provider, amount, currency, reason, created_at, updated_at)
-     VALUES ($1, $2, $3, 'cancelled', $4, $5, $6, $7, 'CANCELLED_BY_AGREEMENT', ${TS(8)}, ${TS(8)})
+     VALUES ($1, $2, $3, 'cancelled', $4, $5, $6, $7, $9, ${TS(8)}, ${TS(8)})
      ON CONFLICT (holding_id) WHERE source = 'cancelled' DO NOTHING RETURNING id`,
-    [p.dealId, p.paymentId, p.holdingId, payoutMachine.initial, ctx.provider.code, p.amount.amount.toString(), p.amount.currency, ctx.now()],
+    [p.dealId, p.paymentId, p.holdingId, payoutMachine.initial, ctx.provider.code, p.amount.amount.toString(), p.amount.currency, ctx.now(), p.reason],
   );
   const refund = created.rows[0] as { id: string } | undefined;
   if (refund === undefined) return null;

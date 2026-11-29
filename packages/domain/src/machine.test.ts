@@ -164,7 +164,8 @@ describe("deal rules", () => {
   it("only the buyer accepts the delivery, and the seller cannot", () => {
     expect(transition(dealMachine, "INSPECTING", "accept", "buyer").ok).toBe(true);
     expect(transition(dealMachine, "INSPECTING", "accept", "seller").ok).toBe(false);
-    expect(transition(dealMachine, "INSPECTING", "open_dispute", "seller").ok).toBe(false);
+    // Either side may open a dispute while checking; when is for decideOpenDispute (the buyer, until the time is over).
+    expect(transition(dealMachine, "INSPECTING", "open_dispute", "seller").ok).toBe(true);
   });
 
   it("a party can never decide its own dispute", () => {

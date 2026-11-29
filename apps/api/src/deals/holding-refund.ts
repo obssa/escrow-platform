@@ -47,9 +47,17 @@ export async function refundHolding(
     readonly from: "FUNDED" | "FROZEN";
     readonly paymentId: string;
     readonly amounts: { readonly toBuyer: Money; readonly kept: Money };
+    /** Why the money goes back. */
+    readonly reason: "CANCELLED_BY_AGREEMENT" | "DISPUTE_DECIDED_FOR_BUYER";
   },
 ): Promise<void> {
-  const refundId = await queueHoldingRefund(tx, ctx, { dealId: p.dealId, holdingId: p.holdingId, paymentId: p.paymentId, amount: p.amounts.toBuyer });
+  const refundId = await queueHoldingRefund(tx, ctx, {
+    dealId: p.dealId,
+    holdingId: p.holdingId,
+    paymentId: p.paymentId,
+    amount: p.amounts.toBuyer,
+    reason: p.reason,
+  });
   // A holding still held has never been refunded, so its refund is always new.
   if (refundId === null) throw new Error(`holding ${p.holdingId} already has a refund`);
   unwrap(await post(tx, unwrap(heldOwedBack({ holdingId: p.holdingId, paymentId: p.paymentId, amount: p.amounts.toBuyer }))));

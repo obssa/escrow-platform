@@ -291,6 +291,15 @@ export default function DealPage() {
         </div>
       </section>
 
+      {/* Money this deal could not use (a second or wrong payment) is going back, even while the deal goes on. */}
+      {deal.moneyBack !== null && !ended ? (
+        <div className="banner" role="status">
+          <span>
+            {birr(deal.moneyBack.amount)} paid that this deal could not use {deal.moneyBack.returned ? "has been returned" : "is on its way back"} to the buyer.
+          </span>
+        </div>
+      ) : null}
+
       {result?.error ? (
         <div className="banner danger" role="alert">
           <span>{result.error}</span>

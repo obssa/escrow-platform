@@ -125,7 +125,7 @@ stateDiagram-v2
   ACTIVE --> CANCELLED: both agree, or seller misses deadline
   ACTIVE --> DISPUTED: either party
   DELIVERED --> DISPUTED: either party
-  INSPECTING --> DISPUTED: buyer
+  INSPECTING --> DISPUTED: buyer; either side after the checking time where it does not release by itself
   RETURNING --> DISPUTED: either party
   DISPUTED --> ACCEPTED: decision for seller
   DISPUTED --> CANCELLED: decision for buyer
@@ -488,11 +488,11 @@ Evidence cannot be edited or deleted once submitted. Who may decide disputes, an
 
 The code is `apps/api/src/deals/dispute-flow.ts`; the decision is `decideOpenDispute`. Endpoint: `POST /v1/deals/{id}/disputes` with a reason, exactly one agreed point (its place in the list of acceptance points) or term (`item`, `condition`, `included`, `delivery`), and the opener's statement (up to 2,000 characters).
 
-| Deal                               | Who may open one                                                                |
-| ---------------------------------- | ------------------------------------------------------------------------------- |
-| `ACTIVE`, `DELIVERED`, `RETURNING` | Either side                                                                     |
-| `INSPECTING`                       | The buyer, before the checking time ends (`CHECKING_TIME_OVER` after)           |
-| Anything else                      | Nobody: not paid yet, already released, already in a dispute (`NOT_DISPUTABLE`) |
+| Deal                               | Who may open one                                                                                                                                                                                                                        |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ACTIVE`, `DELIVERED`, `RETURNING` | Either side                                                                                                                                                                                                                             |
+| `INSPECTING`                       | The buyer, while checking. When the checking time ends: nobody where the money is released by itself (`CHECKING_TIME_OVER`); either side where it is not (a vehicle, a service in stages), so the money never waits with no way forward |
+| Anything else                      | Nobody: not paid yet, already released, already in a dispute (`NOT_DISPUTABLE`)                                                                                                                                                         |
 
 - Reasons are codes. The buyer: not delivered, not as described, damaged, not working, other. The seller: the buyer has the item and will not confirm it (does not give the handover code or accept), other. A side cannot give the other side's reasons.
 - Opening it, in one transaction under the deal's lock: every holding freezes (`FROZEN`), the deal is `DISPUTED`, any open request to cancel lapses, and the dispute starts its time to agree (rule set: `dispute.negotiationHours`, 72 in the placeholder). The deal's history, the dispute's own history (rows only added) and a decision record (`open_dispute`) say who opened it and when; a message is queued for the other side.

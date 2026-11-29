@@ -105,7 +105,7 @@ export function makeOffer(
         [dispute.id, side, actor.userId, input.kind, now],
       );
       const offerId = (made.rows[0] as { id: string }).id;
-      await recordDisputeEvent(tx, ctx, dispute.id, "offer_made", "NEGOTIATING", "NEGOTIATING", side, actor.userId);
+      await recordDisputeEvent(tx, ctx, dispute.id, "offer_made", "NEGOTIATING", "NEGOTIATING", side, actor.userId, offerId);
       // The other side is to be told (by message, once notifications are built).
       await publish(tx, ctx.mode, "dispute.offer_made", { dealId: deal.id, disputeId: dispute.id, offerId, kind: input.kind, by: side });
       return ok(await view(tx, deal, side));
@@ -131,7 +131,17 @@ export function withdrawOffer(
       if (offer.made_by !== side) return err({ code: "ONLY_THE_MAKER_WITHDRAWS" });
       if (offer.state !== "OPEN") return err({ code: "OFFER_CLOSED" });
       await closeOffer(tx, ctx, offer.id, "WITHDRAWN", actor.userId);
-      await recordDisputeEvent(tx, ctx, dispute.id, "offer_withdrawn", dispute.state as "NEGOTIATING", dispute.state as "NEGOTIATING", side, actor.userId);
+      await recordDisputeEvent(
+        tx,
+        ctx,
+        dispute.id,
+        "offer_withdrawn",
+        dispute.state as "NEGOTIATING",
+        dispute.state as "NEGOTIATING",
+        side,
+        actor.userId,
+        offer.id,
+      );
       return ok(await view(tx, deal, side));
     }),
   );
@@ -163,7 +173,17 @@ export function answerOffer(
       if (offer.state !== "OPEN") return err({ code: "OFFER_CLOSED" });
       if (!input.accept) {
         await closeOffer(tx, ctx, offer.id, "DECLINED", actor.userId);
-        await recordDisputeEvent(tx, ctx, dispute.id, "offer_declined", dispute.state as "NEGOTIATING", dispute.state as "NEGOTIATING", side, actor.userId);
+        await recordDisputeEvent(
+          tx,
+          ctx,
+          dispute.id,
+          "offer_declined",
+          dispute.state as "NEGOTIATING",
+          dispute.state as "NEGOTIATING",
+          side,
+          actor.userId,
+          offer.id,
+        );
         await publish(tx, ctx.mode, "dispute.offer_declined", { dealId: deal.id, disputeId: dispute.id, offerId: offer.id, by: side });
         return ok(await view(tx, deal, side));
       }
@@ -193,13 +213,13 @@ export function answerOffer(
       if (decided.length === 0) return err({ code: "MONEY_NOT_FROZEN" });
       // Carry it out: a decision both parties made. Who accepted is in the dispute's history.
       for (const { decision } of decided) await recordDecision(tx, deal.id, decision, now);
-      const settled = await settleFrozenMoney(tx, ctx, deal, offer.kind, rules.value);
+      const settled = await settleFrozenMoney(tx, ctx, deal, offer.kind, rules.value, { actor: side, actorId: actor.userId });
 
       await closeOffer(tx, ctx, offer.id, "ACCEPTED", actor.userId);
       const decidedState = unwrap(transition(disputeMachine, "NEGOTIATING", "offer_accepted", "system"));
       const closed = unwrap(transition(disputeMachine, decidedState, "close", "system"));
       await tx.query(`UPDATE app.disputes SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [dispute.id, closed, now]);
-      await recordDisputeEvent(tx, ctx, dispute.id, "offer_accepted", "NEGOTIATING", decidedState, side, actor.userId);
+      await recordDisputeEvent(tx, ctx, dispute.id, "offer_accepted", "NEGOTIATING", decidedState, side, actor.userId, offer.id);
       // Both parties made it: there is nothing to appeal.
       await recordDisputeEvent(tx, ctx, dispute.id, "close", decidedState, closed, "system", "");
       await publish(tx, ctx.mode, "dispute.settled", { dealId: deal.id, disputeId: dispute.id, outcome: offer.kind });
