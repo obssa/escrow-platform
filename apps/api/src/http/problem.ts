@@ -45,6 +45,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   NOT_IN_PERSON: [409, "This deal was not agreed as an in-person handover"],
   NO_CODE_ISSUED: [409, "The buyer has not asked for a handover code yet"],
   HANDOVER_LOCKED: [409, "Too many wrong codes. The buyer can ask for a new one"],
+  USE_THE_HANDOVER_CODE: [409, "This deal is handed over in person: it is delivered when the buyer gives the code"],
   HANDOVER_CODES_EXHAUSTED: [409, "Too many handover codes were asked for on this deal. We will look at it"],
   TEST_ACTION_REFUSED: [409, "The simulated provider refused this"],
 

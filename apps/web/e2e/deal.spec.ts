@@ -21,13 +21,14 @@ async function personIn(browser: Browser, who: string, javaScript = true): Promi
 }
 
 /** The seller writes the terms and sends them to the buyer. Returns the deal's address. */
-async function proposeAsSeller(page: Page, buyer: string, price = "20,000"): Promise<string> {
+async function proposeAsSeller(page: Page, buyer: string, price = "20,000", delivery = "Handed over in person"): Promise<string> {
   await page.getByRole("link", { name: "Start a deal" }).click();
   await page.getByLabel("I am selling").check();
   await page.getByLabel("The other person").fill(buyer);
   await page.getByLabel("Exactly what is sold").fill("Samsung Galaxy A54, 128 GB, black");
   await page.getByLabel("Condition").fill("Used, like new");
   await page.getByLabel("Price in birr").fill(price);
+  await page.getByLabel("How it is delivered").selectOption({ label: delivery });
   await page.getByRole("button", { name: "Send the terms" }).click();
   await expect(page).toHaveURL(/\/deals\/[0-9a-f-]{36}$/);
   return new URL(page.url()).pathname;
@@ -42,6 +43,22 @@ async function confirmAndAccept(page: Page): Promise<void> {
 }
 
 const chip = (page: Page) => page.locator(".chip");
+
+/** Both sides agree and the buyer pays. Returns the two pages and the deal's address. */
+async function paidDeal(browser: Browser, delivery?: string) {
+  const buyerName = name("buyer");
+  const sellerName = name("seller");
+  const seller = await personIn(browser, sellerName);
+  const buyer = await personIn(browser, buyerName);
+  const deal = await proposeAsSeller(seller, buyerName, "20,000", delivery);
+  await buyer.goto(deal);
+  await confirmAndAccept(buyer);
+  await buyer.getByRole("button", { name: /^Pay ETB 20,000\.00$/ }).click();
+  await buyer.getByRole("button", { name: "Pay now (test)" }).click();
+  await expect(chip(buyer)).toHaveText("Money held", { timeout: 20_000 });
+  await seller.reload();
+  return { buyer, seller, deal };
+}
 
 test("a deal from proposal to the seller being paid", async ({ browser }) => {
   const buyerName = name("buyer");
@@ -67,18 +84,43 @@ test("a deal from proposal to the seller being paid", async ({ browser }) => {
 
   await seller.reload();
   await expect(chip(seller)).toHaveText("Money held");
-  await seller.getByRole("button", { name: "I have delivered it" }).click();
-  await expect(chip(seller)).toHaveText("Buyer is checking");
+  // Handed over in person: there is no "delivered" button; the buyer's code does it.
+  await expect(seller.getByRole("button", { name: "I have delivered it" })).toHaveCount(0);
 
   await buyer.reload();
-  await buyer.getByRole("button", { name: "Everything is as agreed: release the money" }).click();
-  await expect(chip(buyer)).toHaveText(/Money released|Completed/);
+  await expect(buyer.getByText("Give this code to the seller only when you have the item")).toBeVisible();
+  await buyer.getByRole("button", { name: "Show my handover code" }).click();
+  const code = (await buyer.locator("[data-handover-code]").textContent())?.trim() ?? "";
+  expect(code).toMatch(/^\d{6}$/);
+
+  await seller.getByLabel("The buyer's handover code").fill(code);
+  await seller.getByRole("button", { name: "Confirm the handover" }).click();
+  await expect(chip(seller)).toHaveText(/Money released|Completed/);
 
   // The worker sends the payout and the provider confirms it.
   await expect(async () => {
     await seller.reload();
     await expect(chip(seller)).toHaveText("Completed");
   }).toPass({ timeout: 20_000 });
+});
+
+test("a wrong handover code says how many tries are left", async ({ browser }) => {
+  const { buyer, seller } = await paidDeal(browser);
+  await buyer.getByRole("button", { name: "Show my handover code" }).click();
+  const code = (await buyer.locator("[data-handover-code]").textContent())?.trim() ?? "";
+  await seller.getByLabel("The buyer's handover code").fill(code === "000000" ? "000001" : "000000");
+  await seller.getByRole("button", { name: "Confirm the handover" }).click();
+  await expect(seller.getByRole("alert")).toHaveText("That is not the buyer's code. 4 tries left.");
+  await expect(chip(seller)).toHaveText("Money held");
+});
+
+test("a deal sent by courier is marked delivered by the seller, then accepted by the buyer", async ({ browser }) => {
+  const { buyer, seller } = await paidDeal(browser, "Sent by courier or post");
+  await seller.getByRole("button", { name: "I have delivered it" }).click();
+  await expect(chip(seller)).toHaveText("Buyer is checking");
+  await buyer.reload();
+  await buyer.getByRole("button", { name: "Everything is as agreed: release the money" }).click();
+  await expect(chip(buyer)).toHaveText(/Money released|Completed/);
 });
 
 test("every step of agreeing works with JavaScript turned off", async ({ browser }) => {

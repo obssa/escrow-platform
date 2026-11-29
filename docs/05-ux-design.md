@@ -91,12 +91,13 @@ New components: plain-words block, confirmation card, progress bar, version comp
 
 `apps/web` (React Router 8, rendered on the server; ADR 0003) has the first real screens, built from the same tokens as the prototype:
 
-| Screen       | What it does                                                                                                                                                                                              |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Home         | What escrow is in one sentence; start a deal; open a deal you were sent                                                                                                                                   |
-| Sign in      | Test mode only: choose a name. Real sign-in (passkey or PIN) replaces it before live mode                                                                                                                 |
-| Start a deal | Guided terms: buying or selling, the other person, exactly what is sold, price, deadline, who pays the fee, checking time, points to check (suggested by kind of deal), what happens if a point fails     |
-| The deal     | Money box with status and what happens next; the one main action for this side; the terms in plain words with the money breakdown; the six key points to confirm; accept; pay; deliver; release; progress |
+| Screen       | What it does                                                                                                                                                                                                                                            |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Home         | What escrow is in one sentence; start a deal; open a deal you were sent                                                                                                                                                                                 |
+| Sign in      | Test mode only: choose a name. Real sign-in (passkey or PIN) replaces it before live mode                                                                                                                                                               |
+| Start a deal | Guided terms: buying or selling, the other person, exactly what is sold, price, deadline, who pays the fee, checking time, points to check (suggested by kind of deal), what happens if a point fails                                                   |
+| The deal     | Money box with status and what happens next; the one main action for this side; the terms in plain words with the money breakdown; the six key points to confirm; accept; pay; deliver; release; progress                                               |
+| Handover     | In-person deals: the buyer gets a six-digit code, shown once under a warning, and gives it at handover; the seller enters it and the money is released. A wrong code says how many tries are left. Courier and service deals keep "I have delivered it" |
 
 How they follow the principles above:
 
@@ -105,7 +106,7 @@ How they follow the principles above:
 - Every date is shown in both calendars, in Addis Ababa time.
 - Measured on the first build: about 121 KB of compressed script on the first page, inside the 150 KB budget.
 
-Not built yet in the real app: Amharic, the "how escrow works" introduction, changing terms from the screen, the handover code, disputes, the business and back-office screens.
+Not built yet in the real app: Amharic, the "how escrow works" introduction, changing terms from the screen, the QR form of the handover code, disputes, the business and back-office screens.
 
 ## 6. Language
 

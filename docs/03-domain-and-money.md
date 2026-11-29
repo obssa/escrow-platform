@@ -428,7 +428,9 @@ For in-person delivery. When the holding is funded the buyer gets a 6-digit code
 - A correct code is a decision record (`handover_code`). By the rule set (`handoverReleasesAtOnce`) it releases the money at once, or marks the deal delivered and starts the checking time agreed in the terms. Money not simply held (frozen, for example) is never released by a code.
 - At most ten codes per deal: the tenth tells a person (a seller who keeps locking the code to wear the buyer down meets a limit), and more are refused.
 - Changing `HANDOVER_CODE_SECRET` makes every open code wrong: buyers then ask for a new one. Change it only with that in mind.
-- Not built yet: the step-up confirmation (passkey or PIN) for issuing a code, which comes with real sign-in, and the QR code and screens. With the screens, an in-person deal will be marked delivered only by the code, never by the seller alone.
+- An in-person deal is delivered only by the code: the seller cannot mark it delivered alone (`USE_THE_HANDOVER_CODE`). A buyer who will not give the code is a matter for a dispute. Deals sent by courier or done as a service are still marked delivered by the seller, then accepted by the buyer.
+- Screens: the buyer asks for the code on the deal page and sees it once, under a warning to give it only when every point is true; the seller types it in. A wrong code says how many tries are left.
+- Not built yet: the step-up confirmation (passkey or PIN) for issuing a code, which comes with real sign-in, and the QR code.
 
 ## 8. Disputes
 

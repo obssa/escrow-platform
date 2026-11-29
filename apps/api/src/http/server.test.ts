@@ -311,7 +311,7 @@ describe("who may do what", () => {
   });
 
   it("the buyer gets the handover code once, and the seller's correct code accepts the deal", async () => {
-    const { dealId, buyer, seller } = await agreedOverHttp();
+    const { dealId, buyer, seller } = await agreedOverHttp({ delivery: { method: "in_person_code", deadline: START + 30 * 24 * 3_600_000 } });
     const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
     sim.customerPays(payment.body.paymentId);
     await deliverCallbacks();
@@ -331,6 +331,9 @@ describe("who may do what", () => {
     expect((await enter(123456)).status).toBe(400);
     const wrong = await enter(issued.body.code === "000000" ? "000001" : "000000");
     expect([wrong.status, wrong.body]).toEqual([200, { accepted: false, triesLeft: 4 }]);
+    // The seller cannot mark an in-person deal delivered alone: only the buyer's code does.
+    const alone = await call("POST", `/v1/deals/${dealId}/deliver`, { user: seller, key: key() });
+    expect([alone.status, alone.body.code]).toEqual([409, "USE_THE_HANDOVER_CODE"]);
     const right = await enter(issued.body.code);
     expect([right.status, right.body.accepted, right.body.deal.state]).toEqual([200, true, "ACCEPTED"]);
   });

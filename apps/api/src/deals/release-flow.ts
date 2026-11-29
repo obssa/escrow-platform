@@ -73,6 +73,8 @@ export type ReleaseError =
   | IdempotencyError
   | { readonly code: "NOT_FOUND" }
   | { readonly code: "ONLY_THE_SELLER_DELIVERS" }
+  /** An in-person deal is delivered by the buyer's handover code. */
+  | { readonly code: "USE_THE_HANDOVER_CODE" }
   | { readonly code: "ONLY_THE_BUYER_ACCEPTS" }
   | { readonly code: "WRONG_STATE"; readonly state: DealState }
   | { readonly code: "RULES_UNAVAILABLE"; readonly reason: RuleSetError["code"] };
@@ -132,6 +134,13 @@ export function markDelivered(
       const { deal, side } = found.value;
       if (side !== "seller") return err({ code: "ONLY_THE_SELLER_DELIVERS" });
       if (deal.state !== "ACTIVE") return err({ code: "WRONG_STATE", state: deal.state });
+      // An in-person deal is delivered only by the buyer's handover code: the seller cannot mark it delivered alone.
+      // A buyer who will not give the code is a matter for a dispute.
+      const method = await tx.query("SELECT document -> 'delivery' ->> 'method' AS method FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [
+        deal.id,
+        deal.terms_version,
+      ]);
+      if ((method.rows[0] as { method: string }).method === "in_person_code") return err({ code: "USE_THE_HANDOVER_CODE" });
 
       const terms = await tx.query("SELECT (document ->> 'inspectionHours')::int AS hours FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [
         deal.id,

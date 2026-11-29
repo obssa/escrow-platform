@@ -46,4 +46,10 @@ test("screens", async ({ browser }, info) => {
   await expect(buyer.locator(".chip")).toHaveText("Money held", { timeout: 20_000 });
   await seller.reload();
   await seller.screenshot({ path: `${dir}/6-held-seller.png`, fullPage: true });
+  await buyer.reload();
+  await buyer.getByRole("button", { name: "Show my handover code" }).click();
+  await expect(buyer.locator("[data-handover-code]")).toBeVisible();
+  await buyer.screenshot({ path: `${dir}/7-handover-code-buyer-dark.png`, fullPage: true });
+  await seller.getByLabel("The buyer's handover code").fill("123456");
+  await seller.screenshot({ path: `${dir}/8-enter-code-seller.png`, fullPage: true });
 });
