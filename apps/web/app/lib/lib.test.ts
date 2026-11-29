@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.server.js";
 import { readWebConfig } from "./config.server.js";
-import { type DealView, plainWords, STEPS, stepOf } from "./deal.js";
+import { aboutText, type DealView, DISPUTE_REASON_LABEL, outcomeText, plainWords, STEPS, stepOf } from "./deal.js";
 import { birr, bothCalendars, limitMessage, problemMessage, status } from "./format.js";
 
 // Obviously not a real secret: long enough for the rule, nothing else.
@@ -95,6 +95,23 @@ describe("the deal in plain words", () => {
     const noReturns = deal();
     const document = { ...noReturns.terms.document, returnRule: "no_returns" };
     expect(plainWords({ ...noReturns, terms: { ...noReturns.terms, document } })).toContain("There are no returns");
+  });
+});
+
+describe("disputes in plain words", () => {
+  it("names what a dispute is about in the words of the agreed terms", () => {
+    const d = deal();
+    expect(aboutText(d, { point: 0 })).toBe(`Agreed point 1: ${d.terms.document.acceptancePoints[0]}`);
+    expect(aboutText(d, { point: 99 })).toBe("Agreed point 100: (not in these terms)");
+    expect(aboutText(d, { term: "delivery" })).toBe("The delivery");
+    expect(aboutText(d, { term: "something_new" })).toBe("something_new");
+  });
+
+  it("says where the money goes for each outcome, with the amount", () => {
+    const d = deal();
+    expect(outcomeText(d, "REFUND")).toContain("goes back to the buyer");
+    expect(outcomeText(d, "RELEASE")).toContain("released to the seller");
+    expect(DISPUTE_REASON_LABEL["BUYER_NOT_CONFIRMING"]).toBe("The buyer has the item but will not confirm it");
   });
 });
 
