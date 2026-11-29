@@ -13,6 +13,7 @@ import {
   refundFailed,
   refundSubmitted,
   releaseDecided,
+  unmatchedPayment,
   unmatchedReceipt,
 } from "./events.js";
 import { column, post, type Queryable, text, wholeNumber } from "./post.js";
@@ -227,6 +228,17 @@ describe("the entry for each event", () => {
       debit(accounts.providerBalance("sim"), birr(70n)),
       credit(accounts.unallocatedReceipts, birr(70n)),
     ]);
+  });
+
+  it("a payment that cannot be used for its deal is owed back in full, and the provider's charge is our expense", () => {
+    const entry = unwrap(unmatchedPayment({ paymentId: "pay_9", provider: "sim", paid: birr(1_000n), providerCharge: birr(15n) }));
+    expect(entry.idempotencyKey).toBe("unmatched_payment:pay_9");
+    expect(entry.postings).toEqual([
+      debit(accounts.providerBalance("sim"), birr(985n)),
+      debit(accounts.providerCharges, birr(15n)),
+      credit(accounts.unallocatedReceipts, birr(1_000n)),
+    ]);
+    expect(unmatchedPayment({ paymentId: "p", provider: "sim", paid: birr(1n), providerCharge: birr(2n) }).ok).toBe(false);
   });
 
   it("an event with nothing to move is refused", () => {

@@ -1,0 +1,298 @@
+import {
+  type DealState,
+  dealMachine,
+  dealMayActivate,
+  err,
+  type HoldingState,
+  holdingMachine,
+  type Money,
+  money,
+  ok,
+  type PaymentEvent,
+  type PaymentState,
+  paymentMachine,
+  type Result,
+  transition,
+  unwrap,
+} from "@escrow/domain";
+import { type Entry, fundingConfirmed, post, type Queryable, unmatchedPayment } from "@escrow/ledger";
+import { confirmCollection, type Headers, type PaymentProvider, receiveCallback } from "@escrow/payments";
+import { transact } from "../platform/db.js";
+import { finish, publish, retryLater, storeCallback, takeInbox } from "../platform/queue.js";
+import { type Actor, asParty, type Context, loadDeal, type MoneyView, MS, recordEvent, TS, UUID } from "./agreement-flow.js";
+
+/**
+ * Paying into a holding. See docs/02-architecture.md, section 7, and docs/03, sections 3 and 4.
+ *
+ * The rule that matters: a holding becomes funded only when the provider itself, asked directly,
+ * says the exact amount was paid. A callback only makes us ask sooner. When a callback never
+ * comes, the poll asks anyway.
+ *
+ * The provider is never called inside a database transaction.
+ */
+
+export interface FundingContext extends Context {
+  readonly provider: PaymentProvider;
+}
+
+export type FundingError =
+  | { readonly code: "NOT_FOUND" }
+  | { readonly code: "ONLY_THE_BUYER_PAYS" }
+  | { readonly code: "WRONG_STATE"; readonly state: DealState }
+  | { readonly code: "FUNDING_WINDOW_CLOSED" }
+  /** The provider did not answer. Nothing is lost: asking again continues the same payment. */
+  | { readonly code: "PROVIDER_UNAVAILABLE" }
+  | { readonly code: "PROVIDER_REFUSED"; readonly reason: string };
+
+export type PaymentView = {
+  readonly paymentId: string;
+  readonly state: PaymentState;
+  readonly amount: MoneyView;
+  /** Where the buyer pays. */
+  readonly checkoutUrl: string | null;
+  readonly expiresAt: number;
+};
+
+interface PaymentRow {
+  readonly id: string;
+  readonly deal_id: string;
+  readonly holding_id: string;
+  readonly state: PaymentState;
+  readonly amount: string;
+  readonly currency: string;
+  readonly checkout_url: string | null;
+  readonly expires_at: string;
+}
+
+const PAYMENT_COLUMNS = `id, deal_id, holding_id, state, amount::text AS amount, currency, checkout_url, ${MS("expires_at")} AS expires_at`;
+const isOpen = (state: PaymentState): boolean => state === "CREATED" || state === "PENDING";
+const amountOf = (payment: PaymentRow): Money => unwrap(money(BigInt(payment.amount)));
+
+const paymentView = (payment: PaymentRow): PaymentView => ({
+  paymentId: payment.id,
+  state: payment.state,
+  amount: { amount: payment.amount, currency: payment.currency },
+  checkoutUrl: payment.checkout_url,
+  expiresAt: Number(payment.expires_at),
+});
+
+/** Moves a payment through one or more steps of its state machine. Every step must be allowed. */
+function advance(from: PaymentState, ...events: PaymentEvent[]): PaymentState {
+  return events.reduce((state, event) => unwrap(transition(paymentMachine, state, event, "system")), from);
+}
+
+async function setPayment(
+  tx: Queryable,
+  ctx: Context,
+  id: string,
+  state: PaymentState,
+  extra: { readonly result?: "funded" | "unmatched"; readonly reason?: string } = {},
+): Promise<void> {
+  await tx.query(`UPDATE app.payments SET state = $2, result = $3, reason = $4, updated_at = ${TS(5)} WHERE id = $1`, [
+    id,
+    state,
+    extra.result ?? null,
+    extra.reason ?? null,
+    ctx.now(),
+  ]);
+}
+
+/**
+ * The buyer asks to pay. Returns the payment and where to pay it.
+ *
+ * Safe to repeat: a holding has one open payment at a time, and the payment's id is the reference
+ * given to the provider, so asking twice continues the same payment and never opens a second one.
+ */
+export async function startPayment(ctx: FundingContext, actor: Actor, dealId: string): Promise<Result<PaymentView, FundingError>> {
+  // 1. Find or create the open payment, under the deal's lock.
+  const opened = await transact(ctx.pool, async (tx): Promise<Result<PaymentRow, FundingError>> => {
+    const found = await asParty(tx, ctx, actor, dealId);
+    if (!found.ok) return err({ code: "NOT_FOUND" });
+    const { deal, side } = found.value;
+    if (side !== "buyer") return err({ code: "ONLY_THE_BUYER_PAYS" });
+    if (deal.state !== "AGREED") return err({ code: "WRONG_STATE", state: deal.state });
+    const now = ctx.now();
+    if (deal.funding_deadline === null || now > Number(deal.funding_deadline)) return err({ code: "FUNDING_WINDOW_CLOSED" });
+
+    const holdings = await tx.query("SELECT id, amount::text AS amount, currency FROM app.holdings WHERE deal_id = $1 AND state = 'UNFUNDED'", [deal.id]);
+    const holding = holdings.rows[0] as { id: string; amount: string; currency: string } | undefined;
+    if (holding === undefined) return err({ code: "WRONG_STATE", state: deal.state });
+
+    const existing = await tx.query(`SELECT ${PAYMENT_COLUMNS} FROM app.payments WHERE holding_id = $1 AND state IN ('CREATED', 'PENDING')`, [holding.id]);
+    if (existing.rows.length > 0) return ok(existing.rows[0] as PaymentRow);
+
+    const created = await tx.query(
+      `INSERT INTO app.payments (deal_id, holding_id, state, provider, amount, currency, expires_at, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)}, ${TS(8)}, ${TS(8)}) RETURNING ${PAYMENT_COLUMNS}`,
+      [deal.id, holding.id, paymentMachine.initial, ctx.provider.code, holding.amount, holding.currency, Number(deal.funding_deadline), now],
+    );
+    return ok(created.rows[0] as PaymentRow);
+  });
+  if (!opened.ok) return opened;
+  const payment = opened.value;
+  if (payment.state === "PENDING") return ok(paymentView(payment));
+
+  // 2. Ask the provider to open it. Not in a transaction.
+  const session = await ctx.provider.createCollection({
+    reference: payment.id,
+    amount: amountOf(payment),
+    description: `Deal ${dealId}`,
+    expiresAt: Number(payment.expires_at),
+  });
+  if (!session.ok)
+    return err(session.error.code === "UNAVAILABLE" ? { code: "PROVIDER_UNAVAILABLE" } : { code: "PROVIDER_REFUSED", reason: session.error.code });
+
+  // 3. Record where the buyer pays. If another copy of this request got here first, this changes nothing.
+  const pending = advance("CREATED", "submit");
+  await ctx.pool.query(
+    `UPDATE app.payments SET state = $2, provider_reference = $3, checkout_url = $4, updated_at = ${TS(5)} WHERE id = $1 AND state = 'CREATED'`,
+    [payment.id, pending, session.value.providerReference, session.value.checkoutUrl, ctx.now()],
+  );
+  return ok(paymentView({ ...payment, state: pending, checkout_url: session.value.checkoutUrl }));
+}
+
+/**
+ * Takes in a callback from the provider. A callback with a bad signature is dropped.
+ * A genuine one is stored once, however many times it arrives, to be handled by `processInbox`.
+ */
+export async function receiveProviderCallback(
+  ctx: FundingContext,
+  rawBody: Uint8Array,
+  headers: Headers,
+): Promise<{ readonly accepted: boolean; readonly stored: boolean }> {
+  const received = receiveCallback(ctx.provider, rawBody, headers);
+  if (received.outcome === "rejected") return { accepted: false, stored: false };
+  return { accepted: true, stored: await storeCallback(ctx.pool, ctx.provider.code, received.callback, rawBody) };
+}
+
+export type Settled =
+  /** The exact amount was paid and the holding is now funded. */
+  | "funded"
+  /** Money was collected but could not be used. It is recorded as owed back, and a person is told. */
+  | "unmatched"
+  | "failed"
+  | "not_yet"
+  /** The provider could not be reached. */
+  | "retry"
+  /** This payment was settled earlier. Nothing was done. */
+  | "already_settled"
+  | "unknown";
+
+/**
+ * Asks the provider what happened to one payment and records the answer.
+ *
+ * Safe to run any number of times and from several workers at once: the payment's row lock and
+ * the ledger's idempotency key make sure the money is recorded once.
+ */
+export async function settlePayment(ctx: FundingContext, paymentId: string): Promise<Settled> {
+  if (!UUID.test(paymentId)) return "unknown";
+  const read = await ctx.pool.query(`SELECT ${PAYMENT_COLUMNS} FROM app.payments WHERE id = $1`, [paymentId]);
+  const payment = read.rows[0] as PaymentRow | undefined;
+  if (payment === undefined) return "unknown";
+  if (!isOpen(payment.state)) return "already_settled";
+
+  const outcome = await confirmCollection(ctx.provider, { reference: payment.id, amount: amountOf(payment) });
+  if (outcome.outcome === "not_yet") return "not_yet";
+  if (outcome.outcome === "retry") {
+    // The provider has never heard of a payment we have not finished opening: the buyer cannot have paid it.
+    return outcome.error.code === "NOT_FOUND" && payment.state === "CREATED" ? "not_yet" : "retry";
+  }
+
+  const settled = await transact(ctx.pool, async (tx): Promise<Result<Settled, never>> => {
+    // Deal first, then payment: every writer takes locks in this order.
+    const deal = await loadDeal(tx, ctx, payment.deal_id, true);
+    const locked = await tx.query("SELECT state FROM app.payments WHERE id = $1 FOR UPDATE", [payment.id]);
+    const state = (locked.rows[0] as { state: PaymentState }).state;
+    if (deal === null || !isOpen(state)) return ok("already_settled");
+    const toPending: PaymentEvent[] = state === "CREATED" ? ["submit"] : [];
+
+    if (outcome.outcome === "failed") {
+      await setPayment(tx, ctx, payment.id, advance(state, ...toPending, outcome.state === "expired" ? "expire" : "fail"));
+      return ok("failed");
+    }
+
+    const holdings = await tx.query("SELECT state FROM app.holdings WHERE id = $1 FOR UPDATE", [payment.holding_id]);
+    const holding = (holdings.rows[0] as { state: string }).state;
+    const usable = outcome.outcome === "funded" && deal.state === "AGREED" && holding === "UNFUNDED";
+    const collected = advance(state, ...toPending, "confirm");
+
+    let entry: Result<Entry, unknown>;
+    if (usable) {
+      entry = fundingConfirmed({
+        paymentId: payment.id,
+        holdingId: payment.holding_id,
+        provider: ctx.provider.code,
+        paid: outcome.paid,
+        providerCharge: outcome.providerCharge,
+      });
+      await setPayment(tx, ctx, payment.id, collected, { result: "funded" });
+      const funded = unwrap(transition(holdingMachine, "UNFUNDED", "full_payment", "system"));
+      await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [payment.holding_id, funded, ctx.now()]);
+      // A deal becomes active only when every holding it needs is funded.
+      const all = await tx.query("SELECT state FROM app.holdings WHERE deal_id = $1 AND state <> 'CLOSED'", [deal.id]);
+      if (dealMayActivate(all.rows.map((row) => (row as { state: HoldingState }).state))) {
+        const active = unwrap(transition(dealMachine, deal.state, "funded", "system"));
+        await tx.query(`UPDATE app.deals SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [deal.id, active, ctx.now()]);
+        await recordEvent(tx, ctx, deal.id, "funded", deal.state, active, "system", "");
+      }
+    } else {
+      const reason = outcome.outcome === "mismatch" ? `${outcome.reason}_MISMATCH` : "DEAL_NOT_WAITING_FOR_MONEY";
+      entry = unmatchedPayment({ paymentId: payment.id, provider: ctx.provider.code, paid: outcome.paid, providerCharge: outcome.providerCharge });
+      await setPayment(tx, ctx, payment.id, collected, { result: "unmatched", reason });
+      // Someone has to give this money back. The outbox makes sure it is not forgotten.
+      await publish(tx, "payment.unmatched", { paymentId: payment.id, dealId: deal.id, reason });
+    }
+    // These entries always balance and only add to a balance, so a refusal would be a bug. unwrap stops loudly.
+    unwrap(await post(tx, unwrap(entry)));
+    return ok(usable ? "funded" : "unmatched");
+  });
+  return unwrap(settled);
+}
+
+export interface InboxPass {
+  readonly handled: number;
+  readonly deferred: number;
+}
+
+/**
+ * Handles stored callbacks. Each one only names a payment; `settlePayment` then asks the provider.
+ * A callback that cannot be handled yet is given back to be tried again after `retrySeconds`.
+ */
+export async function processInbox(
+  ctx: FundingContext,
+  options: { readonly limit: number; readonly leaseSeconds: number; readonly retrySeconds: number },
+): Promise<InboxPass> {
+  let handled = 0;
+  let deferred = 0;
+  for (const message of await takeInbox(ctx.pool, options.limit, options.leaseSeconds)) {
+    const outcome = message.kind === "collection" ? await settlePayment(ctx, message.reference) : "no_handler";
+    if (outcome === "retry" || outcome === "not_yet" || outcome === "no_handler") {
+      await retryLater(
+        ctx.pool,
+        "inbox",
+        message.id,
+        { retry: "PROVIDER_UNAVAILABLE", not_yet: "NOT_YET", no_handler: "NO_HANDLER_YET" }[outcome],
+        options.retrySeconds,
+      );
+      deferred += 1;
+    } else {
+      await finish(ctx.pool, "inbox", message.id);
+      handled += 1;
+    }
+  }
+  return { handled, deferred };
+}
+
+/**
+ * Asks the provider about every payment that is still open, oldest first.
+ * This is what finds a payment whose callback was lost. Run it on a schedule.
+ */
+export async function pollOpenPayments(ctx: FundingContext, limit: number): Promise<Record<Settled, number>> {
+  const tally: Record<Settled, number> = { funded: 0, unmatched: 0, failed: 0, not_yet: 0, retry: 0, already_settled: 0, unknown: 0 };
+  const open = await ctx.pool.query(
+    "SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id WHERE p.state IN ('CREATED', 'PENDING') AND d.mode = $1 ORDER BY p.id LIMIT $2",
+    [ctx.mode, limit],
+  );
+  for (const row of open.rows) tally[await settlePayment(ctx, (row as { id: string }).id)] += 1;
+  return tally;
+}
