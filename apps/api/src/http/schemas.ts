@@ -1,5 +1,6 @@
 import { CATEGORIES, FEE_PAYERS } from "@escrow/domain";
 import { z } from "zod";
+import { DISPUTE_REASONS, DISPUTE_TERMS } from "../deals/dispute-flow.js";
 import { REQUEUE_REASONS } from "../deals/sending.js";
 import { DELIVERY_METHODS, LIMITS, RETURN_RULES } from "../deals/terms.js";
 
@@ -53,6 +54,17 @@ export const pauseBody = z.object({ paused: z.boolean() }).strict();
 export const handoverBody = z.object({ code: z.string().regex(/^\d{6}$/, "six digits") }).strict();
 
 /** Why a person sends a payout or refund again: one of a fixed list of codes, never free text. */
+/** Opening a dispute: why, about which agreed point or term (exactly one), and in the opener's words. */
+export const disputeBody = z
+  .object({
+    reason: z.enum(DISPUTE_REASONS),
+    point: z.number().int().min(0).max(49).optional(),
+    term: z.enum(DISPUTE_TERMS).optional(),
+    statement: z.string().trim().min(1).max(2000),
+  })
+  .strict()
+  .refine((body) => (body.point === undefined) !== (body.term === undefined), "name exactly one agreed point or term");
+
 /** The other side's answer to a request to cancel a paid deal. */
 export const cancelAnswerBody = z.object({ agree: z.boolean() }).strict();
 

@@ -226,6 +226,26 @@ describe("who may do what", () => {
     expect([late.status, late.body.code]).toEqual([409, "REQUEST_CLOSED"]);
   });
 
+  it("a dispute names exactly one agreed point or term, and freezes the money", async () => {
+    const { dealId, buyer, seller } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    const url = `/v1/deals/${dealId}/disputes`;
+    const body = { reason: "NOT_DELIVERED", statement: "Nothing arrived." };
+    expect((await call("POST", url, { user: buyer, key: key(), body })).status).toBe(400);
+    expect((await call("POST", url, { user: buyer, key: key(), body: { ...body, point: 0, term: "item" } })).status).toBe(400);
+    expect((await call("POST", url, { user: buyer, key: key(), body: { ...body, term: "price" } })).status).toBe(400);
+    expect((await call("POST", url, { user: buyer, key: key(), body: { ...body, point: 0, statement: "   " } })).status).toBe(400);
+    const wrong = await call("POST", url, { user: seller, key: key(), body: { ...body, point: 0 } });
+    expect([wrong.status, wrong.body.code]).toEqual([422, "REASON_NOT_FOR_YOUR_SIDE"]);
+    const opened = await call("POST", url, { user: buyer, key: key(), body: { ...body, term: "delivery" } });
+    expect([opened.status, opened.body.state, opened.body.holding.state, opened.body.dispute.about]).toEqual([200, "DISPUTED", "FROZEN", { term: "delivery" }]);
+    const again = await call("POST", url, { user: seller, key: key(), body: { reason: "OTHER", point: 0, statement: "No." } });
+    expect([again.status, again.body.code]).toEqual([409, "NOT_DISPUTABLE"]);
+  });
+
   it("either side cancels a deal not yet paid, once; a stranger cannot", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     expect((await call("POST", `/v1/deals/${dealId}/cancel`, { user: kit.person(), key: key() })).status).toBe(404);

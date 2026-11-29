@@ -423,6 +423,7 @@ Each automatic choice is made by a pure function of its inputs and one rule set.
 | `deal_expiry`        | Has the time to accept or to pay run out, with no payment that may still arrive?                             | allow, deny                  |
 | `deal_cancel`        | May this side cancel the deal alone, now?                                                                    | allow, deny                  |
 | `mutual_cancel`      | Both sides agreed to cancel a paid deal: how much goes back, and how much is kept for the provider's charge? | allow, deny                  |
+| `open_dispute`       | May this side open a dispute now, and when does the time to agree end?                                       | allow, deny                  |
 
 A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
 
@@ -479,6 +480,22 @@ For in-person delivery. When the holding is funded the buyer gets a 6-digit code
 A dispute names the agreed point or term it is about, and each piece of evidence is attached to that point. The case handler sees the agreement first and records which agreed point decides the case.
 
 Evidence cannot be edited or deleted once submitted. Who may decide disputes, and whether our decision binds the parties, is **[Counsel]**.
+
+### 8.1 Opening a dispute (built)
+
+The code is `apps/api/src/deals/dispute-flow.ts`; the decision is `decideOpenDispute`. Endpoint: `POST /v1/deals/{id}/disputes` with a reason, exactly one agreed point (its place in the list of acceptance points) or term (`item`, `condition`, `included`, `delivery`), and the opener's statement (up to 2,000 characters).
+
+| Deal                               | Who may open one                                                                |
+| ---------------------------------- | ------------------------------------------------------------------------------- |
+| `ACTIVE`, `DELIVERED`, `RETURNING` | Either side                                                                     |
+| `INSPECTING`                       | The buyer, before the checking time ends (`CHECKING_TIME_OVER` after)           |
+| Anything else                      | Nobody: not paid yet, already released, already in a dispute (`NOT_DISPUTABLE`) |
+
+- Reasons are codes. The buyer: not delivered, not as described, damaged, not working, other. The seller: the buyer has the item and will not confirm it (does not give the handover code or accept), other. A side cannot give the other side's reasons.
+- Opening it, in one transaction under the deal's lock: every holding freezes (`FROZEN`), the deal is `DISPUTED`, any open request to cancel lapses, and the dispute starts its time to agree (rule set: `dispute.negotiationHours`, 72 in the placeholder). The deal's history, the dispute's own history (rows only added) and a decision record (`open_dispute`) say who opened it and when; a message is queued for the other side.
+- A frozen holding and a disputed deal release nothing: the buyer accepting, the end of the checking time and the handover code are all refused. Releasing and disputing at the same moment are serialised by the deal's lock; tests run each pair at once (accept and dispute, the end of the checking time and a last-moment dispute, the handover code and the seller's dispute) and in each order.
+- The statement is personal data: shown to both sides and the case handler, never logged.
+- Next: structured offers and their execution, then review, decision and appeal by a case handler, then evidence files and the screens.
 
 ## 9. Running safely with one operator
 

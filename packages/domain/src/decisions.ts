@@ -319,6 +319,59 @@ export function decideCancel(rules: RuleSet, inputs: CancelInputs): CancelDecisi
   return decide(null);
 }
 
+/* ---- May this side open a dispute now? ---- */
+
+export interface OpenDisputeInputs {
+  readonly deal: DealState;
+  readonly side: Side;
+  readonly now: number;
+  /** When the buyer's checking time ends, while the buyer checks the item. */
+  readonly inspectionEndsAt: number | null;
+  /** Every holding of the deal that is not closed. */
+  readonly holdings: readonly HoldingState[];
+}
+
+export type OpenDisputeReason =
+  /** Not paid yet, already settled, or already in a dispute. */
+  | "NOT_DISPUTABLE"
+  /** While the buyer checks the item, only the buyer may open a dispute. */
+  | "ONLY_THE_BUYER_NOW"
+  /** The checking time is over: the money is being released. */
+  | "CHECKING_TIME_OVER"
+  /** Part of the money is not simply held. */
+  | "MONEY_NOT_HELD";
+
+export interface OpenDisputeDecision extends Decision<"open_dispute", OpenDisputeInputs, OpenDisputeReason> {
+  readonly event: "open_dispute" | null;
+  /** When the two sides' time to agree ends, and a case handler takes over. Null when denied. */
+  readonly negotiationEndsAt: number | null;
+}
+
+const DISPUTABLE: readonly DealState[] = ["ACTIVE", "DELIVERED", "INSPECTING", "RETURNING"];
+
+/**
+ * A dispute may be opened while the money is held and not yet released (docs/03, section 8): by either side while the
+ * seller delivers, and by the buyer alone while checking the item, until the checking time ends. Opening it freezes the
+ * money, which then moves only by an offer both sides accept or by a recorded decision.
+ */
+export function decideOpenDispute(rules: RuleSet, inputs: OpenDisputeInputs): OpenDisputeDecision {
+  const reasons: OpenDisputeReason[] = [];
+  if (!DISPUTABLE.includes(inputs.deal)) reasons.push("NOT_DISPUTABLE");
+  if (inputs.deal === "INSPECTING" && inputs.side !== "buyer") reasons.push("ONLY_THE_BUYER_NOW");
+  if (inputs.deal === "INSPECTING" && (inputs.inspectionEndsAt === null || inputs.now >= inputs.inspectionEndsAt)) reasons.push("CHECKING_TIME_OVER");
+  if (inputs.holdings.length === 0 || inputs.holdings.some((holding) => holding !== "FUNDED")) reasons.push("MONEY_NOT_HELD");
+  const allowed = reasons.length === 0;
+  return {
+    kind: "open_dispute",
+    ruleSetVersion: rules.version,
+    outcome: allowed ? "allow" : "deny",
+    reasons,
+    inputs,
+    event: allowed ? "open_dispute" : null,
+    negotiationEndsAt: allowed ? hoursAfter(inputs.now, rules.dispute.negotiationHours) : null,
+  };
+}
+
 /* ---- Both sides agree to cancel a paid deal. How much goes back? ---- */
 
 export interface MutualCancelInputs {
