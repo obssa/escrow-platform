@@ -305,6 +305,31 @@ describe("who may do what", () => {
     expect((await call("POST", `/v1/staff/payouts/${payoutId}/lift-hold`, { staff: "staff_1:finance" })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
   });
 
+  it("the buyer gets the handover code once, and the seller's correct code accepts the deal", async () => {
+    const { dealId, buyer, seller } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+
+    const codeUrl = `/v1/deals/${dealId}/handover-code`;
+    const request = key();
+    const issued = await call("POST", codeUrl, { user: buyer, key: request });
+    expect(issued.status).toBe(201);
+    expect(issued.body.code).toMatch(/^\d{6}$/);
+    const again = await call("POST", codeUrl, { user: buyer, key: request });
+    expect([again.status, again.body.code, again.headers["idempotent-replayed"]]).toEqual([201, null, "true"]);
+    expect((await call("POST", codeUrl, { user: seller, key: key() })).status).toBe(403);
+
+    const enter = (code: unknown) => call("POST", `/v1/deals/${dealId}/handover`, { user: seller, key: key(), body: { code } });
+    expect((await enter("12345")).status).toBe(400);
+    expect((await enter(123456)).status).toBe(400);
+    const wrong = await enter(issued.body.code === "000000" ? "000001" : "000000");
+    expect([wrong.status, wrong.body]).toEqual([200, { accepted: false, triesLeft: 4 }]);
+    const right = await enter(issued.body.code);
+    expect([right.status, right.body.accepted, right.body.deal.state]).toEqual([200, true, "ACCEPTED"]);
+  });
+
   it("the permission table matches the staff roles document", () => {
     expect(STAFF_PERMISSIONS["payout.approve"]).toEqual(["administrator", "finance"]);
     expect(STAFF_PERMISSIONS["payouts.pause"]).toEqual(["administrator", "finance"]);

@@ -3,12 +3,13 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
+import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
 import { liftRefundHold, requeueRefund } from "../deals/refund-flow.js";
 import { acceptDelivery, approvePayout, liftPayoutHold, markDelivered, type ReleaseContext, requeuePayout, switchPayouts } from "../deals/release-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
-import { changeTermsBody, pauseBody, proposeBody, requeueBody, seenVersionBody } from "./schemas.js";
+import { changeTermsBody, handoverBody, pauseBody, proposeBody, requeueBody, seenVersionBody } from "./schemas.js";
 
 /**
  * The HTTP layer. See docs/02-architecture.md, section 8.
@@ -187,6 +188,35 @@ export const routes: readonly Route[] = [
     access: "user",
     idempotent: true,
     handle: async (call) => answer(await acceptDelivery(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/handover-code",
+    summary: "The buyer gets the handover code, to give the seller only once they have the item and are satisfied. A new one replaces the last.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) => {
+      const issued = await issueHandoverCode(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) });
+      if (!issued.ok) throw new Refusal(issued.error.code, issued.error);
+      // The code is shown once and never stored readable: a repeated request is answered without it.
+      return { status: 201, body: { ...issued.value.response, code: issued.value.code }, replayed: issued.value.replayed };
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/handover",
+    summary: "The seller enters the code the buyer gave. A correct code accepts the deal; five wrong ones lock it.",
+    access: "user",
+    idempotent: true,
+    body: handoverBody,
+    handle: async (call) =>
+      answer(
+        await enterHandoverCode(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          dealId: id(call),
+          code: (call.body as z.infer<typeof handoverBody>).code,
+        }),
+      ),
   },
   {
     method: "POST",

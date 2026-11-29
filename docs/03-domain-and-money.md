@@ -417,6 +417,14 @@ For in-person delivery. When the holding is funded the buyer gets a 6-digit code
 - Using the code marks the deal delivered and, by rule set, either releases at once or starts a short inspection period.
 - A new code can be issued by the buyer after passkey or PIN confirmation.
 
+**Built (API).** The code is `apps/api/src/deals/handover-flow.ts`.
+
+- Only for a deal agreed as an in-person handover, while its money is held (`ACTIVE`). Only the buyer gets the code; only the seller enters it.
+- The buyer asks for the code when they need it. It is six random digits, shown once and never stored readable: only an HMAC-SHA-256 of it, keyed by a server secret held outside the database (`HANDOVER_CODE_SECRET`), and bound to the deal. A plain hash would not do: one million possible codes are undone in seconds from a copy of the database. Asking again replaces the code and resets the tries. A repeat of the same request is answered without the code.
+- A wrong code is an answer, not an error: it is recorded and counts, so guessing is never free. The fifth wrong try locks the code and both people are to be told (`deal.handover_locked`); the buyer can then ask for a new one.
+- A correct code is a decision record (`handover_code`). By the rule set (`handoverReleasesAtOnce`) it releases the money at once, or marks the deal delivered and starts the checking time agreed in the terms. Money not simply held (frozen, for example) is never released by a code.
+- Not built yet: the step-up confirmation (passkey or PIN) for issuing a code, which comes with real sign-in, and the QR code and screens.
+
 ## 8. Disputes
 
 1. **Open.** Either party, inside the allowed window, picks a reason and adds evidence. Holdings freeze.

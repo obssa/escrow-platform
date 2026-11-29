@@ -62,6 +62,10 @@ export interface ReleaseContext extends FundingContext {
     /** The seller's own verified account to pay into, or null when there is none yet. */
     payoutDestinationOf(userId: string): Promise<Destination | null>;
   };
+  readonly secrets: {
+    /** The key for the keyed hash of handover codes. Kept outside the database. */
+    readonly handoverCode: string;
+  };
 }
 
 export type ReleaseError =
@@ -74,7 +78,7 @@ export type ReleaseError =
 
 /* ---- Small helpers ---- */
 
-async function setDealState<D extends { readonly id: string; readonly state: DealState }>(
+export async function setDealState<D extends { readonly id: string; readonly state: DealState }>(
   tx: Queryable,
   ctx: ReleaseContext,
   deal: D,
@@ -88,7 +92,7 @@ async function setDealState<D extends { readonly id: string; readonly state: Dea
   return { ...deal, state: next };
 }
 
-async function recordDecision(
+export async function recordReleaseDecision(
   tx: Queryable,
   ctx: ReleaseContext,
   dealId: string,
@@ -104,7 +108,7 @@ async function recordDecision(
   ]);
 }
 
-function rulesOf(ctx: ReleaseContext, deal: DealRow): Result<RuleSet, ReleaseError> {
+export function rulesOf(ctx: ReleaseContext, deal: DealRow): Result<RuleSet, ReleaseError> {
   const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
   return rules.ok ? rules : err({ code: "RULES_UNAVAILABLE", reason: rules.error.code });
 }
@@ -180,7 +184,7 @@ interface HoldingRow {
  * our fee and its VAT are earned, and a payout is created. Whether that payout may go by itself,
  * and after what delay, is decided by the rule set and recorded.
  */
-async function releaseHoldings(tx: Queryable, ctx: ReleaseContext, deal: DealRow, rules: RuleSet): Promise<void> {
+export async function releaseHoldings(tx: Queryable, ctx: ReleaseContext, deal: DealRow, rules: RuleSet): Promise<void> {
   const now = ctx.now();
   const holdings = await tx.query(
     "SELECT id, state, amount::text AS amount, seller_receives::text AS seller_receives, fee::text AS fee, vat::text AS vat FROM app.holdings WHERE deal_id = $1 AND state <> 'CLOSED' ORDER BY id FOR UPDATE",
@@ -202,7 +206,7 @@ async function releaseHoldings(tx: Queryable, ctx: ReleaseContext, deal: DealRow
     unwrap(await post(tx, unwrap(entry)));
 
     const decision = reviewPayout(rules, { amount: sellerReceives, flagged: false });
-    await recordDecision(tx, ctx, deal.id, decision);
+    await recordReleaseDecision(tx, ctx, deal.id, decision);
     const needsPerson = decision.outcome === "review";
     const state = needsPerson ? unwrap(transition(payoutMachine, payoutMachine.initial, "require_approval", "system")) : payoutMachine.initial;
     const created = await tx.query(
@@ -252,7 +256,7 @@ export async function checkElapsedInspection(ctx: ReleaseContext, dealId: string
       now: ctx.now(),
       flagged: false,
     });
-    await recordDecision(tx, ctx, deal.id, decision);
+    await recordReleaseDecision(tx, ctx, deal.id, decision);
 
     if (decision.outcome === "allow") {
       const accepted = await setDealState(tx, ctx, deal, "inspection_elapsed", "system", "");
