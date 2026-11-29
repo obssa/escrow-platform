@@ -24,6 +24,8 @@ export interface PassOptions {
   readonly retrySeconds: number;
   /** Told about each failure, so an operator can see it. */
   readonly onError?: (error: unknown) => void;
+  /** How many rows of a pass are handled at the same time. Default 8; keep it below the database pool size. */
+  readonly concurrency?: number;
 }
 
 export interface Pass {
@@ -86,11 +88,22 @@ async function handle(
   }
 }
 
-async function pass<T extends Row>(rows: readonly T[], each: (row: T) => Promise<keyof Pass>): Promise<Pass> {
+/**
+ * Handles the rows of one pass, several at a time. Each row is independent and safe to run twice, and two
+ * rows about the same deal still take that deal's lock in turn. (The first load run showed one row at a
+ * time made a burst of payments wait in a queue.)
+ */
+async function pass<T extends Row>(rows: readonly T[], concurrency: number, each: (row: T) => Promise<keyof Pass>): Promise<Pass> {
   const tally = { handled: 0, deferred: 0, failed: 0 };
-  for (const row of rows) tally[await each(row)] += 1;
+  let next = 0;
+  const lane = async (): Promise<void> => {
+    for (let row = rows[next++]; row !== undefined; row = rows[next++]) tally[await each(row)] += 1;
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, rows.length)) }, lane));
   return tally;
 }
+
+const DEFAULT_CONCURRENCY = 8;
 
 /** Waits that are not failures. */
 const LATER: Readonly<Record<string, string>> = {
@@ -107,7 +120,7 @@ const LATER: Readonly<Record<string, string>> = {
  */
 export async function processInbox(ctx: ReleaseContext, options: PassOptions): Promise<Pass> {
   const rows = await takeInbox(ctx.pool, ctx.provider.code, options.limit, options.leaseSeconds);
-  return pass(rows, (message) =>
+  return pass(rows, options.concurrency ?? DEFAULT_CONCURRENCY, (message) =>
     handle(ctx, ctx.pool, "inbox", message, options, async () => {
       let outcome: string;
       if (message.kind === "collection") outcome = await settlePayment(ctx, message.reference);
@@ -124,7 +137,7 @@ export const WORKER_TOPICS = ["payout.send"] as const;
 /** Sends the payouts of this worker's mode that are ready. One that must wait is tried again later. */
 export async function processOutbox(ctx: ReleaseContext, options: PassOptions): Promise<Pass> {
   const rows = await takeOutbox(ctx.pool, ctx.mode, options.limit, options.leaseSeconds, WORKER_TOPICS);
-  return pass(rows, (message) =>
+  return pass(rows, options.concurrency ?? DEFAULT_CONCURRENCY, (message) =>
     handle(ctx, ctx.pool, "outbox", message, options, async () => {
       const { payoutId } = message.payload as { readonly payoutId?: unknown };
       const sent = typeof payoutId === "string" ? await sendPayout(ctx, payoutId) : "unknown";

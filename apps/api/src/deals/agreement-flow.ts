@@ -266,6 +266,22 @@ async function used(tx: Queryable, ctx: Context, since: number, userId: string |
   return unwrap(money(BigInt((result.rows[0] as { total: string }).total)));
 }
 
+/**
+ * The platform-wide daily cap, checked exactly as the last step before the transaction commits.
+ *
+ * Every new deal and change of terms on the platform passes through this one lock, so it is taken as late
+ * as possible and held only for one count and the commit. The count includes this transaction's own deal.
+ * (The first load run found this lock held for the whole transaction made everyone wait in one queue.)
+ * The earlier check in `assess` still refuses a deal that is clearly over the cap without waiting here.
+ */
+async function withinPlatformCap(tx: Queryable, ctx: Context, rules: RuleSet): Promise<boolean> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`limits:platform:${ctx.mode}`]);
+  const total = await used(tx, ctx, dayStart(ctx.now()), null, null);
+  return total.amount <= rules.launchCaps.perDay;
+}
+
+const OVER_DAILY_CAP: DealError = { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] };
+
 interface Assessed {
   readonly quote: Quote;
   readonly decision: ReturnType<typeof checkDealLimits>;
@@ -295,8 +311,10 @@ async function assess(
   const sellerLevel = await ctx.parties.levelOf(sellerId);
   if (sellerLevel === null) return err({ code: "UNKNOWN_PARTY", side: "seller" });
 
-  // Always in the same order, so two transactions can never wait on each other.
-  for (const key of [`limits:platform:${ctx.mode}`, ...[buyerId, sellerId].sort().map((id) => `limits:party:${id}`)]) {
+  // Each person's limits are exact: their deals are counted under a lock on that person. Always in the same
+  // order, so two transactions can never wait on each other. The platform-wide cap is checked separately, at
+  // the very end of the transaction (withinPlatformCap), so its lock is held only for a moment.
+  for (const key of [buyerId, sellerId].sort().map((id) => `limits:party:${id}`)) {
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
   }
 
@@ -404,6 +422,7 @@ export function proposeDeal(
       await storeVersion(tx, ctx, dealId, agreement, input.terms, assessed.value, input.side, "");
       await recordEvidence(tx, ctx, { id: dealId, agreement }, input.side, actor, "proposed", null);
       await recordEvent(tx, ctx, dealId, "send", "DRAFT", state, input.side, actor.userId);
+      if (!(await withinPlatformCap(tx, ctx, rules.value))) return err(OVER_DAILY_CAP);
       return ok(await view(tx, unwrap(await mustLoad(tx, ctx, dealId)), input.side));
     }),
   );
@@ -599,6 +618,7 @@ export function requestTermsChange(
       };
       await storeVersion(tx, ctx, deal.id, changed.value, input.terms, assessed.value, side, input.reason);
       await recordEvidence(tx, ctx, saved, side, actor, "proposed", null);
+      if (!(await withinPlatformCap(tx, ctx, rules.value))) return err(OVER_DAILY_CAP);
       return ok(await view(tx, saved, side));
     }),
   );

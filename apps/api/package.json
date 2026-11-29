@@ -8,7 +8,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "start": "tsx --env-file-if-exists=../../.env src/main.ts"
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts",
+    "load-run": "tsx --env-file-if-exists=../../.env scripts/load-run.ts"
   },
   "dependencies": {
     "@escrow/domain": "workspace:*",
