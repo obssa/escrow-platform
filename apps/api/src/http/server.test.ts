@@ -1,0 +1,469 @@
+import { KEY_POINTS } from "@escrow/domain";
+import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import { SIGNATURE_HEADER } from "@escrow/payments";
+import type { FastifyInstance } from "fastify";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createKit, START, terms } from "../../test/kit.js";
+import { setPayoutsPaused } from "../deals/release-flow.js";
+import { processInbox, processOutbox } from "../deals/worker.js";
+import { allMigrations } from "../platform/migrations.js";
+import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
+import { problem } from "./problem.js";
+import { buildServer, openApi, routes } from "./server.js";
+
+let db: TestDatabase;
+let app: FastifyInstance;
+const kit = createKit(() => db);
+const { sim, clock, context, key } = kit;
+const pass = { limit: 50, leaseSeconds: 60, retrySeconds: 0 };
+const unexpected: unknown[] = [];
+
+interface Options {
+  readonly user?: string;
+  readonly staff?: string;
+  readonly key?: string;
+  readonly body?: unknown;
+  readonly raw?: string | Buffer;
+  readonly headers?: Record<string, string>;
+}
+
+/** Sends one request to the server without a network. */
+async function call(method: "GET" | "POST" | "PUT", url: string, options: Options = {}) {
+  const headers: Record<string, string> = { ...options.headers };
+  if (options.user !== undefined) headers["x-test-user"] = options.user;
+  if (options.staff !== undefined) headers["x-test-staff"] = options.staff;
+  if (options.key !== undefined) headers["idempotency-key"] = options.key;
+  const payload = options.raw ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
+  if (payload !== undefined && headers["content-type"] === undefined) headers["content-type"] = "application/json";
+  const response = await app.inject({ method, url, headers, ...(payload === undefined ? {} : { payload }) });
+  return { status: response.statusCode, headers: response.headers, body: response.body === "" ? null : JSON.parse(response.body) };
+}
+
+/** Delivers every callback the simulator has ready to the webhook, exactly as a provider would. */
+async function deliverCallbacks(): Promise<number[]> {
+  const statuses = [];
+  for (const callback of sim.takeDueCallbacks()) {
+    const response = await call("POST", "/v1/webhooks/providers/sim", { raw: Buffer.from(callback.rawBody), headers: callback.headers });
+    statuses.push(response.status);
+  }
+  return statuses;
+}
+
+async function proposedOverHttp(change: Parameters<typeof terms>[0] = {}) {
+  const buyer = kit.person();
+  const seller = kit.person();
+  const created = await call("POST", "/v1/deals", { user: buyer, key: key(), body: { side: "buyer", counterpartyId: seller, terms: terms(change) } });
+  return { buyer, seller, created, dealId: created.body.id as string };
+}
+
+async function agreedOverHttp(change: Parameters<typeof terms>[0] = {}) {
+  const made = await proposedOverHttp(change);
+  for (const point of KEY_POINTS) await call("POST", `/v1/deals/${made.dealId}/key-points/${point}/confirm`, { user: made.seller, key: key() });
+  const accepted = await call("POST", `/v1/deals/${made.dealId}/accept`, { user: made.seller, key: key() });
+  return { ...made, accepted };
+}
+
+beforeAll(async () => {
+  db = await freshDatabase({ migrations: allMigrations() });
+  app = buildServer({ ctx: context(), auth: testAuthenticator(), onError: (error) => unexpected.push(error) });
+});
+afterAll(async () => {
+  await app.close();
+  await db.close();
+});
+beforeEach(async () => {
+  clock.now = START;
+  unexpected.length = 0;
+  Object.assign(sim.faults, { callback: "normal", transfers: "succeed", outages: 0, outageAfterEffect: false });
+  sim.takeDueCallbacks();
+  await db.owner.query("UPDATE app.inbox SET done_at = now() WHERE done_at IS NULL");
+  await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE done_at IS NULL");
+  await setPayoutsPaused(context(), "test", false);
+});
+
+describe("one deal over HTTP, from proposal to the seller being paid", () => {
+  it("runs the whole way using only the public endpoints and the provider's callbacks", async () => {
+    const { buyer, seller, created, dealId } = await proposedOverHttp({ price: { amount: "1000000", currency: "ETB" } });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({
+      state: "PROPOSED",
+      yourSide: "buyer",
+      terms: { version: 1, quote: { sellerReceives: { amount: "982750", currency: "ETB" } } },
+    });
+
+    const seen = await call("GET", `/v1/deals/${dealId}`, { user: seller });
+    expect(seen.body.agreement.yourMissingPoints).toEqual([...KEY_POINTS]);
+
+    for (const point of KEY_POINTS) {
+      const confirmed = await call("POST", `/v1/deals/${dealId}/key-points/${point}/confirm`, { user: seller, key: key() });
+      expect(confirmed.status).toBe(200);
+    }
+    const agreed = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key() });
+    expect(agreed.body).toMatchObject({ state: "AGREED", holding: { state: "UNFUNDED", amount: { amount: "1000000", currency: "ETB" } } });
+
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    expect(payment.status).toBe(200);
+    expect(payment.body).toMatchObject({ state: "PENDING", amount: { amount: "1000000", currency: "ETB" } });
+    expect(payment.body.checkoutUrl).toContain("https://");
+
+    sim.customerPays(payment.body.paymentId);
+    expect(await deliverCallbacks()).toEqual([200]);
+    await processInbox(context(), pass);
+    expect((await call("GET", `/v1/deals/${dealId}`, { user: buyer })).body.state).toBe("ACTIVE");
+
+    const delivered = await call("POST", `/v1/deals/${dealId}/deliver`, { user: seller, key: key() });
+    expect(delivered.body).toMatchObject({ state: "INSPECTING", inspectionEndsAt: START + 24 * 3_600_000 });
+    const accepted = await call("POST", `/v1/deals/${dealId}/accept-delivery`, { user: buyer, key: key() });
+    expect(accepted.body.state).toBe("ACCEPTED");
+
+    await processOutbox(context(), pass);
+    sim.processOutgoing();
+    expect(await deliverCallbacks()).toEqual([200]);
+    await processInbox(context(), pass);
+    expect((await call("GET", `/v1/deals/${dealId}`, { user: seller })).body.state).toBe("COMPLETED");
+    expect(unexpected).toEqual([]);
+  });
+});
+
+describe("changing the terms over HTTP", () => {
+  it("makes a new version that the other side has to confirm and accept again", async () => {
+    const { dealId, buyer, seller } = await proposedOverHttp();
+    const changed = await call("POST", `/v1/deals/${dealId}/terms`, {
+      user: seller,
+      key: key(),
+      body: { terms: terms({ inspectionHours: 48 }), reason: "Need two days to check" },
+    });
+    expect(changed.status).toBe(200);
+    expect(changed.body).toMatchObject({
+      state: "PROPOSED",
+      terms: { version: 2 },
+      agreement: { seller: { accepted: true }, buyer: { accepted: false, confirmed: [] } },
+    });
+    expect((await call("GET", `/v1/deals/${dealId}`, { user: buyer })).body.agreement.yourMissingPoints).toEqual([...KEY_POINTS]);
+
+    const noReason = await call("POST", `/v1/deals/${dealId}/terms`, { user: seller, key: key(), body: { terms: terms({ inspectionHours: 72 }) } });
+    expect([noReason.status, noReason.body.code]).toEqual([400, "INVALID_REQUEST"]);
+    const same = await call("POST", `/v1/deals/${dealId}/terms`, {
+      user: seller,
+      key: key(),
+      body: { terms: terms({ inspectionHours: 48 }), reason: "Again" },
+    });
+    expect([same.status, same.body.code]).toEqual([422, "SAME_TERMS"]);
+  });
+});
+
+describe("repeats", () => {
+  it("the same request with the same key is carried out once and marked as a repeat", async () => {
+    const buyer = kit.person();
+    const seller = kit.person();
+    const request = { user: buyer, key: key(), body: { side: "buyer", counterpartyId: seller, terms: terms() } };
+    const first = await call("POST", "/v1/deals", request);
+    const again = await call("POST", "/v1/deals", request);
+    expect(first.headers["idempotent-replayed"]).toBeUndefined();
+    expect(again.status).toBe(201);
+    expect(again.headers["idempotent-replayed"]).toBe("true");
+    expect(again.body).toEqual(first.body);
+
+    const different = await call("POST", "/v1/deals", { ...request, body: { ...request.body, terms: terms({ inspectionHours: 48 }) } });
+    expect(different.status).toBe(409);
+    expect(different.body.code).toBe("IDEMPOTENCY_KEY_REUSED");
+  });
+
+  it("a write without an Idempotency-Key is refused", async () => {
+    const { dealId, seller } = await proposedOverHttp();
+    const missing = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller });
+    expect(missing.status).toBe(400);
+    expect(missing.body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+    const unprintable = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: "has space" });
+    expect(unprintable.body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+  });
+});
+
+describe("who may do what", () => {
+  it("nothing about a deal is available without signing in, or to someone who is not a party", async () => {
+    const { dealId, buyer } = await proposedOverHttp();
+    expect((await call("GET", `/v1/deals/${dealId}`)).status).toBe(401);
+    expect((await call("GET", `/v1/deals/${dealId}`, { user: "bad id!" })).status).toBe(401);
+    expect((await call("POST", "/v1/deals", { key: key(), body: {} })).body.code).toBe("UNAUTHENTICATED");
+    const stranger = await call("GET", `/v1/deals/${dealId}`, { user: kit.person() });
+    expect(stranger.status).toBe(404);
+    expect((await call("GET", `/v1/deals/${dealId}`, { user: buyer })).status).toBe(200);
+  });
+
+  it("each side can do only its own part", async () => {
+    const { dealId, buyer, seller } = await agreedOverHttp();
+    const sellerPays = await call("POST", `/v1/deals/${dealId}/payments`, { user: seller });
+    expect([sellerPays.status, sellerPays.body.code]).toEqual([403, "ONLY_THE_BUYER_PAYS"]);
+    const early = await call("POST", `/v1/deals/${dealId}/deliver`, { user: seller, key: key() });
+    expect([early.status, early.body.code, early.body.state]).toEqual([409, "WRONG_STATE", "AGREED"]);
+    const wrongSide = await call("POST", `/v1/deals/${dealId}/accept-delivery`, { user: seller, key: key() });
+    expect([wrongSide.status, wrongSide.body.code]).toEqual([403, "ONLY_THE_BUYER_ACCEPTS"]);
+    expect((await call("GET", `/v1/deals/${dealId}`, { user: buyer })).body.state).toBe("AGREED");
+  });
+
+  it("staff endpoints need a staff member with the right role", async () => {
+    const { dealId } = await agreedOverHttp();
+    const url = `/v1/staff/deals/${dealId}/agreement`;
+    expect((await call("GET", url)).status).toBe(401);
+    expect((await call("GET", url, { user: "user_1" })).status).toBe(401);
+    for (const bad of ["staff_1", "staff_1:owner", "staff_1:finance:extra", ":finance"]) expect((await call("GET", url, { staff: bad })).status).toBe(401);
+    const finance = await call("GET", url, { staff: "staff_1:finance" });
+    expect([finance.status, finance.body.code]).toEqual([403, "FORBIDDEN"]);
+
+    const support = await call("GET", url, { staff: "staff_2:support" });
+    expect(support.status).toBe(200);
+    expect(support.body.versions).toHaveLength(1);
+    expect(support.body.evidence.map((e: { action: string }) => e.action)).toEqual(["proposed", ...KEY_POINTS.map(() => "confirmed_point"), "accepted"]);
+    expect((await call("GET", "/v1/staff/deals/nope/agreement", { staff: "staff_2:support" })).status).toBe(404);
+  });
+
+  it("only finance and administrators can pause payouts or approve one", async () => {
+    const pause = (staff: string, paused: unknown) => call("PUT", "/v1/staff/switches/payouts-paused", { staff, body: { paused } });
+    expect((await pause("staff_2:support", true)).status).toBe(403);
+    expect((await pause("staff_1:finance", true)).body).toEqual({ paused: true });
+    expect((await pause("staff_3:administrator", false)).body).toEqual({ paused: false });
+    expect((await pause("staff_1:finance", "yes")).status).toBe(400);
+
+    // A payout over the approval threshold waits for a person.
+    const { dealId, buyer, seller } = await agreedOverHttp({ price: { amount: "15000000", currency: "ETB" } });
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    await call("POST", `/v1/deals/${dealId}/deliver`, { user: seller, key: key() });
+    await call("POST", `/v1/deals/${dealId}/accept-delivery`, { user: buyer, key: key() });
+    const payout = await db.app.query("SELECT id, state FROM app.payouts WHERE deal_id = $1", [dealId]);
+    expect(payout.rows[0].state).toBe("AWAITING_APPROVAL");
+
+    const url = `/v1/staff/payouts/${payout.rows[0].id}/approve`;
+    expect((await call("POST", url, { staff: "staff_4:compliance" })).status).toBe(403);
+    expect((await call("POST", url, { staff: "staff_1:finance" })).body).toEqual({ payoutId: payout.rows[0].id, state: "APPROVED" });
+    const twice = await call("POST", url, { staff: "staff_1:finance" });
+    expect([twice.status, twice.body.code, twice.body.state]).toEqual([409, "WRONG_PAYOUT_STATE", "APPROVED"]);
+  });
+
+  it("the permission table matches the staff roles document", () => {
+    expect(STAFF_PERMISSIONS["payout.approve"]).toEqual(["administrator", "finance"]);
+    expect(STAFF_PERMISSIONS["payouts.pause"]).toEqual(["administrator", "finance"]);
+    expect(allowed({ staffId: "s", role: "dispute_handler" }, "agreement.read")).toBe(true);
+    expect(allowed({ staffId: "s", role: "identity_reviewer" }, "agreement.read")).toBe(false);
+    for (const route of routes) expect(route.access === "staff").toBe(route.permission !== undefined);
+  });
+
+  it("the test sign-in can never be used with real money", () => {
+    expect(() => buildServer({ ctx: context({ mode: "live" }), auth: testAuthenticator() })).toThrow("must not be used in live mode");
+  });
+});
+
+describe("refusals", () => {
+  it("are problem details with a stable code and nothing internal", async () => {
+    const { dealId, seller } = await proposedOverHttp();
+    const early = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key() });
+    expect(early.status).toBe(409);
+    expect(early.headers["content-type"]).toContain("application/problem+json");
+    expect(early.body).toEqual({
+      type: "urn:escrow:problem:points_not_confirmed",
+      title: "Every key point must be confirmed before the terms can be accepted",
+      status: 409,
+      code: "POINTS_NOT_CONFIRMED",
+      missing: [...KEY_POINTS],
+    });
+  });
+
+  it("a body in the wrong form is refused before anything is done, and says what is wrong", async () => {
+    const buyer = kit.person();
+    const send = (options: Options) => call("POST", "/v1/deals", { user: buyer, key: key(), ...options });
+    const good = { side: "buyer", counterpartyId: kit.person(), terms: terms() };
+
+    const notJson = await send({ raw: "{ not json" });
+    expect([notJson.status, notJson.body.code]).toEqual([400, "INVALID_REQUEST"]);
+    expect(notJson.body.issues).toEqual([{ path: "", message: "the body is not valid JSON" }]);
+    expect((await send({ raw: Buffer.from([0xff, 0xfe]) })).status).toBe(400);
+
+    const extra = await send({ body: { ...good, note: "pay me directly" } });
+    expect(extra.status).toBe(400);
+    const wrongType = await send({ body: { ...good, terms: { ...good.terms, price: { amount: 5800000, currency: "ETB" } } } });
+    expect(wrongType.body.issues[0].path).toBe("terms.price.amount");
+    expect((await send({ body: { ...good, side: "broker" } })).status).toBe(400);
+    expect((await send({})).status).toBe(400);
+    expect(unexpected).toEqual([]);
+  });
+
+  it("terms that are well formed but not allowed are refused by the deal rules", async () => {
+    const buyer = kit.person();
+    const seller = kit.person();
+    const send = (change: Parameters<typeof terms>[0]) =>
+      call("POST", "/v1/deals", { user: buyer, key: key(), body: { side: "buyer", counterpartyId: seller, terms: terms(change) } });
+    const noPoints = await send({ acceptancePoints: [] });
+    expect([noPoints.status, noPoints.body.code, noPoints.body.problems]).toEqual([422, "INVALID_TERMS", ["there must be 1 to 12 acceptance points"]]);
+    const tooBig = await send({ price: { amount: "30000000", currency: "ETB" } });
+    expect([tooBig.status, tooBig.body.code]).toEqual([422, "OVER_LIMITS"]);
+    expect(tooBig.body.reasons).toContainEqual({ code: "OVER_LAUNCH_CAP_DEAL" });
+  });
+
+  it("a provider outage is reported as temporary", async () => {
+    const { dealId, buyer } = await agreedOverHttp();
+    sim.faults.outages = 1;
+    const down = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    expect([down.status, down.body.code]).toEqual([503, "PROVIDER_UNAVAILABLE"]);
+    expect((await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer })).status).toBe(200);
+  });
+
+  it("the wrong content type, an oversized body, a bad address and an unknown route are each refused cleanly", async () => {
+    const buyer = kit.person();
+    const text = await call("POST", "/v1/deals", { user: buyer, key: key(), raw: "side=buyer", headers: { "content-type": "text/plain" } });
+    expect([text.status, text.body.code]).toEqual([415, "UNSUPPORTED_MEDIA_TYPE"]);
+    const huge = await call("POST", "/v1/deals", { user: buyer, key: key(), raw: JSON.stringify({ filler: "x".repeat(70_000) }) });
+    expect([huge.status, huge.body.code]).toEqual([413, "PAYLOAD_TOO_LARGE"]);
+    const badUrl = await call("GET", "/v1/deals/%E0%A4%A", { user: buyer });
+    expect([badUrl.status, badUrl.body.code]).toEqual([400, "INVALID_REQUEST"]);
+    const unknown = await call("GET", "/v1/nothing-here");
+    expect([unknown.status, unknown.body.code]).toEqual([404, "NOT_FOUND"]);
+    expect(unexpected).toEqual([]);
+  });
+
+  it("an unexpected failure tells the caller nothing and tells the operator everything", async () => {
+    const broken = buildServer({
+      ctx: context({ parties: { levelOf: () => Promise.reject(new Error("directory password=hunter2 is wrong")) } }),
+      auth: testAuthenticator(),
+      onError: (error) => unexpected.push(error),
+    });
+    const response = await broken.inject({
+      method: "POST",
+      url: "/v1/deals",
+      headers: { "x-test-user": kit.person(), "idempotency-key": key(), "content-type": "application/json" },
+      payload: JSON.stringify({ side: "buyer", counterpartyId: kit.person(), terms: terms() }),
+    });
+    expect(response.statusCode).toBe(500);
+    expect(JSON.parse(response.body)).toEqual({
+      type: "urn:escrow:problem:internal",
+      title: "Something went wrong on our side",
+      status: 500,
+      code: "INTERNAL",
+    });
+    expect(response.body).not.toContain("hunter2");
+    expect(unexpected).toHaveLength(1);
+
+    // With nobody listening for errors the answer is the same.
+    const silent = buildServer({ ctx: context({ parties: { levelOf: () => Promise.reject(new Error("x")) } }), auth: testAuthenticator() });
+    const quiet = await silent.inject({
+      method: "POST",
+      url: "/v1/deals",
+      headers: { "x-test-user": kit.person(), "idempotency-key": key(), "content-type": "application/json" },
+      payload: JSON.stringify({ side: "buyer", counterpartyId: kit.person(), terms: terms() }),
+    });
+    expect(quiet.statusCode).toBe(500);
+    await broken.close();
+    await silent.close();
+  });
+
+  it("only the framework's own errors are treated as the caller's mistake", async () => {
+    const failing = (error: Error) => {
+      const server = buildServer({ ctx: context({ parties: { levelOf: () => Promise.reject(error) } }), auth: testAuthenticator() });
+      return server
+        .inject({
+          method: "POST",
+          url: "/v1/deals",
+          headers: { "x-test-user": kit.person(), "idempotency-key": key(), "content-type": "application/json" },
+          payload: JSON.stringify({ side: "buyer", counterpartyId: kit.person(), terms: terms() }),
+        })
+        .finally(() => server.close());
+    };
+    // A library error that happens to carry a 400 is still our failure, not the caller's.
+    expect((await failing(Object.assign(new Error("upstream said no"), { statusCode: 400, code: "ERR_BAD_REQUEST" }))).statusCode).toBe(500);
+    expect((await failing(Object.assign(new Error("framework"), { statusCode: 400, code: "FST_ERR_SOMETHING" }))).statusCode).toBe(400);
+    expect((await failing(Object.assign(new Error("framework"), { statusCode: 500, code: "FST_ERR_SOMETHING" }))).statusCode).toBe(500);
+  });
+
+  it("an error code it does not know is sent as an internal error with no details", () => {
+    expect(problem({ code: "SOMETHING_NEW", reason: "secret" })).toEqual({
+      status: 500,
+      body: { type: "urn:escrow:problem:internal", title: "Something went wrong on our side", status: 500, code: "INTERNAL" },
+    });
+  });
+});
+
+describe("provider callbacks", () => {
+  it("are accepted only with a valid signature over the exact bytes sent", async () => {
+    const { dealId, buyer } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    const [callback] = sim.takeDueCallbacks();
+    if (callback === undefined) throw new Error("no callback");
+    const raw = Buffer.from(callback.rawBody);
+    const url = "/v1/webhooks/providers/sim";
+
+    const forged = sim.forgeCallback("collection", payment.body.paymentId);
+    const rejected = await call("POST", url, { raw: Buffer.from(forged.rawBody), headers: forged.headers });
+    expect([rejected.status, rejected.body.code]).toEqual([401, "CALLBACK_REJECTED"]);
+    // The same content with one space added is different bytes, so the signature no longer matches.
+    expect((await call("POST", url, { raw: `${raw.toString("utf8")} `, headers: callback.headers })).status).toBe(401);
+    expect((await call("POST", url, { raw })).status).toBe(401);
+    expect((await call("POST", "/v1/webhooks/providers/other", { raw, headers: callback.headers })).status).toBe(404);
+
+    // The genuine one is accepted, and accepted again when the provider repeats it.
+    expect(await call("POST", url, { raw, headers: { [SIGNATURE_HEADER]: callback.headers[SIGNATURE_HEADER] ?? "" } })).toMatchObject({
+      status: 200,
+      body: { received: true },
+    });
+    expect((await call("POST", url, { raw, headers: callback.headers })).status).toBe(200);
+    const stored = await db.app.query("SELECT count(*)::int AS n FROM app.inbox WHERE reference = $1", [payment.body.paymentId]);
+    expect(stored.rows[0].n).toBe(1);
+  });
+});
+
+describe("the service itself", () => {
+  it("says when it is running and when it can reach its database", async () => {
+    expect(await call("GET", "/healthz")).toMatchObject({ status: 200, body: { status: "ok" } });
+    expect(await call("GET", "/readyz")).toMatchObject({ status: 200, body: { status: "ready" } });
+    const lost = buildServer({
+      ctx: context({ pool: { query: () => Promise.reject(new Error("down")), connect: () => Promise.reject(new Error("down")) } }),
+      auth: testAuthenticator(),
+    });
+    const response = await lost.inject({ method: "GET", url: "/readyz" });
+    expect([response.statusCode, JSON.parse(response.body).code]).toEqual([503, "NOT_READY"]);
+    await lost.close();
+  });
+
+  it("ignores a header that arrives more than once instead of guessing which copy to trust", async () => {
+    const response = await app.inject({ method: "GET", url: "/v1/deals/x", headers: { "set-cookie": ["x-test-user=a", "x-test-user=b"] } });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it("sends the same safety headers on every response", async () => {
+    for (const response of [await call("GET", "/healthz"), await call("GET", "/v1/nothing-here"), await call("GET", "/v1/deals/x")]) {
+      expect(response.headers["x-content-type-options"]).toBe("nosniff");
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(response.headers["referrer-policy"]).toBe("no-referrer");
+      expect(response.headers["x-request-id"]).toBeTruthy();
+    }
+  });
+
+  it("describes every endpoint, made from the same table as the routes", async () => {
+    const served = await call("GET", "/openapi.json");
+    expect(served.status).toBe(200);
+    expect(served.body).toEqual(JSON.parse(JSON.stringify(openApi())));
+    expect(served.body.openapi).toBe("3.1.0");
+
+    const described = Object.entries(served.body.paths as Record<string, Record<string, unknown>>).flatMap(([path, methods]) =>
+      Object.keys(methods).map((method) => `${method.toUpperCase()} ${path}`),
+    );
+    expect(described.sort()).toEqual(routes.map((route) => `${route.method} ${route.path.replace(/:([A-Za-z]+)/g, "{$1}")}`).sort());
+
+    const propose = served.body.paths["/v1/deals"].post;
+    expect(propose.parameters).toContainEqual({
+      name: "Idempotency-Key",
+      in: "header",
+      required: true,
+      schema: { type: "string", minLength: 1, maxLength: 200 },
+    });
+    expect(Object.keys(propose.requestBody.content["application/json"].schema.properties)).toEqual(["side", "counterpartyId", "terms"]);
+    expect(propose.requestBody.content["application/json"].schema.$schema).toBeUndefined();
+    expect(propose["x-access"]).toBe("user");
+
+    const confirm = served.body.paths["/v1/deals/{id}/key-points/{point}/confirm"].post;
+    expect(confirm.parameters.map((p: { name: string }) => p.name)).toEqual(["id", "point", "Idempotency-Key"]);
+    expect(served.body.paths["/v1/staff/payouts/{id}/approve"].post["x-staff-permission"]).toBe("payout.approve");
+    expect(served.body.paths["/v1/deals/{id}"].get.requestBody).toBeUndefined();
+  });
+});

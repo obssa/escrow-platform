@@ -1,0 +1,387 @@
+import type { Result } from "@escrow/domain";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import { z } from "zod";
+import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
+import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
+import { acceptDelivery, approvePayout, markDelivered, payoutsPaused, type ReleaseContext, setPayoutsPaused } from "../deals/release-flow.js";
+import type { Answer, Json } from "../platform/idempotency.js";
+import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
+import { problem, Refusal } from "./problem.js";
+import { changeTermsBody, pauseBody, proposeBody } from "./schemas.js";
+
+/**
+ * The HTTP layer. See docs/02-architecture.md, section 8.
+ *
+ * It is deliberately thin: it works out who is calling, checks the form of the request, calls one
+ * function of the deal code, and turns the result into a response. No business rule lives here.
+ * One table (`routes`) describes every endpoint; the routes and the API description are both
+ * made from it, so they cannot drift apart.
+ */
+
+type Access =
+  /** Anyone: health checks and the API description. */
+  | "public"
+  /** A signed-in customer. */
+  | "user"
+  /** A signed-in staff member with the named permission. */
+  | "staff"
+  /** A payment provider, proven by the signature on the body. */
+  | "provider";
+
+interface Call {
+  readonly ctx: ReleaseContext;
+  readonly params: Readonly<Record<string, string>>;
+  readonly headers: RequestHeaders;
+  /** The body, already checked against the route's schema. */
+  readonly body: unknown;
+  /** The body exactly as it arrived. */
+  readonly raw: Uint8Array;
+  readonly idempotencyKey: string;
+  readonly actor: Actor;
+  readonly staff: Staff;
+}
+
+interface Response {
+  readonly status: number;
+  readonly body: Json;
+  readonly replayed?: boolean;
+}
+
+interface Route {
+  readonly method: "GET" | "POST" | "PUT";
+  readonly path: string;
+  readonly summary: string;
+  readonly access: Access;
+  readonly permission?: StaffPermission;
+  /** True when the caller must send an Idempotency-Key header. */
+  readonly idempotent?: boolean;
+  readonly body?: z.ZodType;
+  handle(call: Call): Promise<Response>;
+}
+
+type Failure = { readonly code: string } & Readonly<Record<string, unknown>>;
+
+/** A result from the deal code as a response: the value on success, a problem on failure. */
+function plain<T extends Json>(result: Result<T, Failure>, status = 200): Response {
+  if (!result.ok) throw new Refusal(result.error.code, result.error);
+  return { status, body: result.value };
+}
+
+/** The same for an action that carries an idempotency key: a repeat is marked as such. */
+function answer<T extends Json>(result: Result<Answer<T>, Failure>, status = 200): Response {
+  if (!result.ok) throw new Refusal(result.error.code, result.error);
+  return { status, body: result.value.response, replayed: result.value.replayed };
+}
+
+const param = (call: Call, name: string): string => call.params[name] as string;
+const id = (call: Call): string => param(call, "id");
+
+export const routes: readonly Route[] = [
+  {
+    method: "GET",
+    path: "/healthz",
+    summary: "The process is running.",
+    access: "public",
+    handle: () => Promise.resolve({ status: 200, body: { status: "ok" } }),
+  },
+  {
+    method: "GET",
+    path: "/readyz",
+    summary: "The process can reach its database.",
+    access: "public",
+    handle: async ({ ctx }) => {
+      try {
+        await ctx.pool.query("SELECT 1");
+        return { status: 200, body: { status: "ready" } };
+      } catch {
+        throw new Refusal("NOT_READY");
+      }
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/deals",
+    summary: "Propose a deal: write the terms and send them to the other side.",
+    access: "user",
+    idempotent: true,
+    body: proposeBody,
+    handle: async ({ ctx, actor, idempotencyKey, body }) =>
+      answer(await proposeDeal(ctx, actor, { idempotencyKey, ...(body as z.infer<typeof proposeBody>) }), 201),
+  },
+  {
+    method: "GET",
+    path: "/v1/deals/:id",
+    summary: "A deal as the caller sees it: the terms, the money breakdown and where each side stands.",
+    access: "user",
+    handle: async (call) => plain(await getDeal(call.ctx, call.actor, id(call))),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/key-points/:point/confirm",
+    summary: "Confirm one of the six key points of the current terms.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) =>
+      answer(await confirmKeyPoint(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call), point: param(call, "point") })),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/accept",
+    summary: "Accept the current terms. Refused until every key point is confirmed.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) => answer(await acceptTerms(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/terms",
+    summary: "Ask for different terms. Makes a new version that both sides must accept.",
+    access: "user",
+    idempotent: true,
+    body: changeTermsBody,
+    handle: async (call) =>
+      answer(
+        await requestTermsChange(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          dealId: id(call),
+          ...(call.body as z.infer<typeof changeTermsBody>),
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/payments",
+    summary: "Start or continue paying for an agreed deal. Safe to repeat: a deal has one open payment at a time.",
+    access: "user",
+    handle: async (call) => plain(await startPayment(call.ctx, call.actor, id(call))),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/deliver",
+    summary: "The seller marks the deal delivered. The buyer's checking time starts.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) => answer(await markDelivered(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/accept-delivery",
+    summary: "The buyer accepts what was delivered. The held money is released to the seller.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) => answer(await acceptDelivery(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/webhooks/providers/:code",
+    summary: "Where a payment provider sends its callbacks. The signature is checked on the raw body.",
+    access: "provider",
+    handle: async ({ ctx, params, raw, headers }) => {
+      if (params["code"] !== ctx.provider.code) throw new Refusal("NOT_FOUND");
+      const received = await receiveProviderCallback(ctx, raw, headers);
+      if (!received.accepted) throw new Refusal("CALLBACK_REJECTED");
+      // The same answer whether this was the first copy or a repeat: the provider only needs to know we have it.
+      return { status: 200, body: { received: true } };
+    },
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/deals/:id/agreement",
+    summary: "For staff handling a case: every version of the terms, every confirmation and acceptance, every state change.",
+    access: "staff",
+    permission: "agreement.read",
+    handle: async (call) => plain(await getAgreementRecord(call.ctx, id(call))),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/payouts/:id/approve",
+    summary: "Approve a payout that is waiting for a person.",
+    access: "staff",
+    permission: "payout.approve",
+    handle: async (call) => plain(await approvePayout(call.ctx, call.staff.staffId, id(call))),
+  },
+  {
+    method: "PUT",
+    path: "/v1/staff/switches/payouts-paused",
+    summary: "Stop every payout from being sent, or allow them again.",
+    access: "staff",
+    permission: "payouts.pause",
+    body: pauseBody,
+    handle: async ({ ctx, staff, body }) => {
+      await setPayoutsPaused(ctx, staff.staffId, (body as z.infer<typeof pauseBody>).paused);
+      return { status: 200, body: { paused: await payoutsPaused(ctx) } };
+    },
+  },
+];
+
+/* ---- Turning a request into a call ---- */
+
+function headersOf(request: FastifyRequest): RequestHeaders {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(request.headers)) if (typeof value === "string") headers[name] = value;
+  return headers;
+}
+
+function parseBody(route: Route, raw: Uint8Array): unknown {
+  if (route.body === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
+  } catch {
+    throw new Refusal("INVALID_REQUEST", { issues: [{ path: "", message: "the body is not valid JSON" }] });
+  }
+  const parsed = route.body.safeParse(value);
+  if (!parsed.success)
+    throw new Refusal("INVALID_REQUEST", { issues: parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })) });
+  return parsed.data;
+}
+
+const NOBODY: Actor = { userId: "" };
+const NO_STAFF: Staff = { staffId: "", role: "support" };
+
+async function callFor(route: Route, ctx: ReleaseContext, auth: Authenticator, request: FastifyRequest): Promise<Call> {
+  const headers = headersOf(request);
+  let actor = NOBODY;
+  let staff = NO_STAFF;
+  if (route.access === "user") {
+    const found = await auth.user(headers);
+    if (found === null) throw new Refusal("UNAUTHENTICATED");
+    actor = found;
+  }
+  if (route.access === "staff") {
+    const found = await auth.staff(headers);
+    if (found === null) throw new Refusal("UNAUTHENTICATED");
+    if (route.permission === undefined || !allowed(found, route.permission)) throw new Refusal("FORBIDDEN");
+    staff = found;
+  }
+  const idempotencyKey = headers["idempotency-key"] ?? "";
+  if (route.idempotent === true && idempotencyKey === "") throw new Refusal("IDEMPOTENCY_KEY_INVALID");
+
+  const raw = request.body instanceof Uint8Array ? request.body : new Uint8Array();
+  return { ctx, params: request.params as Readonly<Record<string, string>>, headers, body: parseBody(route, raw), raw, idempotencyKey, actor, staff };
+}
+
+/* ---- The API description ---- */
+
+const PROBLEM_SCHEMA = {
+  type: "object",
+  required: ["type", "title", "status", "code"],
+  properties: { type: { type: "string" }, title: { type: "string" }, status: { type: "integer" }, code: { type: "string" } },
+  additionalProperties: true,
+};
+
+/** An OpenAPI 3.1 description of every route, made from the same table the server is made from. */
+export function openApi(): Json {
+  const paths: Record<string, Record<string, Json>> = {};
+  for (const route of routes) {
+    const path = route.path.replace(/:([A-Za-z]+)/g, "{$1}");
+    const parameters: Json[] = [...route.path.matchAll(/:([A-Za-z]+)/g)].map((match) => ({
+      name: match[1] as string,
+      in: "path",
+      required: true,
+      schema: { type: "string" },
+    }));
+    if (route.idempotent === true)
+      parameters.push({ name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", minLength: 1, maxLength: 200 } });
+    const operation: Record<string, Json> = {
+      summary: route.summary,
+      parameters,
+      "x-access": route.access,
+      responses: {
+        "2XX": { description: "Success" },
+        default: {
+          description: "A problem, as RFC 9457 problem details",
+          content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
+        },
+      },
+    };
+    if (route.permission !== undefined) operation["x-staff-permission"] = route.permission;
+    if (route.body !== undefined) {
+      const { $schema: _dialect, ...schema } = z.toJSONSchema(route.body) as Record<string, Json>;
+      operation["requestBody"] = { required: true, content: { "application/json": { schema } } };
+    }
+    paths[path] = { ...paths[path], [route.method.toLowerCase()]: operation };
+  }
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "Escrow API",
+      version: "0.1.0",
+      description: "Amounts are whole santim sent as strings. Errors are RFC 9457 problem details with a stable `code`.",
+    },
+    paths,
+    components: { schemas: { Problem: PROBLEM_SCHEMA } },
+  };
+}
+
+/* ---- The server ---- */
+
+export interface ServerOptions {
+  readonly ctx: ReleaseContext;
+  readonly auth: Authenticator;
+  /** Called with anything unexpected that was turned into a 500. Never called for an ordinary refusal. */
+  readonly onError?: (error: unknown) => void;
+}
+
+const BODY_LIMIT = 64 * 1024;
+
+type PlainReply = { code(status: number): { type(contentType: string): { send(body: unknown): unknown } } };
+
+export function buildServer(options: ServerOptions): FastifyInstance {
+  const { ctx, auth } = options;
+  if (!auth.modes.includes(ctx.mode)) throw new Error(`this authenticator must not be used in ${ctx.mode} mode`);
+
+  const refuse = (reply: unknown, error: Failure): unknown => {
+    const { status, body } = problem(error);
+    return (reply as PlainReply).code(status).type("application/problem+json").send(body);
+  };
+
+  const app = Fastify({
+    bodyLimit: BODY_LIMIT,
+    logger: false,
+    // A request the framework rejects before any route runs, such as a malformed address, gets the same kind of answer as any other.
+    frameworkErrors: (_error, _request, reply) => refuse(reply, { code: "INVALID_REQUEST" }),
+  });
+
+  // Bodies are kept as the exact bytes that arrived. Routes parse them; the webhook checks its signature on them.
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser("application/json", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
+
+  app.addHook("onSend", async (request, reply) => {
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("Cache-Control", "no-store");
+    reply.header("Referrer-Policy", "no-referrer");
+    reply.header("X-Request-Id", request.id);
+  });
+
+  app.setNotFoundHandler((_request, reply) => refuse(reply, { code: "NOT_FOUND" }));
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof Refusal) return refuse(reply, error.error);
+    // Only the framework's own errors say something about the request. An error from anywhere else is ours, whatever it claims.
+    const { code, statusCode } = error as { code?: unknown; statusCode?: unknown };
+    if (typeof code === "string" && code.startsWith("FST_ERR_") && typeof statusCode === "number" && statusCode < 500) {
+      if (statusCode === 413) return refuse(reply, { code: "PAYLOAD_TOO_LARGE" });
+      if (statusCode === 415) return refuse(reply, { code: "UNSUPPORTED_MEDIA_TYPE" });
+      return refuse(reply, { code: "INVALID_REQUEST" });
+    }
+    // Anything else is a bug or an outage. The caller learns nothing about it; the operator does.
+    options.onError?.(error);
+    return refuse(reply, { code: "INTERNAL" });
+  });
+
+  const description = openApi();
+  app.get("/openapi.json", (_request, reply) => reply.send(description));
+
+  for (const route of routes) {
+    app.route({
+      method: route.method,
+      url: route.path,
+      handler: async (request, reply) => {
+        const response = await route.handle(await callFor(route, ctx, auth, request));
+        if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
+        return reply.code(response.status).send(response.body);
+      },
+    });
+  }
+  return app;
+}
