@@ -1,0 +1,23 @@
+{
+  "name": "@escrow/spike-workflows",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Throwaway test of background-job engines. Never shipped.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "bench": "tsx src/bench.ts"
+  },
+  "dependencies": {
+    "@dbos-inc/dbos-sdk": "5.6.0",
+    "pg-boss": "12.38.2",
+    "@escrow/ledger": "workspace:*",
+    "pg": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "tsx": "catalog:",
+    "typescript": "catalog:"
+  }
+}
