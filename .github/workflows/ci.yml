@@ -32,6 +32,8 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Lint and format check
         run: pnpm lint
+      - name: Colour contrast (WCAG 2.2 AA, both themes)
+        run: pnpm check:contrast
       - name: Dependency audit
         run: pnpm audit --audit-level high
       - name: Install test browser

@@ -10,6 +10,7 @@
   "scripts": {
     "lint": "biome check .",
     "format": "biome check --write .",
+    "check:contrast": "node scripts/contrast.mjs",
     "serve:prototype": "node scripts/serve.mjs prototype 4173",
     "test:prototype": "playwright test"
   },
