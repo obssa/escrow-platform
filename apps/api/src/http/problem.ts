@@ -26,6 +26,9 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   IDEMPOTENCY_KEY_REUSED: [409, "This Idempotency-Key was already used for a different request"],
   WRONG_STATE: [409, "The deal is not in a state that allows this"],
   WRONG_PAYOUT_STATE: [409, "The payout is not in a state that allows this"],
+  WRONG_REFUND_STATE: [409, "The refund is not in a state that allows this"],
+  CHANGED_MEANWHILE: [409, "It changed while this request was being handled. Look again, then retry"],
+  PROVIDER_STILL_HAS_IT: [409, "The payment provider may still make the earlier attempt. Reconcile it with the provider first"],
   ALREADY_ACCEPTED: [409, "You have already accepted this version of the terms"],
   POINTS_NOT_CONFIRMED: [409, "Every key point must be confirmed before the terms can be accepted"],
   ACCEPTANCE_WINDOW_CLOSED: [409, "The time to accept these terms has passed"],
@@ -45,6 +48,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
 
   // Our side
   PROVIDER_REFUSED: [502, "The payment provider refused the request"],
+  PROVIDER_ANSWER_MISMATCH: [502, "The payment provider's answer does not match what we sent"],
   RULES_UNAVAILABLE: [503, "The service is not ready to take this request"],
   PROVIDER_UNAVAILABLE: [503, "The payment provider did not answer. Try again"],
   NOT_READY: [503, "The service is not ready"],

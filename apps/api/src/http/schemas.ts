@@ -1,5 +1,6 @@
 import { CATEGORIES, FEE_PAYERS } from "@escrow/domain";
 import { z } from "zod";
+import { REQUEUE_REASONS } from "../deals/sending.js";
 import { DELIVERY_METHODS, LIMITS, RETURN_RULES } from "../deals/terms.js";
 
 /**
@@ -47,6 +48,9 @@ export const proposeBody = z
 export const changeTermsBody = z.object({ terms, reason: z.string().max(500) }).strict();
 
 export const pauseBody = z.object({ paused: z.boolean() }).strict();
+
+/** Why a person sends a payout or refund again: one of a fixed list of codes, never free text. */
+export const requeueBody = z.object({ reason: z.enum(REQUEUE_REASONS) }).strict();
 
 /** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
 export const seenVersionBody = z.object({ version: z.number().int().min(1) }).strict();

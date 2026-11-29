@@ -170,7 +170,7 @@ export function unmatchedPayment(p: {
 }): Result<Entry, InvalidEntry> {
   const arrived = subtract(p.paid, p.providerCharge);
   if (!arrived.ok) return err({ code: "INVALID_ENTRY", problems: ["the provider charge does not fit inside the payment"] });
-  return build(`payment_collected:${p.paymentId}`, "unmatched_payment", "", [
+  return build(`payment_collected:${p.paymentId}`, "unmatched_payment", p.paymentId, [
     debit(accounts.providerBalance(p.provider), arrived.value),
     debit(accounts.providerCharges, p.providerCharge),
     credit(accounts.owedBack(p.paymentId), p.paid),

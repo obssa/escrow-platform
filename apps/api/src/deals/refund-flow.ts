@@ -1,5 +1,6 @@
 import {
   decideUnmatchedReturn,
+  err,
   type Money,
   money,
   ok,
@@ -14,10 +15,22 @@ import {
 import { post, type Queryable, returnConfirmed, returnFailed, returnSubmitted } from "@escrow/ledger";
 import { confirmTransfer } from "@escrow/payments";
 import { transact } from "../platform/db.js";
+import { type Answer, type IdempotencyError, idempotent } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Context, loadDeal, recordDecision, TS, UUID } from "./agreement-flow.js";
 import type { FundingContext } from "./funding-flow.js";
-import { bounded, claimSend, PROVIDER_CALL_MS, releaseSend } from "./sending.js";
+import {
+  bounded,
+  claimSend,
+  oldReferenceIsDead,
+  PROVIDER_CALL_MS,
+  type RequeueError,
+  type RequeueReason,
+  releaseSend,
+  requestAnswered,
+  requestStarts,
+  type Started,
+} from "./sending.js";
 
 /**
  * Giving money back to the person who paid it. See docs/03-domain-and-money.md, sections 3.3, 3.4 and 4.3.
@@ -40,6 +53,8 @@ interface RefundRow {
   readonly attempt: number;
   /** The worker sending it now, if any. */
   readonly sender: string | null;
+  /** The reference given to the provider: the refund's id, or a new one after a person requeued it. */
+  readonly reference: string;
 }
 
 const amountOf = (refund: RefundRow): Money => unwrap(money(BigInt(refund.amount)));
@@ -75,11 +90,12 @@ export async function queueReturn(
   await publish(tx, ctx.mode, "refund.send", { refundId: refund.id });
 }
 
+/** Finds a refund of this mode by its id, or by the reference it was last sent under (a callback names that). */
 async function readRefund(db: Queryable, ctx: Context, refundId: string): Promise<RefundRow | null> {
   if (!UUID.test(refundId)) return null;
   const result = await db.query(
-    `SELECT r.id, r.deal_id, r.payment_id, r.state, r.amount::text AS amount, r.attempt, r.sender
-       FROM app.refunds r JOIN app.deals d ON d.id = r.deal_id WHERE r.id = $1 AND d.mode = $2`,
+    `SELECT r.id, r.deal_id, r.payment_id, r.state, r.amount::text AS amount, r.attempt, r.sender, coalesce(r.retry_reference, r.id)::text AS reference
+       FROM app.refunds r JOIN app.deals d ON d.id = r.deal_id WHERE (r.id = $1 OR r.retry_reference = $1) AND d.mode = $2`,
     [refundId, ctx.mode],
   );
   return (result.rows[0] as RefundRow | undefined) ?? null;
@@ -88,14 +104,24 @@ async function readRefund(db: Queryable, ctx: Context, refundId: string): Promis
 /** Locks the deal, then the refund, and returns the refund as it is now. Every writer locks in this order. */
 async function lockRefund(tx: Queryable, ctx: Context, refund: RefundRow): Promise<RefundRow> {
   await loadDeal(tx, ctx, refund.deal_id, true);
-  const locked = await tx.query("SELECT state, attempt, sender FROM app.refunds WHERE id = $1 FOR UPDATE", [refund.id]);
-  return { ...refund, ...(locked.rows[0] as Pick<RefundRow, "state" | "attempt" | "sender">) };
+  const locked = await tx.query("SELECT state, attempt, sender, coalesce(retry_reference, id)::text AS reference FROM app.refunds WHERE id = $1 FOR UPDATE", [
+    refund.id,
+  ]);
+  return { ...refund, ...(locked.rows[0] as Pick<RefundRow, "state" | "attempt" | "sender" | "reference">) };
 }
 
-async function recordRefundEvent(tx: Queryable, ctx: Context, refundId: string, event: string, from: PayoutState, to: PayoutState): Promise<void> {
+async function recordRefundEvent(
+  tx: Queryable,
+  ctx: Context,
+  refundId: string,
+  event: string,
+  from: PayoutState,
+  to: PayoutState,
+  by: { readonly operatorId: string; readonly reason: string } | null = null,
+): Promise<void> {
   await tx.query(
-    `INSERT INTO app.refund_events (refund_id, event, from_state, to_state, actor, actor_id, at) VALUES ($1, $2, $3, $4, 'system', '', ${TS(5)})`,
-    [refundId, event, from, to, ctx.now()],
+    `INSERT INTO app.refund_events (refund_id, event, from_state, to_state, actor, actor_id, at, reason) VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)}, $8)`,
+    [refundId, event, from, to, by === null ? "system" : "operator", by?.operatorId ?? "", ctx.now(), by?.reason ?? null],
   );
 }
 
@@ -111,10 +137,16 @@ async function moveRefund(tx: Queryable, ctx: Context, refund: RefundRow, ...eve
   return state;
 }
 
-/** Marks a refund as needing a person, once, and queues the message that tells them. */
-async function needsAttention(db: Queryable, ctx: Context, refund: RefundRow, code: string): Promise<void> {
-  const marked = await db.query("UPDATE app.refunds SET attention = $2 WHERE id = $1 AND attention IS DISTINCT FROM $2 RETURNING 1", [refund.id, code]);
-  if (marked.rows.length === 1) await publish(db, ctx.mode, "refund.attention", { refundId: refund.id, dealId: refund.deal_id, code });
+/** Marks a refund as needing a person, once, and queues the message that tells them. Call it inside a transaction. */
+async function needsAttention(tx: Queryable, ctx: Context, refund: RefundRow, code: string): Promise<null> {
+  const marked = await tx.query("UPDATE app.refunds SET attention = $2 WHERE id = $1 AND attention IS DISTINCT FROM $2 RETURNING 1", [refund.id, code]);
+  if (marked.rows.length === 1) await publish(tx, ctx.mode, "refund.attention", { refundId: refund.id, dealId: refund.deal_id, code });
+  return null;
+}
+
+/** The same, in a transaction of its own, so the mark and its message are kept together or not at all. */
+async function flagRefund(ctx: FundingContext, refund: RefundRow, code: string): Promise<void> {
+  unwrap(await transact(ctx.pool, async (tx): Promise<Result<null, never>> => ok(await needsAttention(tx, ctx, refund, code))));
 }
 
 /**
@@ -142,6 +174,8 @@ async function failRefund(ctx: FundingContext, refund: RefundRow, code: string, 
 
 export type RefundSent =
   | "submitted"
+  /** Refused, but an earlier request whose answer never came may still be made. Tried again later. */
+  | "in_flight"
   /** Another worker is sending it right now. Tried again later. */
   | "busy"
   /** Payouts and refunds are paused. Tried again later. */
@@ -166,27 +200,32 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
   //    stop if paused, otherwise record that it is being sent. A retry changes nothing here.
   //    Only one worker sends it at a time: this one takes the refund's send claim, or waits for the other.
   const sender = crypto.randomUUID();
+  // The refund as it is under the lock: a person may have requeued it, with a new reference, since it was read.
+  let locked = refund;
   const go = unwrap(
-    await transact(ctx.pool, async (tx): Promise<Result<"first" | "again" | "paused" | "busy" | "nothing_to_do", never>> => {
+    await transact(ctx.pool, async (tx): Promise<Result<Started | "paused" | "busy" | "nothing_to_do", never>> => {
       const current = await lockRefund(tx, ctx, refund);
+      locked = current;
       const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused' FOR SHARE");
       if ((paused.rows[0] as { is_on: boolean }).is_on) return ok("paused");
       if (current.state !== "QUEUED" && current.state !== "SUBMITTED") return ok("nothing_to_do");
       if (!(await claimSend(tx, "refunds", current.id, sender))) return ok("busy");
-      if (current.state === "SUBMITTED") return ok("again");
-      const attempt = current.attempt + 1;
-      await moveRefund(tx, ctx, current, "submit");
-      await tx.query("UPDATE app.refunds SET attempt = $2 WHERE id = $1", [current.id, attempt]);
-      unwrap(await post(tx, unwrap(returnSubmitted({ paymentId: current.payment_id, refundId: current.id, attempt, amount: amountOf(current) }))));
-      return ok("first");
+      if (current.state !== "SUBMITTED") {
+        const attempt = current.attempt + 1;
+        await moveRefund(tx, ctx, current, "submit");
+        await tx.query("UPDATE app.refunds SET attempt = $2 WHERE id = $1", [current.id, attempt]);
+        unwrap(await post(tx, unwrap(returnSubmitted({ paymentId: current.payment_id, refundId: current.id, attempt, amount: amountOf(current) }))));
+      }
+      // From here until the provider answers, the outcome of this request is unknown.
+      return ok(await requestStarts(tx, "refunds", current.id));
     }),
   );
-  if (go !== "first" && go !== "again") return go;
+  if (typeof go === "string") return go;
 
   // 2. Ask the provider to give the money back to the payment it came from. Not in a transaction.
   //    The claim is given up however this ends.
   try {
-    return await handOver(ctx, refund, sender, go === "first");
+    return await handOver(ctx, locked, sender, go);
   } finally {
     await releaseSend(ctx.pool, "refunds", refund.id, sender);
   }
@@ -194,26 +233,25 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
 
 const NO_ANSWER = { ok: false, error: { code: "UNAVAILABLE" } } as const;
 
-async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, first: boolean): Promise<RefundSent> {
-  const expected = { reference: refund.id, amount: amountOf(refund) };
+async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, started: Started): Promise<RefundSent> {
+  const expected = { reference: refund.reference, amount: amountOf(refund) };
   const made = await bounded(ctx.provider.createRefund({ ...expected, collectionReference: refund.payment_id }), PROVIDER_CALL_MS, NO_ANSWER);
+  // No answer, or cut off: the provider may still make this request, so it stays recorded as unanswered.
+  if (!made.ok && made.error.code === "UNAVAILABLE") return "retry";
+  await requestAnswered(ctx.pool, "refunds", refund.id, sender, started);
   if (!made.ok) {
-    if (made.error.code === "UNAVAILABLE") return "retry";
     // A refusal can mean the provider already has a refund under this reference (an earlier send whose
     // answer was lost). Only when the provider confirms it has none is the money owed back again.
     const known = await bounded(confirmTransfer(ctx.provider, "refund", expected), PROVIDER_CALL_MS, { outcome: "retry", error: NO_ANSWER.error });
     if (known.outcome === "confirmed" || known.outcome === "not_yet") return "submitted";
     if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") return "retry";
     if (known.outcome === "mismatch") {
-      await needsAttention(ctx.pool, ctx, refund, `${known.reason}_MISMATCH`);
+      await flagRefund(ctx, refund, `${known.reason}_MISMATCH`);
       return "refused";
     }
-    // A resend may overlap an earlier request the provider is still handling, so its refusal proves nothing.
-    // The refund stays sent; a person is told, and the provider's own status still decides.
-    if (!first) {
-      await needsAttention(ctx.pool, ctx, refund, `RESEND_REFUSED_${made.error.code}`);
-      return "refused";
-    }
+    // An earlier request whose answer never came may still be made by the provider, so this refusal proves
+    // nothing yet. The send is tried again once that time has safely passed (docs/03, section 4.3).
+    if (started.earlierMayStillHappen) return "in_flight";
     // Nothing is booked when another worker has taken the refund over since: its send counts.
     return (await failRefund(ctx, refund, `PROVIDER_${made.error.code}`, sender)) ? "refused" : "nothing_to_do";
   }
@@ -225,6 +263,55 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
   return "submitted";
 }
 
+export type RefundError = { readonly code: "NOT_FOUND" } | { readonly code: "WRONG_REFUND_STATE"; readonly state: PayoutState };
+
+export type RequeuedRefund = { readonly refundId: string; readonly state: PayoutState };
+
+/**
+ * A person sends a refund again after fixing what stopped it (docs/03, section 4.3). The HTTP layer checks that
+ * they are allowed to. Only a refund waiting for a person can be requeued. The old reference is checked with the
+ * provider first and the refund goes out under a new one: a requeue is refused while the provider may still make
+ * the old refund. The reason is kept with the refund's history.
+ */
+export async function requeueRefund(
+  ctx: FundingContext,
+  operatorId: string,
+  input: { readonly idempotencyKey: string; readonly refundId: string; readonly reason: RequeueReason },
+): Promise<Result<Answer<RequeuedRefund>, RefundError | RequeueError | IdempotencyError>> {
+  const refund = await readRefund(ctx.pool, ctx, input.refundId);
+  if (refund === null) return err({ code: "NOT_FOUND" });
+  // Asked before the transaction, never inside it. A repeat of a request that already went through is
+  // answered from its stored response below, whatever the provider says now.
+  const old =
+    refund.state === "NEEDS_ATTENTION" && refund.attempt > 0
+      ? await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount: amountOf(refund) })
+      : null;
+
+  const id = { scope: `staff:${operatorId} refunds.requeue`, key: input.idempotencyKey, request: { refundId: refund.id, reason: input.reason } };
+  return transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<RequeuedRefund, RefundError | RequeueError>> => {
+      const current = await lockRefund(tx, ctx, refund);
+      if (current.state !== "NEEDS_ATTENTION") return err({ code: "WRONG_REFUND_STATE", state: current.state });
+      // A refund that was sent before goes out under a new reference, and only once the provider has said the old
+      // one will never be made. If it changed between the read and the lock, the check was about something else.
+      const sent = current.attempt > 0;
+      if (sent) {
+        if (old === null || current.attempt !== refund.attempt || current.reference !== refund.reference) return err({ code: "CHANGED_MEANWHILE" });
+        if (old !== "dead") return err({ code: old });
+      }
+      const state = unwrap(transition(payoutMachine, current.state, "requeue", "operator"));
+      await recordRefundEvent(tx, ctx, current.id, "requeue", current.state, state, { operatorId, reason: input.reason });
+      await tx.query(
+        `UPDATE app.refunds SET state = $2, attention = NULL, sender = NULL, sender_until = NULL, unanswered_at = NULL,
+                retry_reference = CASE WHEN $3 THEN uuidv7() ELSE retry_reference END, updated_at = ${TS(4)} WHERE id = $1`,
+        [current.id, state, sent, ctx.now()],
+      );
+      await publish(tx, ctx.mode, "refund.send", { refundId: current.id });
+      return ok({ refundId: current.id, state });
+    }),
+  );
+}
+
 export type RefundSettled = "confirmed" | "failed" | "mismatch" | "not_yet" | "retry" | "already_settled" | "unknown";
 
 /** Asks the provider what happened to one refund and records the answer. Safe to run any number of times. */
@@ -233,12 +320,12 @@ export async function settleRefund(ctx: FundingContext, refundId: string): Promi
   if (refund === null) return "unknown";
   if (refund.state !== "SUBMITTED") return "already_settled";
 
-  const outcome = await confirmTransfer(ctx.provider, "refund", { reference: refund.id, amount: amountOf(refund) });
+  const outcome = await confirmTransfer(ctx.provider, "refund", { reference: refund.reference, amount: amountOf(refund) });
   if (outcome.outcome === "not_yet") return "not_yet";
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
   if (outcome.outcome === "retry") return outcome.error.code === "NOT_FOUND" ? "not_yet" : "retry";
   if (outcome.outcome === "mismatch") {
-    await needsAttention(ctx.pool, ctx, refund, `${outcome.reason}_MISMATCH`);
+    await flagRefund(ctx, refund, `${outcome.reason}_MISMATCH`);
     return "mismatch";
   }
   if (outcome.outcome === "failed") {
@@ -247,7 +334,8 @@ export async function settleRefund(ctx: FundingContext, refundId: string): Promi
 
   const settled = await transact(ctx.pool, async (tx): Promise<Result<RefundSettled, never>> => {
     const current = await lockRefund(tx, ctx, refund);
-    if (current.state !== "SUBMITTED") return ok("already_settled");
+    // The answer is about the reference read above; a refund requeued since is a different attempt.
+    if (current.state !== "SUBMITTED" || current.reference !== refund.reference) return ok("already_settled");
     await moveRefund(tx, ctx, current, "confirm");
     const entry = returnConfirmed({
       paymentId: current.payment_id,

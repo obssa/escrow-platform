@@ -114,9 +114,12 @@ export const payoutMachine = defineMachine({
   rows: [
     ["QUEUED", "submit", "SUBMITTED", system],
     ["QUEUED", "require_approval", "AWAITING_APPROVAL", system],
+    // It cannot be sent as it is (for example there is no account to pay into). A person fixes the cause and requeues it.
+    ["QUEUED", "park", "NEEDS_ATTENTION", system],
     ["AWAITING_APPROVAL", "approve", "APPROVED", operator],
     ["AWAITING_APPROVAL", "reject", "NEEDS_ATTENTION", operator],
     ["APPROVED", "submit", "SUBMITTED", system],
+    ["APPROVED", "park", "NEEDS_ATTENTION", system],
     ["SUBMITTED", "confirm", "CONFIRMED", system],
     ["SUBMITTED", "fail", "FAILED", system],
     ["FAILED", "retry", "SUBMITTED", system], // same reference, so the provider pays at most once

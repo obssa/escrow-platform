@@ -227,6 +227,13 @@ describe("payment, payout and dispute rules", () => {
     expect(eventsFrom(payoutMachine, "AWAITING_APPROVAL", "operator")).toEqual(["approve", "reject"]);
   });
 
+  it("a payout that cannot be sent is parked for a person, and only an operator brings it back", () => {
+    expect(eventsFrom(payoutMachine, "QUEUED", "system")).toEqual(["submit", "require_approval", "park"]);
+    expect(eventsFrom(payoutMachine, "APPROVED", "system")).toEqual(["submit", "park"]);
+    expect(eventsFrom(payoutMachine, "NEEDS_ATTENTION", "system")).toEqual([]);
+    expect(eventsFrom(payoutMachine, "NEEDS_ATTENTION", "operator")).toEqual(["requeue"]);
+  });
+
   it("a failed payout can be retried or handed to a person, never silently dropped", () => {
     expect(eventsFrom(payoutMachine, "FAILED")).toEqual(["retry", "give_up"]);
     expect(isTerminal(payoutMachine, "FAILED")).toBe(false);

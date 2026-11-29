@@ -218,12 +218,20 @@ describe("who may do what", () => {
     expect((await call("GET", "/v1/staff/deals/nope/agreement", { staff: "staff_2:support" })).status).toBe(404);
   });
 
-  it("only finance and administrators can pause payouts or approve one", async () => {
-    const pause = (staff: string, paused: unknown) => call("PUT", "/v1/staff/switches/payouts-paused", { staff, body: { paused } });
+  it("only finance and administrators can pause payouts or approve one, each with an idempotency key", async () => {
+    const pause = (staff: string, paused: unknown, k: string | null = key()) =>
+      call("PUT", "/v1/staff/switches/payouts-paused", { staff, body: { paused }, ...(k === null ? {} : { key: k }) });
     expect((await pause("staff_2:support", true)).status).toBe(403);
     expect((await pause("staff_1:finance", true)).body).toEqual({ paused: true });
     expect((await pause("staff_3:administrator", false)).body).toEqual({ paused: false });
     expect((await pause("staff_1:finance", "yes")).status).toBe(400);
+    expect((await pause("staff_1:finance", true, null)).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+    // The same request twice is recorded once.
+    const once = key();
+    const events = async () => (await db.app.query("SELECT count(*)::int AS n FROM app.switch_events WHERE changed_by = 'staff_5'")).rows[0].n;
+    expect((await pause("staff_5:finance", false, once)).status).toBe(200);
+    const repeat = await pause("staff_5:finance", false, once);
+    expect([repeat.status, repeat.headers["idempotent-replayed"], await events()]).toEqual([200, "true", 1]);
 
     // A payout over the approval threshold waits for a person.
     const { dealId, buyer, seller } = await agreedOverHttp({ price: { amount: "15000000", currency: "ETB" } });
@@ -237,18 +245,68 @@ describe("who may do what", () => {
     expect(payout.rows[0].state).toBe("AWAITING_APPROVAL");
 
     const url = `/v1/staff/payouts/${payout.rows[0].id}/approve`;
-    expect((await call("POST", url, { staff: "staff_4:compliance" })).status).toBe(403);
-    expect((await call("POST", url, { staff: "staff_1:finance" })).body).toEqual({ payoutId: payout.rows[0].id, state: "APPROVED" });
-    const twice = await call("POST", url, { staff: "staff_1:finance" });
+    expect((await call("POST", url, { staff: "staff_4:compliance", key: key() })).status).toBe(403);
+    expect((await call("POST", url, { staff: "staff_1:finance" })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+    expect((await call("POST", url, { staff: "staff_1:finance", key: key() })).body).toEqual({ payoutId: payout.rows[0].id, state: "APPROVED" });
+    const twice = await call("POST", url, { staff: "staff_1:finance", key: key() });
     expect([twice.status, twice.body.code, twice.body.state]).toEqual([409, "WRONG_PAYOUT_STATE", "APPROVED"]);
+  });
+
+  it("only finance and administrators can requeue a payout or refund, with a reason from the list", async () => {
+    const { dealId, buyer, seller } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    await call("POST", `/v1/deals/${dealId}/deliver`, { user: seller, key: key() });
+    await call("POST", `/v1/deals/${dealId}/accept-delivery`, { user: buyer, key: key() });
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [dealId])).rows[0].id as string;
+    const url = `/v1/staff/payouts/${payoutId}/requeue`;
+    const requeue = (staff: string, body: unknown, k: string | null = key()) => call("POST", url, { staff, body, ...(k === null ? {} : { key: k }) });
+
+    expect((await requeue("staff_2:support", { reason: "DESTINATION_FIXED" })).status).toBe(403);
+    expect((await requeue("staff_1:finance", { reason: "DESTINATION_FIXED" }, null)).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+    expect((await requeue("staff_1:finance", { reason: "because I said so" })).status).toBe(400);
+    expect((await requeue("staff_1:finance", { reason: "DESTINATION_FIXED", note: "x" })).status).toBe(400);
+    // Only a payout waiting for a person can be requeued.
+    const early = await requeue("staff_1:finance", { reason: "DESTINATION_FIXED" });
+    expect([early.status, early.body.code, early.body.state]).toEqual([409, "WRONG_PAYOUT_STATE", "QUEUED"]);
+    expect(
+      (await call("POST", `/v1/staff/payouts/${crypto.randomUUID()}/requeue`, { staff: "staff_1:finance", key: key(), body: { reason: "DESTINATION_FIXED" } }))
+        .status,
+    ).toBe(404);
+
+    await db.owner.query("UPDATE app.payouts SET state = 'NEEDS_ATTENTION', attention = 'NO_DESTINATION' WHERE id = $1", [payoutId]);
+    const done = await requeue("staff_3:administrator", { reason: "DESTINATION_FIXED" });
+    expect([done.status, done.body]).toEqual([200, { payoutId, state: "QUEUED" }]);
+
+    const refund = await call("POST", `/v1/staff/refunds/${crypto.randomUUID()}/requeue`, {
+      staff: "staff_1:finance",
+      key: key(),
+      body: { reason: "BALANCE_TOPPED_UP" },
+    });
+    expect(refund.status).toBe(404);
+    expect(
+      (
+        await call("POST", `/v1/staff/refunds/${crypto.randomUUID()}/requeue`, {
+          staff: "staff_4:compliance",
+          key: key(),
+          body: { reason: "BALANCE_TOPPED_UP" },
+        })
+      ).status,
+    ).toBe(403);
   });
 
   it("the permission table matches the staff roles document", () => {
     expect(STAFF_PERMISSIONS["payout.approve"]).toEqual(["administrator", "finance"]);
     expect(STAFF_PERMISSIONS["payouts.pause"]).toEqual(["administrator", "finance"]);
+    expect(STAFF_PERMISSIONS["payout.requeue"]).toEqual(["administrator", "finance"]);
+    expect(STAFF_PERMISSIONS["refund.requeue"]).toEqual(["administrator", "finance"]);
     expect(allowed({ staffId: "s", role: "dispute_handler" }, "agreement.read")).toBe(true);
     expect(allowed({ staffId: "s", role: "identity_reviewer" }, "agreement.read")).toBe(false);
     for (const route of routes) expect(route.access === "staff").toBe(route.permission !== undefined);
+    // Every staff action that changes something takes an idempotency key.
+    for (const route of routes) if (route.access === "staff" && route.method !== "GET") expect(route.idempotent).toBe(true);
   });
 
   it("the test sign-in can never be used with real money", () => {

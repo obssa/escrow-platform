@@ -402,8 +402,9 @@ describe("reviews of #22 and #24: one worker at a time sends a refund, a slow on
       }),
     });
     expect(await sendRefund(slow, refundId)).toBe("submitted");
-    expect(resend).toBe("refused");
-    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: "RESEND_REFUSED_INSUFFICIENT_BALANCE" });
+    // The first request had no answer yet, so the refusal proves nothing: the send waits and is tried again.
+    expect(resend).toBe("in_flight");
+    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: null });
     expect(await owedBack(paymentId)).toBe(0n);
     sim.processOutgoing();
     expect(await settleRefund(context(), refundId)).toBe("confirmed");
@@ -484,5 +485,21 @@ describe("reviews of #22 and #24: one worker at a time sends a refund, a slow on
         ])
       ).rows,
     ).toHaveLength(1);
+  });
+});
+
+describe("review of #26: a refused refund is never booked too early, and never left standing", () => {
+  it("a first request that never arrived, then a refused resend: it waits, then the failure is booked", async () => {
+    const { paymentId, refundId } = await unmatched();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    const refusing = context({ provider: providerLike({ createRefund: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })) }) });
+    expect(await sendRefund(refusing, refundId)).toBe("in_flight");
+    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: null });
+    await db.owner.query("UPDATE app.refunds SET unanswered_at = now() - interval '3 minutes' WHERE id = $1", [refundId]);
+    expect(await sendRefund(refusing, refundId)).toBe("refused");
+    expect(await refundOf(paymentId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "PROVIDER_INSUFFICIENT_BALANCE" });
+    expect(await owedBack(paymentId)).toBe(PAID);
+    expect((await checkLedger(db.app)).ok).toBe(true);
   });
 });

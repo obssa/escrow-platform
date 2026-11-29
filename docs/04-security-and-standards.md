@@ -87,6 +87,8 @@ Claim tags ([Confirmed], [Verify], [Counsel]) are defined in `01-system-overview
 | Staff and roles              | Act           | —       | —                 | —               | —       | —          |
 | Audit log                    | View          | —       | —                 | —               | —       | View       |
 
+Requeueing a payout or refund that waits for a person is part of "Payouts and the pause switch": administrator and finance, with a reason code and an idempotency key. It never skips an approval the payout needed.
+
 Rules that hold for every role, including Administrator:
 
 - Nobody can approve an action they created.
