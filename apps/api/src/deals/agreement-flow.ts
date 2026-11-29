@@ -146,6 +146,16 @@ export type DealView = {
     readonly negotiationEndsAt: number;
     /** The offer waiting for an answer, if any. */
     readonly offer: { readonly id: string; readonly kind: string; readonly madeBy: Side; readonly madeAt: number } | null;
+    /** A case handler's decision, if one was made: what, on what, why, and until when it may be appealed. */
+    readonly decision: {
+      readonly outcome: string;
+      readonly about: { readonly point: number } | { readonly term: string };
+      readonly reason: string;
+      readonly note: string;
+      readonly appealUntil: number;
+    } | null;
+    /** An appeal against it, and the final decision once made. */
+    readonly appeal: { readonly by: Side; readonly at: number; readonly finalOutcome: string | null } | null;
   } | null;
 };
 
@@ -215,7 +225,8 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
   ]);
   const request = deal.state === "ACTIVE" ? (asked.rows[0] as { id: string; asked_by: Side; asked_at: string } | undefined) : undefined;
   const disputes = await tx.query(
-    `SELECT id, state, opened_by, reason, terms_version, point_index, term, statement, ${MS("negotiation_ends_at")} AS ends
+    `SELECT id, state, opened_by, reason, terms_version, point_index, term, statement, ${MS("negotiation_ends_at")} AS ends,
+            outcome, deciding_point, deciding_term, decision_reason, decision_note, ${MS("appeal_until")} AS appeal_until
        FROM app.disputes WHERE deal_id = $1 ORDER BY id DESC LIMIT 1`,
     [deal.id],
   );
@@ -227,6 +238,12 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
         reason: string;
         terms_version: number;
         point_index: number | null;
+        outcome: string | null;
+        deciding_point: number | null;
+        deciding_term: string | null;
+        decision_reason: string | null;
+        decision_note: string | null;
+        appeal_until: string | null;
         term: string | null;
         statement: string;
         ends: string;
@@ -243,6 +260,11 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
       : await tx.query(`SELECT id, kind, made_by, ${MS("created_at")} AS made_at FROM app.dispute_offers WHERE dispute_id = $1 AND state = 'OPEN'`, [
           dispute.id,
         ]);
+  const appeals =
+    dispute === undefined
+      ? { rows: [] }
+      : await tx.query(`SELECT appealed_by, ${MS("created_at")} AS at, final_outcome FROM app.dispute_appeals WHERE dispute_id = $1`, [dispute.id]);
+  const appeal = appeals.rows[0] as { appealed_by: Side; at: string; final_outcome: string | null } | undefined;
   const offer = offers.rows[0] as { id: string; kind: string; made_by: Side; made_at: string } | undefined;
   const side = (record: Agreement["buyer"]): SideView => ({ confirmed: record.confirmed, accepted: record.acceptedVersion === deal.agreement.version });
 
@@ -280,6 +302,17 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
             statement: dispute.statement,
             negotiationEndsAt: Number(dispute.ends),
             offer: offer === undefined ? null : { id: offer.id, kind: offer.kind, madeBy: offer.made_by, madeAt: Number(offer.made_at) },
+            decision:
+              dispute.outcome === null
+                ? null
+                : {
+                    outcome: dispute.outcome,
+                    about: dispute.deciding_point === null ? { term: dispute.deciding_term as string } : { point: dispute.deciding_point },
+                    reason: dispute.decision_reason as string,
+                    note: dispute.decision_note as string,
+                    appealUntil: Number(dispute.appeal_until),
+                  },
+            appeal: appeal === undefined ? null : { by: appeal.appealed_by, at: Number(appeal.at), finalOutcome: appeal.final_outcome },
           },
   };
 }

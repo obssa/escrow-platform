@@ -213,6 +213,7 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/deals/{id}/cancel-requests/{rid}/answer`   | The other party        | Agree (the buyer is refunded) or decline                                 |
 | `POST /v1/deals/{id}/cancel-requests/{rid}/withdraw` | The party who asked    | Take the request back                                                    |
 | `POST /v1/deals/{id}/disputes`                       | A party                | Open a dispute about one agreed point or term; the money freezes         |
+| `POST /v1/deals/{id}/disputes/appeal`                | A party                | Appeal a case handler's decision before the appeal time ends             |
 | `POST /v1/deals/{id}/dispute-offers`                 | A party in the dispute | Offer to release or refund everything; replaces any open offer           |
 | `POST /v1/deals/{id}/dispute-offers/{oid}/answer`    | The other party        | Accept (carried out at once) or decline                                  |
 | `POST /v1/deals/{id}/dispute-offers/{oid}/withdraw`  | The party who made it  | Take the offer back                                                      |
@@ -224,6 +225,7 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/webhooks/providers/{code}`                 | A payment provider     | Callback; the signature is checked on the raw body                       |
 | `GET /v1/staff/deals/{id}/agreement`                 | Staff with the role    | The full record of how a deal was agreed                                 |
 | `POST /v1/staff/disputes/{id}/decide`                | Staff with the role    | Decide a dispute in review: release or refund, what decides it, and why  |
+| `POST /v1/staff/disputes/{id}/final`                 | Staff with the role    | Decide an appeal (another case handler); carried out at once             |
 | `POST /v1/staff/payouts/{id}/approve`                | Staff with the role    | Approve a payout that is waiting for a person                            |
 | `PUT /v1/staff/switches/payouts-paused`              | Staff with the role    | Pause or resume all payouts                                              |
 | `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role    | Send a payout again after fixing what stopped it                         |

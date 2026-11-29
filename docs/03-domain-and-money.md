@@ -427,6 +427,8 @@ Each automatic choice is made by a pure function of its inputs and one rule set.
 | `dispute_offer`      | Both sides accepted an offer: is it still in time, on frozen money, and how much goes back?                  | allow, deny                  |
 | `dispute_case`       | May this case be decided now, and until when may it be appealed?                                             | allow, deny                  |
 | `dispute_carry_out`  | Is a decided case past its appeal time, its money still frozen?                                              | allow, deny                  |
+| `dispute_appeal`     | May this side appeal the decision now?                                                                       | allow, deny                  |
+| `dispute_final`      | May this case handler decide the appeal (another person, frozen money)?                                      | allow, deny                  |
 
 A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
 
@@ -519,7 +521,16 @@ The code is `apps/api/src/deals/case-flow.ts`; the decisions are `decideCase` an
 1. When the time to agree ends without an accepted offer, the worker (in its polling rounds) sends the dispute to review (`IN_REVIEW`); an open offer lapses, and a message is queued for a case handler.
 2. The case handler records the outcome (release or refund), exactly one agreed point or term that decides it, a reason from the template (not delivered, not as agreed, as agreed, no evidence, other) and a note both sides will read. The dispute is `DECIDED`; the decision record (`dispute_case`) keeps who decided what, on what, with the checks that allowed it, and the dispute's history has the case handler's id.
 3. The money stays frozen until the decision can no longer be appealed (rule set: `dispute.appealAllowed`, `dispute.appealHours`, 48 in the placeholder). Then the worker carries it out by the same steps as an accepted offer (release: unfreeze and release as usual; refund: the shared holding refund), records `dispute_carry_out`, and closes the dispute. A rule set with no appeal has it carried out at once.
-4. Not built yet: the appeal itself and its final decision (next), the case screen with the agreement first (step 8, back office), evidence files. Two-person checking of large decisions needs a second person on staff (section 9).
+4. Not built yet: the case screen with the agreement first (step 8, back office), evidence files, and referral to arbitration or court. Two-person checking of large decisions needs a second person on staff (section 9).
+
+### 8.4 Appeals (built)
+
+The code is `apps/api/src/deals/case-flow.ts`; the decisions are `decideAppeal` and `decideFinal`. Endpoints: `POST /v1/deals/{id}/disputes/appeal` (`{ "statement": "…" }`) and `POST /v1/staff/disputes/{id}/final` (permission `dispute.decide`).
+
+1. Before the appeal time ends, and where the rule set allows appeals, either side may appeal a case handler's decision, in their own words. The dispute is `APPEALED`; the decision is not carried out, and the money stays frozen.
+2. A case handler other than the one who decided first makes the final decision (`SAME_PERSON` otherwise), recorded like the first: outcome, what decides it, why. It is carried out at once by the same steps (`settleFrozenMoney`), and the dispute closes. There is no second appeal.
+3. While one person runs the platform, an appeal waits for a second case handler: the money stays frozen until there is one. This is deliberate: a second look by the same person is not a second look. It is listed for the owner with the other two-person rules (section 9).
+4. The deal shows both sides the decision (outcome, what decides it, the reason and note, until when it may be appealed) and any appeal.
 
 ## 9. Running safely with one operator
 

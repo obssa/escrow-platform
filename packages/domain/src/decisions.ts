@@ -487,6 +487,47 @@ export function decideCarryOut(rules: RuleSet, inputs: CarryOutInputs): Decision
   return { kind: "dispute_carry_out", ruleSetVersion: rules.version, outcome: reasons.length === 0 ? "allow" : "deny", reasons, inputs };
 }
 
+/* ---- One side appeals a case handler's decision. Who decides it finally? ---- */
+
+export interface AppealInputs {
+  readonly dispute: DisputeState;
+  readonly now: number;
+  readonly appealUntil: number;
+}
+
+export type AppealReason = "APPEALS_NOT_ALLOWED" | "NOT_APPEALABLE" | "APPEAL_TIME_OVER";
+
+/**
+ * Either side may appeal a case handler's decision before its appeal time ends, where the rule set allows appeals
+ * (docs/03, section 8). The decision is then not carried out; a different case handler decides finally.
+ */
+export function decideAppeal(rules: RuleSet, inputs: AppealInputs): Decision<"dispute_appeal", AppealInputs, AppealReason> {
+  const reasons: AppealReason[] = [];
+  if (!rules.dispute.appealAllowed) reasons.push("APPEALS_NOT_ALLOWED");
+  if (inputs.dispute !== "DECIDED") reasons.push("NOT_APPEALABLE");
+  if (inputs.now >= inputs.appealUntil) reasons.push("APPEAL_TIME_OVER");
+  return { kind: "dispute_appeal", ruleSetVersion: rules.version, outcome: reasons.length === 0 ? "allow" : "deny", reasons, inputs };
+}
+
+export interface FinalInputs {
+  readonly dispute: DisputeState;
+  readonly holdings: readonly HoldingState[];
+  /** Who made the decision appealed against, and who is deciding now. */
+  readonly firstDecidedBy: string;
+  readonly decidedBy: string;
+}
+
+export type FinalReason = "NOT_APPEALED" | "MONEY_NOT_FROZEN" | "SAME_PERSON";
+
+/** An appeal is decided by a case handler other than the one who made the decision appealed against. It is final. */
+export function decideFinal(rules: RuleSet, inputs: FinalInputs): Decision<"dispute_final", FinalInputs, FinalReason> {
+  const reasons: FinalReason[] = [];
+  if (inputs.dispute !== "APPEALED") reasons.push("NOT_APPEALED");
+  if (inputs.holdings.length === 0 || inputs.holdings.some((holding) => holding !== "FROZEN")) reasons.push("MONEY_NOT_FROZEN");
+  if (inputs.firstDecidedBy === inputs.decidedBy) reasons.push("SAME_PERSON");
+  return { kind: "dispute_final", ruleSetVersion: rules.version, outcome: reasons.length === 0 ? "allow" : "deny", reasons, inputs };
+}
+
 /* ---- Both sides agree to cancel a paid deal. How much goes back? ---- */
 
 export interface MutualCancelInputs {

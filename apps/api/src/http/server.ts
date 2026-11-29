@@ -4,7 +4,7 @@ import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
-import { decideDispute } from "../deals/case-flow.js";
+import { appealDispute, decideAppealFinally, decideDispute } from "../deals/case-flow.js";
 import { openDispute } from "../deals/dispute-flow.js";
 import { answerOffer, makeOffer, withdrawOffer } from "../deals/dispute-offer-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
@@ -24,6 +24,7 @@ import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
 import {
+  appealBody,
   cancelAnswerBody,
   changeTermsBody,
   decideBody,
@@ -294,6 +295,22 @@ export const routes: readonly Route[] = [
   },
   {
     method: "POST",
+    path: "/v1/deals/:id/disputes/appeal",
+    summary: "Either side appeals a case handler's decision before its appeal time ends. Another case handler decides finally.",
+    access: "user",
+    idempotent: true,
+    body: appealBody,
+    handle: async (call) =>
+      answer(
+        await appealDispute(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          dealId: id(call),
+          statement: (call.body as z.infer<typeof appealBody>).statement,
+        }),
+      ),
+  },
+  {
+    method: "POST",
     path: "/v1/deals/:id/payments",
     summary: "Start or continue paying for an agreed deal. Safe to repeat: a deal has one open payment at a time.",
     access: "user",
@@ -398,6 +415,28 @@ export const routes: readonly Route[] = [
       const body = call.body as z.infer<typeof decideBody>;
       return answer(
         await decideDispute(call.ctx, call.staff.staffId, {
+          idempotencyKey: call.idempotencyKey,
+          disputeId: id(call),
+          outcome: body.outcome,
+          deciding: body.point === undefined ? { term: body.term as NonNullable<typeof body.term> } : { point: body.point },
+          reason: body.reason,
+          note: body.note,
+        }),
+      );
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/disputes/:id/final",
+    summary: "A case handler other than the one who decided first decides an appeal. Final: carried out at once.",
+    access: "staff",
+    permission: "dispute.decide",
+    idempotent: true,
+    body: decideBody,
+    handle: async (call) => {
+      const body = call.body as z.infer<typeof decideBody>;
+      return answer(
+        await decideAppealFinally(call.ctx, call.staff.staffId, {
           idempotencyKey: call.idempotencyKey,
           disputeId: id(call),
           outcome: body.outcome,
