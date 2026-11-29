@@ -66,6 +66,9 @@ export const disputeBody = z
   .strict()
   .refine((body) => (body.point === undefined) !== (body.term === undefined), "name exactly one agreed point or term");
 
+/** A staff member marks a work item handled, saying what they did. */
+export const handledBody = z.object({ note: z.string().trim().min(1).max(2000) }).strict();
+
 /** An appeal against a case handler's decision, in the appellant's words. */
 export const appealBody = z.object({ statement: z.string().trim().min(1).max(2000) }).strict();
 

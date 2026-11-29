@@ -21,6 +21,8 @@ export interface Staff {
 export const STAFF_PERMISSIONS = {
   /** Read how a deal was agreed, when handling a case. */
   "agreement.read": ["administrator", "support", "dispute_handler", "compliance"],
+  /** See the work queue, and mark an item handled. Each role sees only the items it handles (backoffice/work.ts). */
+  "work.handle": ["administrator", "support", "identity_reviewer", "dispute_handler", "finance", "compliance"],
   /** Approve a payout that is waiting for a person. */
   "payout.approve": ["administrator", "finance"],
   /** Stop or allow all payouts. */
