@@ -54,3 +54,4 @@ Take this list to each provider you speak to. The answers set real limits in the
 ## 8. Added 29 Nov 2026
 
 29. If we send a refund or a transfer again with the same reference (because your answer to the first request was lost), do you treat it as the same refund or transfer, and never make it twice? Does your status call show a refund or transfer as soon as it has been accepted?
+30. Once you have reported a refund or transfer as failed, can a new request with the same reference ever make a new one? Or does the same reference always return that failure?
