@@ -49,6 +49,78 @@ export interface DealView {
   readonly cancelRequest: { readonly id: string; readonly askedBy: "buyer" | "seller"; readonly askedAt: number } | null;
   /** Money going back to the buyer for this deal, and whether all of it has been returned. */
   readonly moneyBack: { readonly amount: MoneyView; readonly returned: boolean } | null;
+  /** The deal's latest dispute, if any. */
+  readonly dispute: DisputeView | null;
+}
+
+export type About = { readonly point: number } | { readonly term: string };
+
+export interface DisputeView {
+  readonly id: string;
+  readonly state: string;
+  readonly openedBy: "buyer" | "seller";
+  readonly reason: string;
+  readonly termsVersion: number;
+  readonly about: About;
+  readonly statement: string;
+  readonly negotiationEndsAt: number;
+  readonly offer: { readonly id: string; readonly kind: "RELEASE" | "REFUND"; readonly madeBy: "buyer" | "seller"; readonly madeAt: number } | null;
+  readonly decision: {
+    readonly outcome: "RELEASE" | "REFUND";
+    readonly about: About;
+    readonly reason: string;
+    readonly note: string;
+    readonly appealUntil: number;
+  } | null;
+  readonly appeal: { readonly by: "buyer" | "seller"; readonly at: number; readonly finalOutcome: string | null } | null;
+}
+
+/** The reasons each side may give for a dispute (docs/03, section 8.1). */
+export const DISPUTE_REASONS: Readonly<Record<"buyer" | "seller", readonly { readonly code: string; readonly label: string }[]>> = {
+  buyer: [
+    { code: "NOT_DELIVERED", label: "It was not delivered" },
+    { code: "NOT_AS_DESCRIBED", label: "It is not as described" },
+    { code: "DAMAGED", label: "It arrived damaged" },
+    { code: "NOT_WORKING", label: "It does not work" },
+    { code: "OTHER", label: "Something else" },
+  ],
+  seller: [
+    { code: "BUYER_NOT_CONFIRMING", label: "The buyer has the item but will not confirm it" },
+    { code: "OTHER", label: "Something else" },
+  ],
+};
+
+export const DISPUTE_REASON_LABEL: Readonly<Record<string, string>> = Object.fromEntries(
+  [...DISPUTE_REASONS.buyer, ...DISPUTE_REASONS.seller].map((reason) => [reason.code, reason.label]),
+);
+
+/** The terms a dispute or a decision can be about, besides the acceptance points. */
+export const DISPUTE_TERM_LABEL: Readonly<Record<string, string>> = {
+  item: "What is sold",
+  condition: "Its condition",
+  included: "What comes with it",
+  delivery: "The delivery",
+};
+
+export const DECISION_REASON_LABEL: Readonly<Record<string, string>> = {
+  NOT_DELIVERED: "It was not delivered as agreed",
+  NOT_AS_AGREED: "It is not as agreed",
+  AS_AGREED: "It is as agreed",
+  NO_EVIDENCE: "There is no evidence for the complaint",
+  OTHER: "Other reasons, in the note",
+};
+
+/** What a dispute or decision is about, in the words of the agreed terms. */
+export function aboutText(deal: DealView, about: About): string {
+  if ("point" in about) return `Agreed point ${about.point + 1}: ${deal.terms.document.acceptancePoints[about.point] ?? "(not in these terms)"}`;
+  return DISPUTE_TERM_LABEL[about.term] ?? about.term;
+}
+
+/** An outcome in plain words, with the amount. */
+export function outcomeText(deal: DealView, outcome: string): string {
+  return outcome === "REFUND"
+    ? `Everything held (${birr(deal.terms.quote.buyerPays)}) goes back to the buyer`
+    : `The money is released to the seller (${birr(deal.terms.quote.sellerReceives)} after the fee)`;
 }
 
 export const CATEGORY_LABEL: Readonly<Record<string, string>> = {

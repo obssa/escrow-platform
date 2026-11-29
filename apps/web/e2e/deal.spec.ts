@@ -57,7 +57,7 @@ async function paidDeal(browser: Browser, delivery?: string) {
   await buyer.getByRole("button", { name: "Pay now (test)" }).click();
   await expect(chip(buyer)).toHaveText("Money held", { timeout: 20_000 });
   await seller.reload();
-  return { buyer, seller, deal };
+  return { buyer, seller, deal, buyerName, sellerName };
 }
 
 test("a deal from proposal to the seller being paid", async ({ browser }) => {
@@ -278,4 +278,43 @@ test("pages fit a phone screen and have one main heading", async ({ browser }) =
     const overflow = await seller.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
   }
+});
+
+test("a problem is reported about an agreed point, the money freezes, and an accepted offer settles it", async ({ browser }, info) => {
+  const shot = async (page: Page, file: string) => {
+    if (process.env["SHOTS"] === "1") await page.screenshot({ path: `test-results/shots/${info.project.name}/${file}.png`, fullPage: true });
+  };
+  const { seller, deal, buyerName } = await paidDeal(browser, "Sent by courier or post");
+  // The buyer reports the problem with JavaScript turned off: the form works all the same.
+  const buyer = await personIn(browser, buyerName, false);
+  await buyer.goto(deal);
+  await buyer.getByText("Report a problem").click();
+  await buyer.getByLabel("What went wrong").selectOption({ label: "It was not delivered" });
+  await buyer.getByLabel("The delivery").check();
+  await buyer.getByLabel("What happened").fill("Nothing arrived by the agreed date.");
+  await shot(buyer, "12-report-problem");
+  await buyer.getByRole("button", { name: "Open a dispute and freeze the money" }).click();
+  await expect(chip(buyer)).toHaveText("Problem reported, money frozen");
+  await expect(buyer.getByRole("heading", { name: "The dispute" })).toBeVisible();
+  await expect(buyer.locator(".statement")).toHaveText("Nothing arrived by the agreed date.");
+  // Nothing that releases money is offered any more.
+  await expect(buyer.getByText("Report a problem")).toHaveCount(0);
+  await expect(buyer.getByRole("heading", { name: "Progress" })).toHaveCount(0);
+
+  // The seller proposes a refund; the buyer accepts it.
+  await seller.reload();
+  await expect(seller.getByText("It was not delivered")).toBeVisible();
+  await expect(seller.getByRole("button", { name: "I have delivered it" })).toHaveCount(0);
+  await seller.getByRole("button", { name: "Refund everything to the buyer" }).click();
+  await expect(seller.getByRole("heading", { name: "You offered" })).toBeVisible();
+  await shot(seller, "13-offer-made-seller");
+  await buyer.reload();
+  await expect(buyer.getByRole("heading", { name: "The seller offers" })).toBeVisible();
+  await shot(buyer, "14-offer-to-answer-buyer");
+  await buyer.getByRole("button", { name: "Accept this offer" }).click();
+  await expect(chip(buyer)).toHaveText("Cancelled");
+  await expect(buyer.getByRole("heading", { name: "The dispute, settled" })).toBeVisible();
+  await expect(buyer.getByText("as both sides agreed")).toBeVisible();
+  await expect(buyer.locator(".where")).toHaveText(/Being returned to the buyer|Returned to the buyer/);
+  await shot(buyer, "15-settled-buyer");
 });

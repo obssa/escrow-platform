@@ -2,7 +2,21 @@ import { randomUUID } from "node:crypto";
 import { useEffect } from "react";
 import { data, Form, Link, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
 import { api } from "../lib/api.server.js";
-import { DELIVERY_LABEL, type DealView, FEE_PAYER_LABEL, plainWords, RETURN_LABEL, STEPS, stepOf } from "../lib/deal.js";
+import {
+  aboutText,
+  DECISION_REASON_LABEL,
+  DELIVERY_LABEL,
+  type DealView,
+  DISPUTE_REASON_LABEL,
+  DISPUTE_REASONS,
+  DISPUTE_TERM_LABEL,
+  FEE_PAYER_LABEL,
+  outcomeText,
+  plainWords,
+  RETURN_LABEL,
+  STEPS,
+  stepOf,
+} from "../lib/deal.js";
 import { birr, bothCalendars, KEY_POINT_TEXT, problemMessage, status } from "../lib/format.js";
 import { requireUser } from "../lib/session.server.js";
 
@@ -29,6 +43,11 @@ const FORMS = [
   "askCancel",
   "answerCancel",
   "withdrawCancel",
+  "openDispute",
+  "offer",
+  "answerOffer",
+  "withdrawOffer",
+  "appeal",
 ] as const;
 
 export async function loader({ request, params }: { request: Request; params: { id?: string } }) {
@@ -98,6 +117,29 @@ export async function action({ request, params }: { request: Request; params: { 
       result = await call(`/v1/deals/${id}/cancel-requests/${encodeURIComponent(String(form.get("requestId") ?? ""))}/answer`, {
         agree: form.get("agree") === "yes",
       });
+      break;
+    case "openDispute": {
+      // "point:N" or "term:name", from the list of what the dispute can be about.
+      const [kind, value] = String(form.get("about") ?? "").split(":");
+      const about = kind === "point" ? { point: Number(value) } : { term: value };
+      result = await call(`/v1/deals/${id}/disputes`, { reason: String(form.get("reason") ?? ""), statement: String(form.get("statement") ?? ""), ...about });
+      if (!result.ok && result.problem.status === 400) return { error: "Choose a reason and what it is about, and say what happened." };
+      break;
+    }
+    case "offer":
+      result = await call(`/v1/deals/${id}/dispute-offers`, { kind: String(form.get("kind") ?? "") });
+      break;
+    case "answerOffer":
+      result = await call(`/v1/deals/${id}/dispute-offers/${encodeURIComponent(String(form.get("offerId") ?? ""))}/answer`, {
+        accept: form.get("accept") === "yes",
+      });
+      break;
+    case "withdrawOffer":
+      result = await call(`/v1/deals/${id}/dispute-offers/${encodeURIComponent(String(form.get("offerId") ?? ""))}/withdraw`);
+      break;
+    case "appeal":
+      result = await call(`/v1/deals/${id}/disputes/appeal`, { statement: String(form.get("statement") ?? "") });
+      if (!result.ok && result.problem.status === 400) return { error: "Say why you appeal the decision." };
       break;
     case "withdrawCancel":
       result = await call(`/v1/deals/${id}/cancel-requests/${encodeURIComponent(String(form.get("requestId") ?? ""))}/withdraw`);
@@ -210,6 +252,27 @@ function Next({ deal }: { readonly deal: DealView }) {
       return <p>The money is released to the seller and on its way.</p>;
     case "COMPLETED":
       return <p>Done. The seller has been paid.</p>;
+    case "DISPUTED":
+      switch (deal.dispute?.state) {
+        case "NEGOTIATING":
+          return (
+            <p>
+              The money is frozen. You can agree an outcome together until <When at={deal.dispute.negotiationEndsAt} />; after that a case handler decides.
+            </p>
+          );
+        case "IN_REVIEW":
+          return <p>The money is frozen. A case handler is deciding, using the agreed terms and what you both said.</p>;
+        case "DECIDED":
+          return (
+            <p>
+              A case handler has decided. Either side can appeal until <When at={deal.dispute.decision?.appealUntil ?? 0} />; then the decision is carried out.
+            </p>
+          );
+        case "APPEALED":
+          return <p>The decision was appealed. Another case handler decides finally; the money stays frozen until then.</p>;
+        default:
+          return <p>The money is frozen while the problem is settled.</p>;
+      }
     case "CANCELLED":
     case "EXPIRED": {
       const ended = deal.state === "CANCELLED" ? "The deal is cancelled." : "The deal expired.";
@@ -305,6 +368,8 @@ export default function DealPage() {
           <span>{result.error}</span>
         </div>
       ) : null}
+
+      {deal.dispute !== null && (deal.state === "DISPUTED" || deal.dispute.state === "CLOSED") ? <DisputeCard deal={deal} keys={keys} busy={busy} /> : null}
 
       {/* The other side asked to cancel: a decision for this person, so it comes first. */}
       {theyAsked ? (
@@ -571,7 +636,8 @@ export default function DealPage() {
       ) : null}
 
       {/* A deal that ended without going through: the steps would only mislead. */}
-      {ended ? null : (
+      {/* While the money is frozen the steps stand still; once settled, the deal says where it ended. */}
+      {ended || deal.state === "DISPUTED" ? null : (
         <section className="card" aria-labelledby="progress-heading">
           <h2 id="progress-heading">Progress</h2>
           <ol className="timeline">
@@ -583,6 +649,9 @@ export default function DealPage() {
           </ol>
         </section>
       )}
+
+      {/* Reporting a problem freezes the money: never the main action, and it says so first. */}
+      {canReport(deal) ? <ReportProblem deal={deal} keyValue={keys.openDispute} busy={busy} /> : null}
 
       {/* Cancelling is never the main action: folded away until asked for. */}
       {deal.state === "PROPOSED" || deal.state === "AGREED" ? (
@@ -619,5 +688,203 @@ export default function DealPage() {
         </details>
       ) : null}
     </main>
+  );
+}
+
+/** Whether this side may report a problem now. The API decides; this only keeps the form away where it would be refused. */
+function canReport(deal: DealView): boolean {
+  if (deal.dispute !== null && deal.dispute.state !== "CLOSED" && deal.dispute.state !== "WITHDRAWN") return false;
+  if (["ACTIVE", "DELIVERED", "RETURNING"].includes(deal.state)) return true;
+  // While checking, the buyer; after the checking time, where the money is not released by itself, either side.
+  return deal.state === "INSPECTING" && (deal.yourSide === "buyer" || (deal.inspectionEndsAt !== null && Date.now() >= deal.inspectionEndsAt));
+}
+
+function ReportProblem({ deal, keyValue, busy }: { readonly deal: DealView; readonly keyValue: string; readonly busy: boolean }) {
+  const points = deal.terms.document.acceptancePoints;
+  return (
+    <details className="card fold">
+      <summary>Report a problem</summary>
+      <p>
+        Reporting a problem opens a dispute about one of the agreed points. The money is frozen until you agree an outcome together or a case handler decides.
+        Use it only if talking to the other side has not worked.
+      </p>
+      <Form method="post" replace>
+        <input type="hidden" name="intent" value="openDispute" />
+        <input type="hidden" name="idempotencyKey" value={keyValue} />
+        <label className="field">
+          <span>What went wrong</span>
+          <select name="reason" required defaultValue="">
+            <option value="" disabled>
+              Choose one
+            </option>
+            {DISPUTE_REASONS[deal.yourSide].map((reason) => (
+              <option key={reason.code} value={reason.code}>
+                {reason.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <fieldset>
+          <legend>Which agreed point is it about?</legend>
+          {points.map((point, index) => (
+            <label key={point} className="choice">
+              <input type="radio" name="about" value={`point:${index}`} required />
+              <span>{point}</span>
+            </label>
+          ))}
+          {Object.entries(DISPUTE_TERM_LABEL).map(([term, label]) => (
+            <label key={term} className="choice">
+              <input type="radio" name="about" value={`term:${term}`} required />
+              <span>{label}</span>
+            </label>
+          ))}
+        </fieldset>
+        <label className="field">
+          <span>What happened</span>
+          <textarea name="statement" required maxLength={2000} />
+          <small>Both sides and the case handler will read this.</small>
+        </label>
+        <button type="submit" className="btn btn-block" disabled={busy}>
+          Open a dispute and freeze the money
+        </button>
+      </Form>
+    </details>
+  );
+}
+
+function DisputeCard({ deal, keys, busy }: { readonly deal: DealView; readonly keys: Record<string, string>; readonly busy: boolean }) {
+  const dispute = deal.dispute as NonNullable<DealView["dispute"]>;
+  const mine = dispute.openedBy === deal.yourSide;
+  const offer = dispute.offer;
+  const theirOffer = offer !== null && offer.madeBy !== deal.yourSide;
+  const appealOpen = dispute.state === "DECIDED" && dispute.decision !== null && Date.now() < dispute.decision.appealUntil;
+  return (
+    <section className="card" aria-labelledby="dispute-heading">
+      <h2 id="dispute-heading">{dispute.state === "CLOSED" ? "The dispute, settled" : "The dispute"}</h2>
+      <dl className="kv">
+        <div>
+          <dt>Opened by</dt>
+          <dd>{mine ? "You" : `The ${dispute.openedBy}`}</dd>
+        </div>
+        <div>
+          <dt>About</dt>
+          <dd>{aboutText(deal, dispute.about)}</dd>
+        </div>
+        <div>
+          <dt>Problem</dt>
+          <dd>{DISPUTE_REASON_LABEL[dispute.reason] ?? dispute.reason}</dd>
+        </div>
+      </dl>
+      <blockquote className="statement">{dispute.statement}</blockquote>
+      {dispute.state === "CLOSED" ? (
+        <p>
+          <strong>Settled:</strong> {outcomeText(deal, deal.state === "CANCELLED" ? "REFUND" : "RELEASE")}
+          {dispute.decision === null ? ", as both sides agreed." : "."}
+        </p>
+      ) : null}
+
+      {dispute.state === "NEGOTIATING" && offer !== null ? (
+        theirOffer ? (
+          <section className="offer" aria-labelledby="offer-heading">
+            <h3 id="offer-heading">The {offer.madeBy} offers</h3>
+            <p>{outcomeText(deal, offer.kind)}. Accepting settles the dispute at once.</p>
+            <div className="actions">
+              <Form method="post" replace>
+                <input type="hidden" name="intent" value="answerOffer" />
+                <input type="hidden" name="offerId" value={offer.id} />
+                <input type="hidden" name="accept" value="yes" />
+                <input type="hidden" name="idempotencyKey" value={`${keys.answerOffer}-yes`} />
+                <button type="submit" className="btn btn-block" disabled={busy}>
+                  Accept this offer
+                </button>
+              </Form>
+              <Form method="post" replace>
+                <input type="hidden" name="intent" value="answerOffer" />
+                <input type="hidden" name="offerId" value={offer.id} />
+                <input type="hidden" name="accept" value="no" />
+                <input type="hidden" name="idempotencyKey" value={`${keys.answerOffer}-no`} />
+                <button type="submit" className="btn btn-block" disabled={busy}>
+                  Decline
+                </button>
+              </Form>
+            </div>
+          </section>
+        ) : (
+          <div className="offer">
+            <h3>You offered</h3>
+            <p className="muted">{outcomeText(deal, offer.kind)}. Waiting for the other side to answer.</p>
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="withdrawOffer" />
+              <input type="hidden" name="offerId" value={offer.id} />
+              <input type="hidden" name="idempotencyKey" value={keys.withdrawOffer} />
+              <button type="submit" className="btn btn-block" disabled={busy}>
+                Withdraw my offer
+              </button>
+            </Form>
+          </div>
+        )
+      ) : null}
+
+      {dispute.state === "NEGOTIATING" ? (
+        <div className="offer">
+          <h3>{offer === null ? "Propose an outcome" : "Propose something else"}</h3>
+          <p className="muted">The other side can accept it, and then it is carried out at once. A new proposal replaces the open one.</p>
+          <div className="actions">
+            {(["REFUND", "RELEASE"] as const).map((kind) => (
+              <Form method="post" replace key={kind}>
+                <input type="hidden" name="intent" value="offer" />
+                <input type="hidden" name="kind" value={kind} />
+                <input type="hidden" name="idempotencyKey" value={`${keys.offer}-${kind}`} />
+                <button type="submit" className="btn btn-block" disabled={busy}>
+                  {kind === "REFUND" ? "Refund everything to the buyer" : "Release the money to the seller"}
+                </button>
+              </Form>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {dispute.decision !== null ? (
+        <div className="offer">
+          <h3>{dispute.appeal?.finalOutcome ? "First decision, appealed" : "The case handler's decision"}</h3>
+          <p>{outcomeText(deal, dispute.decision.outcome)}.</p>
+          <dl className="kv">
+            <div>
+              <dt>Decided on</dt>
+              <dd>{aboutText(deal, dispute.decision.about)}</dd>
+            </div>
+            <div>
+              <dt>Why</dt>
+              <dd>{DECISION_REASON_LABEL[dispute.decision.reason] ?? dispute.decision.reason}</dd>
+            </div>
+          </dl>
+          <blockquote className="statement">{dispute.decision.note}</blockquote>
+        </div>
+      ) : null}
+
+      {dispute.appeal !== null ? (
+        <p className="muted">
+          Appealed by {dispute.appeal.by === deal.yourSide ? "you" : `the ${dispute.appeal.by}`}.{" "}
+          {dispute.appeal.finalOutcome === null
+            ? "Another case handler decides finally."
+            : `Final decision: ${outcomeText(deal, dispute.appeal.finalOutcome)}.`}
+        </p>
+      ) : null}
+
+      {appealOpen ? (
+        <Form method="post" replace>
+          <input type="hidden" name="intent" value="appeal" />
+          <input type="hidden" name="idempotencyKey" value={keys.appeal} />
+          <label className="field">
+            <span>Appeal the decision</span>
+            <textarea name="statement" required maxLength={2000} />
+            <small>Another case handler will decide finally. There is no further appeal.</small>
+          </label>
+          <button type="submit" className="btn btn-block" disabled={busy}>
+            Appeal
+          </button>
+        </Form>
+      ) : null}
+    </section>
   );
 }
