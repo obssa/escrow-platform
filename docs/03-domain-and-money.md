@@ -213,7 +213,51 @@ Limits, fees and timers are data, not code. A **rule set** is a versioned, dated
 
 Actual limits by verification level are **[Counsel]**; the system ships with placeholders and refuses to go live until an operator has signed off a rule set.
 
-Changing a rule set: draft → preview against the last 30 days of deals (what would have changed) → activate with a start date → logged.
+Changing a rule set: draft → preview against the last 30 days of deals (what would have changed) → activate with a start date → logged. The preview is built with the back-office; the rest is in `packages/domain`.
+
+### 5.1 How the fee is worked out
+
+- The fee table is **graduated**. Each band's rate applies only to the part of the price inside that band, like income tax bands. A larger price therefore never has a smaller fee, and there is no jump at a band edge.
+- Each band's part is rounded half up to the santim, the parts are added, then the minimum and maximum are applied.
+- The terms say who pays: the buyer, the seller, or both. When both pay, each pays half, and an odd santim goes to the side the rule set names.
+- VAT is worked out on each side's own share of the fee, so each side's receipt is correct by itself. With a shared fee the two VAT amounts can differ by one santim from VAT on the whole fee. Whether this is the right invoice treatment is **[Counsel]**.
+- Always true, and proven by property tests over random fee tables: **what the buyer pays = what the seller receives + our fee + VAT**.
+- A deal whose fee and VAT would leave the seller nothing is refused. A rule set whose smallest deal has this problem is itself rejected.
+
+Example with the placeholder table (1.5% up to 100,000.00, 1% up to 1,000,000.00, 0.5% above; minimum 20.00; VAT 15%). These numbers are illustrations, not decided fees.
+
+| Price      | Who pays the fee | Fee      | VAT    | Buyer pays | Seller receives |
+| ---------- | ---------------- | -------- | ------ | ---------- | --------------- |
+| 58,000.00  | Seller           | 870.00   | 130.50 | 58,000.00  | 56,999.50       |
+| 58,000.00  | Buyer            | 870.00   | 130.50 | 59,000.50  | 58,000.00       |
+| 58,000.00  | Both             | 870.00   | 130.50 | 58,500.25  | 57,499.75       |
+| 250,000.00 | Seller           | 3,000.00 | 450.00 | 250,000.00 | 246,550.00      |
+
+### 5.2 Decision records
+
+Each automatic choice is made by a pure function of its inputs and one rule set. The answer is a decision record with the kind of question, the inputs, the rule set version, an outcome and the reasons.
+
+| Outcome  | Meaning                         |
+| -------- | ------------------------------- |
+| `allow`  | Go ahead automatically          |
+| `deny`   | Refuse, and show the reasons    |
+| `review` | Stop and put it before a person |
+
+| Decision             | Question                                                                                        | Possible outcomes   |
+| -------------------- | ----------------------------------------------------------------------------------------------- | ------------------- |
+| `deal_limits`        | May this deal be created, given both sides' levels and what they and the platform already used? | allow, deny         |
+| `payout_review`      | May this payout be sent without a person, and after what delay?                                 | allow, review       |
+| `inspection_elapsed` | The checking time ended. May the deal be accepted automatically?                                | allow, deny, review |
+| `handover_code`      | The correct code was entered. Release at once, or start the checking time?                      | allow, deny         |
+
+A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
+
+### 5.3 Which rule set applies
+
+- A new deal uses the newest version already in force at the moment it is created.
+- An existing deal always uses the version it was created under.
+- **Test mode** may use the placeholder rule set. **Live mode** uses only a rule set that an operator has signed off. If the newest version in force is not signed off, live mode stops; it does not fall back to an older version.
+- A rule set with any mistake (for example fee bands out of order, or a limit that does not rise from deal to day to month) is never handed out in either mode.
 
 ## 6. Verification levels
 

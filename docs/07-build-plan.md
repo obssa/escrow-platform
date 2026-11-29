@@ -35,7 +35,7 @@ Each release ends with something that works and a gate that must pass before the
 | 1   | Monorepo scaffold: workspace packages, strict TypeScript, Vitest; CI gains type check and unit tests         | Done        |
 | 2   | `packages/domain`: the `Money` type with property tests                                                      | Done        |
 | 3   | `packages/domain`: state machines as transition tables with model-based tests, including the agreement steps | Done        |
-| 4   | Rules engine: versioned rule sets and decision records                                                       | Not started |
+| 4   | Rules engine: versioned rule sets and decision records                                                       | Done        |
 | 5   | `packages/ledger`: journal, postings and the six checks on real PostgreSQL                                   | Not started |
 | 6   | `packages/payments`: provider interface and simulator with fault modes                                       | Not started |
 | 7   | API skeleton: one deal from proposal to release, with idempotency, outbox and inbox                          | Not started |

@@ -1,0 +1,354 @@
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import {
+  acceptanceDeadline,
+  appealDeadline,
+  checkDealLimits,
+  type DealLimitInputs,
+  decideHandover,
+  decideInspectionElapsed,
+  fundingDeadline,
+  HOUR_MS,
+  hoursAfter,
+  type InspectionElapsedInputs,
+  inspectionHoursAllowed,
+  negotiationDeadline,
+  reviewPayout,
+  toStorable,
+} from "./decisions.js";
+import { transition } from "./machine.js";
+import { dealMachine, holdingMachine } from "./machines.js";
+import { type Currency, MAX_AMOUNT, type Money } from "./money.js";
+import { CATEGORIES, LEVELS, type Level, PLACEHOLDER_RULE_SET as rules } from "./rules.js";
+import { birr, santim, variant } from "./test-helpers.js";
+
+const foreign: Money = { amount: 100_000n, currency: "USD" as Currency };
+const fresh = (level: Level) => ({ level, today: birr(0n), thisMonth: birr(0n) });
+
+const deal = (change: Partial<DealLimitInputs> = {}): DealLimitInputs => ({
+  price: birr(58_000n),
+  category: "phone_electronics",
+  buyer: fresh("L1"),
+  seller: fresh("L1"),
+  platformToday: birr(0n),
+  ...change,
+});
+
+describe("deal limits", () => {
+  it("allows an ordinary deal and records what was asked and which rules answered", () => {
+    const inputs = deal();
+    expect(checkDealLimits(rules, inputs)).toEqual({ kind: "deal_limits", ruleSetVersion: 1, outcome: "allow", reasons: [], inputs });
+  });
+
+  it("allows a deal exactly at a limit", () => {
+    expect(checkDealLimits(rules, deal({ price: birr(100_000n) })).outcome).toBe("allow");
+    expect(checkDealLimits(rules, deal({ price: birr(100n) })).outcome).toBe("allow");
+  });
+
+  it("refuses a deal below the smallest deal", () => {
+    expect(checkDealLimits(rules, deal({ price: santim(9_999n) })).reasons).toEqual([{ code: "BELOW_MINIMUM" }]);
+  });
+
+  it("refuses a side that is not verified, and says which side", () => {
+    const d = checkDealLimits(rules, deal({ buyer: fresh("L0") }));
+    expect(d.outcome).toBe("deny");
+    expect(d.reasons).toEqual([{ code: "LEVEL_CANNOT_TRANSACT", side: "buyer" }]);
+    expect(checkDealLimits(rules, deal({ seller: fresh("L0") })).reasons).toEqual([{ code: "LEVEL_CANNOT_TRANSACT", side: "seller" }]);
+  });
+
+  it("applies each side's own level", () => {
+    const d = checkDealLimits(rules, deal({ price: birr(150_000n), buyer: fresh("L2"), seller: fresh("L1") }));
+    expect(d.reasons).toEqual([{ code: "OVER_DEAL_LIMIT", side: "seller" }]);
+  });
+
+  it("counts what each side already used today and this month", () => {
+    const busyToday = { level: "L1" as const, today: birr(180_000n), thisMonth: birr(180_000n) };
+    expect(checkDealLimits(rules, deal({ buyer: busyToday })).reasons).toEqual([{ code: "OVER_DAILY_LIMIT", side: "buyer" }]);
+    const busyMonth = { level: "L1" as const, today: birr(0n), thisMonth: birr(990_000n) };
+    expect(checkDealLimits(rules, deal({ seller: busyMonth })).reasons).toEqual([{ code: "OVER_MONTHLY_LIMIT", side: "seller" }]);
+  });
+
+  it("applies a tighter ceiling for a category that has one", () => {
+    const capped = variant((r) => {
+      r.limits.categoryMaxDeal.vehicle = 5_000_000n;
+    });
+    expect(checkDealLimits(capped, deal({ category: "vehicle" })).reasons).toEqual([{ code: "OVER_CATEGORY_LIMIT" }]);
+    expect(checkDealLimits(capped, deal({ category: "vehicle", price: birr(50_000n) })).outcome).toBe("allow");
+    expect(checkDealLimits(capped, deal({ category: "other" })).outcome).toBe("allow");
+  });
+
+  it("applies the platform-wide launch caps to everyone", () => {
+    const big = checkDealLimits(rules, deal({ price: birr(250_000n), buyer: fresh("B2"), seller: fresh("B2") }));
+    expect(big.reasons).toEqual([{ code: "OVER_LAUNCH_CAP_DEAL" }]);
+    const busyDay = checkDealLimits(rules, deal({ platformToday: birr(1_990_000n) }));
+    expect(busyDay.reasons).toEqual([{ code: "OVER_LAUNCH_CAP_DAY" }]);
+  });
+
+  it("lists every broken limit at once", () => {
+    const d = checkDealLimits(rules, deal({ price: birr(300_000n), buyer: fresh("L0") }));
+    expect(d.reasons).toEqual([
+      { code: "LEVEL_CANNOT_TRANSACT", side: "buyer" },
+      { code: "OVER_DEAL_LIMIT", side: "seller" },
+      { code: "OVER_DAILY_LIMIT", side: "seller" },
+      { code: "OVER_LAUNCH_CAP_DEAL" },
+    ]);
+  });
+
+  it("refuses another currency anywhere in the inputs", () => {
+    for (const inputs of [deal({ price: foreign }), deal({ platformToday: foreign }), deal({ buyer: { level: "L1", today: foreign, thisMonth: birr(0n) } })]) {
+      expect(checkDealLimits(rules, inputs).reasons).toEqual([{ code: "CURRENCY_MISMATCH" }]);
+    }
+  });
+
+  it("treats a total it cannot add up as over the limit", () => {
+    const d = checkDealLimits(rules, deal({ platformToday: santim(MAX_AMOUNT) }));
+    expect(d.reasons).toEqual([{ code: "OVER_LAUNCH_CAP_DAY" }]);
+  });
+
+  it("an allowed deal is always inside every limit, and an unverified side is never allowed", () => {
+    const amount = fc.bigInt({ min: 0n, max: 3n * 10n ** 8n });
+    const party = fc.record({ level: fc.constantFrom(...LEVELS), today: amount.map(santim), thisMonth: amount.map(santim) });
+    const inputs = fc.record({
+      price: amount.map(santim),
+      category: fc.constantFrom(...CATEGORIES),
+      buyer: party,
+      seller: party,
+      platformToday: amount.map(santim),
+    });
+    fc.assert(
+      fc.property(inputs, (i) => {
+        const d = checkDealLimits(rules, i);
+        expect(d.outcome === "allow").toBe(d.reasons.length === 0);
+        if (d.outcome !== "allow") return;
+        expect(i.price.amount >= rules.limits.minDeal).toBe(true);
+        expect(i.price.amount <= rules.launchCaps.perDeal).toBe(true);
+        expect(i.platformToday.amount + i.price.amount <= rules.launchCaps.perDay).toBe(true);
+        for (const side of [i.buyer, i.seller]) {
+          const limits = rules.limits.byLevel[side.level];
+          expect(side.level).not.toBe("L0");
+          expect(i.price.amount <= limits.maxDeal).toBe(true);
+          expect(side.today.amount + i.price.amount <= limits.daily).toBe(true);
+          expect(side.thisMonth.amount + i.price.amount <= limits.monthly).toBe(true);
+        }
+      }),
+      { numRuns: 500 },
+    );
+  });
+});
+
+describe("payout review", () => {
+  it("lets a small payout go at once", () => {
+    const inputs = { amount: birr(9_655n), flagged: false };
+    expect(reviewPayout(rules, inputs)).toEqual({ kind: "payout_review", ruleSetVersion: 1, outcome: "allow", reasons: [], inputs, delayHours: 0 });
+  });
+
+  it("delays a payout above the delay threshold, and not one exactly at it", () => {
+    const delayed = reviewPayout(rules, { amount: birr(60_000n), flagged: false });
+    expect(delayed.outcome).toBe("allow");
+    expect(delayed.reasons).toEqual(["OVER_DELAY_THRESHOLD"]);
+    expect(delayed.delayHours).toBe(24);
+    expect(reviewPayout(rules, { amount: birr(50_000n), flagged: false }).delayHours).toBe(0);
+  });
+
+  it("sends a payout above the approval threshold to a person", () => {
+    const d = reviewPayout(rules, { amount: birr(150_000n), flagged: false });
+    expect(d.outcome).toBe("review");
+    expect(d.reasons).toEqual(["OVER_APPROVAL_THRESHOLD", "OVER_DELAY_THRESHOLD"]);
+    expect(d.delayHours).toBe(24);
+    expect(reviewPayout(rules, { amount: birr(100_000n), flagged: false }).outcome).toBe("allow");
+  });
+
+  it("sends another currency to a person", () => {
+    const d = reviewPayout(rules, { amount: { amount: 1n, currency: "USD" as Currency }, flagged: false });
+    expect(d.outcome).toBe("review");
+    expect(d.reasons).toEqual(["CURRENCY_MISMATCH"]);
+  });
+
+  it("a flagged payout always goes to a person, whatever the amount", () => {
+    fc.assert(
+      fc.property(fc.bigInt({ min: 0n, max: 10n ** 12n }), (amount) => {
+        const d = reviewPayout(rules, { amount: santim(amount), flagged: true });
+        expect(d.outcome).toBe("review");
+        expect(d.reasons).toContain("FLAGGED");
+      }),
+    );
+  });
+
+  it("an unflagged payout is automatic exactly when it is at or under the approval threshold", () => {
+    fc.assert(
+      fc.property(fc.bigInt({ min: 0n, max: 10n ** 9n }), (amount) => {
+        const d = reviewPayout(rules, { amount: santim(amount), flagged: false });
+        expect(d.outcome === "allow").toBe(amount <= rules.review.payoutApprovalAbove);
+        expect(d.delayHours > 0).toBe(amount > rules.review.payoutDelayAbove);
+      }),
+    );
+  });
+});
+
+describe("the end of the checking time", () => {
+  const ready = (change: Partial<InspectionElapsedInputs> = {}): InspectionElapsedInputs => ({
+    category: "phone_electronics",
+    deal: "INSPECTING",
+    holding: "FUNDED",
+    inspectionEndsAt: 1_000,
+    now: 1_000,
+    flagged: false,
+    ...change,
+  });
+
+  it("accepts automatically when the time is up, nothing is disputed and the category allows it", () => {
+    const inputs = ready();
+    expect(decideInspectionElapsed(rules, inputs)).toEqual({ kind: "inspection_elapsed", ruleSetVersion: 1, outcome: "allow", reasons: [], inputs });
+  });
+
+  it("refuses one millisecond early", () => {
+    const d = decideInspectionElapsed(rules, ready({ now: 999 }));
+    expect(d.outcome).toBe("deny");
+    expect(d.reasons).toEqual(["TOO_EARLY"]);
+  });
+
+  it("refuses when the deal is not being checked or the money is not simply held", () => {
+    expect(decideInspectionElapsed(rules, ready({ deal: "DISPUTED" })).reasons).toEqual(["NOT_INSPECTING"]);
+    const frozen = decideInspectionElapsed(rules, ready({ holding: "FROZEN" }));
+    expect(frozen.outcome).toBe("deny");
+    expect(frozen.reasons).toEqual(["HOLDING_NOT_FUNDED"]);
+  });
+
+  it("sends a category without automatic release to a person", () => {
+    const d = decideInspectionElapsed(rules, ready({ category: "vehicle" }));
+    expect(d.outcome).toBe("review");
+    expect(d.reasons).toEqual(["AUTO_RELEASE_OFF"]);
+  });
+
+  it("sends a flagged case to a person", () => {
+    const d = decideInspectionElapsed(rules, ready({ flagged: true }));
+    expect(d.outcome).toBe("review");
+    expect(d.reasons).toEqual(["FLAGGED"]);
+  });
+
+  it("a refusal wins over a referral, and both are recorded", () => {
+    const d = decideInspectionElapsed(rules, ready({ category: "vehicle", now: 5 }));
+    expect(d.outcome).toBe("deny");
+    expect(d.reasons).toEqual(["TOO_EARLY", "AUTO_RELEASE_OFF"]);
+  });
+
+  it("allows only when every condition holds, and the deal can then take the move", () => {
+    const inputs = fc.record({
+      category: fc.constantFrom(...CATEGORIES),
+      deal: fc.constantFrom(...dealMachine.states),
+      holding: fc.constantFrom(...holdingMachine.states),
+      inspectionEndsAt: fc.integer({ min: 0, max: 100 }),
+      now: fc.integer({ min: 0, max: 100 }),
+      flagged: fc.boolean(),
+    });
+    fc.assert(
+      fc.property(inputs, (i) => {
+        const d = decideInspectionElapsed(rules, i);
+        const all = i.deal === "INSPECTING" && i.holding === "FUNDED" && i.now >= i.inspectionEndsAt && rules.timers.autoRelease[i.category] && !i.flagged;
+        expect(d.outcome === "allow").toBe(all);
+        if (d.outcome === "allow") expect(transition(dealMachine, i.deal, "inspection_elapsed", "system").ok).toBe(true);
+      }),
+      { numRuns: 500 },
+    );
+  });
+});
+
+describe("the handover code", () => {
+  const atHandover = { deal: "ACTIVE", holding: "FUNDED", flagged: false } as const;
+
+  it("accepts at once when the rule set says so", () => {
+    const d = decideHandover(rules, atHandover);
+    expect(d).toEqual({ kind: "handover_code", ruleSetVersion: 1, outcome: "allow", reasons: [], inputs: atHandover, event: "handover_accept" });
+  });
+
+  it("starts the checking time instead when the rule set says so", () => {
+    const cautious = variant((r) => {
+      r.timers.handoverReleasesAtOnce = false;
+    });
+    expect(decideHandover(cautious, atHandover).event).toBe("deliver");
+    expect(decideHandover(cautious, atHandover).reasons).toEqual([]);
+  });
+
+  it("starts the checking time instead when the case is flagged", () => {
+    const d = decideHandover(rules, { ...atHandover, flagged: true });
+    expect(d.outcome).toBe("allow");
+    expect(d.event).toBe("deliver");
+    expect(d.reasons).toEqual(["FLAGGED_SO_INSPECT"]);
+  });
+
+  it("refuses when the deal is not active or the money is not held", () => {
+    expect(decideHandover(rules, { ...atHandover, deal: "AGREED" })).toMatchObject({ outcome: "deny", reasons: ["NOT_ACTIVE"], event: null });
+    expect(decideHandover(rules, { ...atHandover, holding: "FROZEN" })).toMatchObject({ outcome: "deny", reasons: ["HOLDING_NOT_FUNDED"], event: null });
+    expect(decideHandover(rules, { deal: "DRAFT", holding: "UNFUNDED", flagged: false }).reasons).toEqual(["NOT_ACTIVE", "HOLDING_NOT_FUNDED"]);
+  });
+
+  it("only ever names a move the deal machine allows the system to make from ACTIVE", () => {
+    for (const flagged of [true, false]) {
+      for (const atOnce of [true, false]) {
+        const d = decideHandover(
+          variant((r) => {
+            r.timers.handoverReleasesAtOnce = atOnce;
+          }),
+          { ...atHandover, flagged },
+        );
+        expect(d.event).not.toBeNull();
+        if (d.event !== null) expect(transition(dealMachine, "ACTIVE", d.event, "system").ok).toBe(true);
+      }
+    }
+  });
+});
+
+describe("timers", () => {
+  it("adds whole hours to an instant", () => {
+    expect(HOUR_MS).toBe(60 * 60 * 1000);
+    expect(hoursAfter(1_000, 2)).toBe(1_000 + 7_200_000);
+  });
+
+  it("gives each deadline from the rule set", () => {
+    expect(acceptanceDeadline(rules, 0)).toBe(72 * HOUR_MS);
+    expect(fundingDeadline(rules, 0)).toBe(48 * HOUR_MS);
+    expect(negotiationDeadline(rules, 10)).toBe(10 + 72 * HOUR_MS);
+    expect(appealDeadline(rules, 10)).toBe(10 + 48 * HOUR_MS);
+  });
+
+  it("has no appeal deadline when the rule set allows no appeal", () => {
+    expect(
+      appealDeadline(
+        variant((r) => {
+          r.dispute.appealAllowed = false;
+        }),
+        10,
+      ),
+    ).toBeNull();
+  });
+
+  it("bounds the checking time the two sides may agree", () => {
+    for (const hours of [1, 48, 168]) expect(inspectionHoursAllowed(rules, hours)).toBe(true);
+    for (const hours of [0, 169, 1.5, -3, Number.NaN]) expect(inspectionHoursAllowed(rules, hours)).toBe(false);
+  });
+});
+
+describe("storing a decision", () => {
+  it("turns a decision record into plain JSON with amounts as strings", () => {
+    const decision = checkDealLimits(rules, deal({ buyer: fresh("L0") }));
+    const stored = toStorable(decision);
+    expect(JSON.parse(JSON.stringify(stored))).toEqual({
+      kind: "deal_limits",
+      ruleSetVersion: 1,
+      outcome: "deny",
+      reasons: [{ code: "LEVEL_CANNOT_TRANSACT", side: "buyer" }],
+      inputs: {
+        price: { amount: "5800000", currency: "ETB" },
+        category: "phone_electronics",
+        buyer: { level: "L0", today: { amount: "0", currency: "ETB" }, thisMonth: { amount: "0", currency: "ETB" } },
+        seller: { level: "L1", today: { amount: "0", currency: "ETB" }, thisMonth: { amount: "0", currency: "ETB" } },
+        platformToday: { amount: "0", currency: "ETB" },
+      },
+    });
+  });
+
+  it("keeps everything that is not an amount as it is", () => {
+    expect(toStorable({ a: null, b: true, c: 3, d: "x", e: [1n, { f: 2n }] })).toEqual({ a: null, b: true, c: 3, d: "x", e: ["1", { f: "2" }] });
+    expect(toStorable(undefined)).toBeUndefined();
+  });
+});
