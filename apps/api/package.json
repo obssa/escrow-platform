@@ -1,0 +1,27 @@
+{
+  "name": "@escrow/api",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The API and worker. Starts with the database plumbing: transactions, idempotency keys, outbox and callback inbox.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@escrow/domain": "workspace:*",
+    "@escrow/ledger": "workspace:*",
+    "@escrow/payments": "workspace:*"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "catalog:",
+    "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "fast-check": "catalog:",
+    "pg": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

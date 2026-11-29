@@ -100,7 +100,7 @@ sequenceDiagram
   W->>D: Read outbox, start payout workflow
   W->>P: Transfer (idempotent reference)
   P-->>A: Signed callback
-  A->>D: Store raw callback in inbox, reply 200
+  A->>D: Check signature, store raw callback in inbox, reply 200
   W->>D: Process inbox: verify with provider, settle ledger, emit events
   W-->>C: Live status update, notification, partner webhook
 ```
@@ -119,7 +119,7 @@ Rules that hold for every write:
 - **Tenant isolation:** row-level security on every table that carries an `organisation_id`. The API sets the organisation and mode with `SET LOCAL` at the start of each transaction, which works with PgBouncer transaction pooling.
 - **Test and live modes:** each row carries a `mode`. Test-mode data uses the simulated provider and can never reach a real one.
 - **Ledger tables:** insert-only. The application's database role has no UPDATE or DELETE permission on them; a trigger rejects both as a second guard.
-- **Partitioning:** journal, audit log, callback inbox and outbox are partitioned by month.
+- **Partitioning:** journal, audit log, callback inbox and outbox are partitioned by month. Not built yet: the tables are plain until volume needs it, and adding partitions later does not change the code that uses them.
 - **Sensitive fields** (ID numbers, bank and wallet numbers, documents) are encrypted per field with keys held in OpenBao; a keyed hash is stored beside them for lookup.
 - **Evidence and documents** go to object storage with a virus scan; the database stores the SHA-256 hash, uploader and time.
 - **Reporting** reads from a replica so dashboards never slow down money writes.
@@ -134,6 +134,10 @@ Rules that hold for every write:
 | Rate-limited queues  | Provider API calls, SMS, Telegram messages, partner webhooks                                      | Stay under each provider's limit; retry with backoff; dead-letter queue with alert |
 
 **Workflow engine choice.** Durable workflows run on a library that stores its state in our PostgreSQL (first choice DBOS Transact; fallback pg-boss with our own step table). Reason: one operator should not run a separate workflow cluster. **[Verify]** DBOS's behaviour under our load and with PgBouncer, in a short test during R1. The deal and funds state machines remain the source of truth, so the engine can be replaced without touching business rules.
+
+**How the outbox and inbox hand out work** (`apps/api/src/platform`). A worker takes rows oldest first and holds each for a set time (a lease). Finished rows are marked done. If a worker dies, its lease runs out and another worker takes the row, so every row is handled at least once and every handler must be safe to run twice. Two workers never hold the same row at the same time. A failed row waits before its next try and keeps a short error code, never a message that could contain personal data. A callback is stored only after its signature has been checked, and the same notification is stored once however many times it arrives.
+
+**Idempotency keys.** The key, a fingerprint of the request and the answer are stored in the same transaction as the change. A repeat gets the stored answer; the same key with a different request is refused; a request that failed stores nothing and may be sent again; copies arriving at the same moment are carried out once.
 
 **Timers** are rows with a due time, not in-memory timers. A missed tick is picked up on the next poll.
 

@@ -5,7 +5,8 @@
   "description": "Append-only double-entry ledger on PostgreSQL, with the standing checks.",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./testing": "./test/db.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
