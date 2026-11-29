@@ -1,7 +1,14 @@
 import { randomBytes } from "node:crypto";
 import pg from "pg";
 import { inject } from "vitest";
-import { loadMigrations, migrate } from "../src/migrate.js";
+import { loadMigrations, type Migration, migrate } from "../src/migrate.js";
+
+declare module "vitest" {
+  export interface ProvidedContext {
+    /** Set by test/global-setup.ts: the PostgreSQL started for this test run. */
+    postgresUri: string;
+  }
+}
 
 export interface TestDatabase {
   /** Connected as the owner of the ledger tables. Used to migrate and to try things the application may not do. */
@@ -16,7 +23,7 @@ export interface TestDatabase {
 const unique = (): string => randomBytes(6).toString("hex");
 
 /** A new, empty database with the ledger migrated into it, and an application login. */
-export async function freshDatabase(options: { readonly migrated?: boolean } = {}): Promise<TestDatabase> {
+export async function freshDatabase(options: { readonly migrated?: boolean; readonly migrations?: readonly Migration[] } = {}): Promise<TestDatabase> {
   const rootUri = inject("postgresUri");
   const name = `t_${unique()}`;
   const login = `app_${unique()}`;
@@ -31,7 +38,7 @@ export async function freshDatabase(options: { readonly migrated?: boolean } = {
   ownerUri.pathname = `/${name}`;
   const owner = new pg.Client({ connectionString: ownerUri.toString() });
   await owner.connect();
-  if (options.migrated !== false) await migrate(owner, loadMigrations());
+  if (options.migrated !== false) await migrate(owner, options.migrations ?? loadMigrations());
 
   // The group role is made by the first migration. Make it here too so an unmigrated database still gets a login.
   await owner.query("DO $$ BEGIN CREATE ROLE escrow_app NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$");
