@@ -21,6 +21,7 @@ import { transact } from "../platform/db.js";
 import { publish, storeCallback } from "../platform/queue.js";
 import { type Actor, asParty, type Context, loadDeal, type MoneyView, MS, recordEvent, TS, UUID } from "./agreement-flow.js";
 import { queueReturn } from "./refund-flow.js";
+import { bounded, PROVIDER_CALL_MS } from "./sending.js";
 
 /**
  * Paying into a holding. See docs/02-architecture.md, section 7, and docs/03, sections 3 and 4.
@@ -199,7 +200,11 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
   if (payment.state === "SUCCEEDED") return "already_settled";
   const closed = payment.state === "FAILED" || payment.state === "EXPIRED";
 
-  const outcome = await confirmCollection(ctx.provider, { reference: payment.id, amount: amountOf(payment) });
+  // Cut off like every provider call, so one slow answer cannot hold a worker; an answer that comes too late is asked for again.
+  const outcome = await bounded(confirmCollection(ctx.provider, { reference: payment.id, amount: amountOf(payment) }), PROVIDER_CALL_MS, {
+    outcome: "retry",
+    error: { code: "UNAVAILABLE" },
+  } as const);
   if (outcome.outcome === "not_yet") return closed ? "already_settled" : "not_yet";
   if (outcome.outcome === "retry") {
     if (closed) return "already_settled";

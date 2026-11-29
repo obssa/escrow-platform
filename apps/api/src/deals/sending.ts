@@ -109,7 +109,9 @@ export type OldReferenceProblem =
 export type RequeueError =
   | { readonly code: OldReferenceProblem }
   /** The payout or refund changed while the request was being handled. Look again and retry. */
-  | { readonly code: "CHANGED_MEANWHILE" };
+  | { readonly code: "CHANGED_MEANWHILE" }
+  /** A request whose answer never came went out less than two minutes ago and may still be made. Try again shortly. */
+  | { readonly code: "REQUEST_MAY_STILL_ARRIVE" };
 
 /**
  * Before a payout or refund goes out under a new reference: is the old one one the provider will never make?

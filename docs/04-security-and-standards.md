@@ -87,7 +87,7 @@ Claim tags ([Confirmed], [Verify], [Counsel]) are defined in `01-system-overview
 | Staff and roles              | Act           | —       | —                 | —               | —       | —          |
 | Audit log                    | View          | —       | —                 | —               | —       | View       |
 
-Requeueing a payout or refund that waits for a person is part of "Payouts and the pause switch": administrator and finance, with a reason code and an idempotency key. It never skips an approval the payout needed.
+Requeueing a payout or refund that waits for a person is part of "Payouts and the pause switch": administrator and finance, with a reason code and an idempotency key. It never skips an approval the payout needed, and the person who requeued a payout cannot approve it: someone else must. While one person runs the platform alone, such a payout waits for a second person; the launch caps keep these rare.
 
 Rules that hold for every role, including Administrator:
 

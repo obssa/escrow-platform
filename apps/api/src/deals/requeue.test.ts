@@ -6,6 +6,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
+import { takeOutbox } from "../platform/queue.js";
 import { receiveProviderCallback, settlePayment, startPayment } from "./funding-flow.js";
 import { requeueRefund, sendRefund, settleRefund } from "./refund-flow.js";
 import { acceptDelivery, approvePayout, markDelivered, requeuePayout, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
@@ -244,7 +245,7 @@ describe("requeueing a payout", () => {
         },
       },
     });
-    expect(await sendPayout(meddling, payoutId)).toBe("no_destination");
+    expect(await sendPayout(meddling, payoutId)).toBe("nothing_to_do");
     expect(await payoutOf(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "OTHER" });
     expect(seller).toBeDefined();
   });
@@ -262,8 +263,9 @@ describe("requeueing a payout", () => {
         },
       }),
     });
-    expect(await settlePayout(replaced, payoutId)).toBe("already_settled");
-    expect(await payoutOf(payoutId)).toMatchObject({ state: "SUBMITTED" });
+    // Nothing is booked, and a person is told: the provider says an attempt was made that it had said never would be.
+    expect(await settlePayout(replaced, payoutId)).toBe("mismatch");
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE" });
   });
 });
 
@@ -371,7 +373,238 @@ describe("requeueing a refund", () => {
         },
       }),
     });
-    expect(await settleRefund(replaced, refundId)).toBe("already_settled");
-    expect(await refundOf(refundId)).toMatchObject({ state: "SUBMITTED" });
+    expect(await settleRefund(replaced, refundId)).toBe("mismatch");
+    expect(await refundOf(refundId)).toMatchObject({ state: "SUBMITTED", attention: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE" });
+  });
+});
+
+describe("review of #27: a stale answer, or a request still on its way, can never lead to paying twice", () => {
+  /** As if an unanswered request had gone out long enough ago that the provider can no longer make it. */
+  const unansweredLongAgo = (table: "payouts" | "refunds", id: string) =>
+    db.owner.query(`UPDATE app.${table} SET unanswered_at = now() - interval '3 minutes' WHERE id = $1`, [id]);
+
+  it("a slow 'failed' answer about the old attempt cannot fail the new one, and no second requeue can follow", async () => {
+    const { holdingId, payoutId } = await released();
+    sim.faults.transfers = "fail";
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    sim.processOutgoing();
+    sim.faults.transfers = "succeed";
+    sim.takeDueCallbacks();
+
+    // While this settle waits for its answer about the first attempt, everything else happens:
+    let arrives: (() => Promise<unknown>) | null = null;
+    const slow = context({
+      provider: providerLike({
+        verifyTransfer: async (reference) => {
+          const stale = await sim.verifyTransfer(reference);
+          if (arrives === null) {
+            // the poll books the failure, a person requeues it, and the new attempt goes out but its answer is lost.
+            expect(await settlePayout(context(), payoutId)).toBe("failed");
+            value(await requeue(payoutId));
+            const losing = context({
+              provider: providerLike({
+                createTransfer: (input) => {
+                  arrives = () => sim.createTransfer(input);
+                  return Promise.resolve(err({ code: "UNAVAILABLE" }));
+                },
+              }),
+            });
+            expect(await sendPayout(losing, payoutId)).toBe("retry");
+          }
+          return stale;
+        },
+      }),
+    });
+    // Before the fix this booked the new attempt as failed, and a second requeue then paid the seller twice.
+    expect(await settlePayout(slow, payoutId)).toBe("already_settled");
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "SUBMITTED", attempt: 2, attention: null });
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
+    expect(failure(await requeue(payoutId))).toEqual({ code: "WRONG_PAYOUT_STATE", state: "SUBMITTED" });
+
+    // The lost request reaches the provider after all, and is the one that pays the seller.
+    await (arrives as unknown as () => Promise<unknown>)();
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
+    expect(await balanceOf(db.app, accounts.payoutInTransit(payoutId))).toBe(0n);
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("a requeue is refused while a request under the old reference may still arrive", async () => {
+    const { payoutId } = await released();
+    // The first request gets no answer; then the provider reports that reference as failed.
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    const failedStatus: TransferStatus = {
+      reference: payoutId,
+      providerReference: "x",
+      state: "failed",
+      amount: ETB(97_700n),
+      charge: ETB(0n),
+      failureReason: "refused",
+    };
+    const reporting = context({ provider: providerLike({ verifyTransfer: () => Promise.resolve(ok(failedStatus)) }) });
+    expect(await settlePayout(reporting, payoutId)).toBe("failed");
+    expect(failure(await requeue(payoutId, key(), reporting))).toEqual({ code: "REQUEST_MAY_STILL_ARRIVE" });
+    // Once that time has passed, it can go out again.
+    await unansweredLongAgo("payouts", payoutId);
+    expect(value(await requeue(payoutId, key(), reporting)).response.state).toBe("QUEUED");
+  });
+
+  it("a mark about an answer for an old attempt is not put on the new one", async () => {
+    const { payoutId } = await failedPayout();
+    const status = value(await sim.verifyTransfer(payoutId));
+    let done = false;
+    const slow = context({
+      provider: providerLike({
+        verifyTransfer: async () => {
+          if (!done) {
+            done = true;
+            // Meanwhile the attempt fails, is requeued under a new reference, and is sent.
+            await db.owner.query("UPDATE app.payouts SET state = 'NEEDS_ATTENTION' WHERE id = $1", [payoutId]);
+            value(await requeue(payoutId));
+            await db.owner.query("UPDATE app.payouts SET state = 'SUBMITTED' WHERE id = $1", [payoutId]);
+          }
+          return ok({ ...status, amount: ETB(1n) });
+        },
+      }),
+    });
+    await db.owner.query("UPDATE app.payouts SET state = 'SUBMITTED' WHERE id = $1", [payoutId]);
+    expect(await settlePayout(slow, payoutId)).toBe("mismatch");
+    expect(await payoutOf(payoutId)).toMatchObject({ attention: null });
+  });
+
+  it("a payout already sent whose seller has no account now is held for a person, not dropped", async () => {
+    const { seller, payoutId } = await released();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    const account = destinations.get(seller);
+    destinations.delete(seller);
+    await db.owner.query(
+      "UPDATE app.outbox SET done_at = NULL, claimed_until = NULL, available_at = now() WHERE topic = 'payout.send' AND payload ->> 'payoutId' = $1",
+      [payoutId],
+    );
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
+    expect(await payoutOf(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "NO_DESTINATION" });
+    const message = await one(
+      "SELECT last_error, available_at > now() + interval '250 seconds' AS later FROM app.outbox WHERE topic = 'payout.send' AND payload ->> 'payoutId' = $1 AND done_at IS NULL",
+      [payoutId],
+    );
+    expect(message).toEqual({ last_error: "NO_DESTINATION", later: true });
+    expect((await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'payout.attention' AND payload ->> 'payoutId' = $1", [payoutId])).rows).toHaveLength(1);
+    // Once the account is back, the send goes on.
+    destinations.set(seller, account as NonNullable<typeof account>);
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE done_at IS NULL");
+  });
+
+  it("the account is looked up again for a payout requeued while it was being read, and a missing one is tried later", async () => {
+    const { seller, payoutId } = await failedPayout();
+    value(await requeue(payoutId));
+    const account = destinations.get(seller) as NonNullable<ReturnType<typeof destinations.get>>;
+    let lookups = 0;
+    // While this worker looks up the account, the payout is requeued again (a new reference), and the account is
+    // then gone: the second lookup, made because the payout changed, finds nothing, so nothing is sent.
+    const meanwhile = context({
+      destinations: {
+        payoutDestinationOf: async () => {
+          lookups += 1;
+          if (lookups === 1) {
+            await db.owner.query("UPDATE app.payouts SET retry_reference = uuidv7() WHERE id = $1", [payoutId]);
+            return account;
+          }
+          return null;
+        },
+      },
+    });
+    expect(await sendPayout(meanwhile, payoutId)).toBe("retry");
+    expect(lookups).toBe(2);
+    // Nothing went to the provider, so nothing is left counted as an unanswered request, and the claim is free.
+    expect(await one("SELECT sender, unanswered_at FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ sender: null, unanswered_at: null });
+    // With the account there, the next try sends it.
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+  });
+
+  it("the person who requeued a payout cannot also approve it, and approvers are told it waits for them", async () => {
+    const big = await released({ price: { amount: "15000000", currency: "ETB" } });
+    value(await approvePayout(context(), "finance_2", { idempotencyKey: key(), payoutId: big.payoutId }));
+    clock.now = START + 48 * HOUR;
+    sim.faults.transfers = "fail";
+    await sendPayout(context(), big.payoutId);
+    sim.processOutgoing();
+    expect(await settlePayout(context(), big.payoutId)).toBe("failed");
+    sim.faults.transfers = "succeed";
+    await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE done_at IS NULL");
+
+    expect(value(await requeue(big.payoutId)).response.state).toBe("AWAITING_APPROVAL");
+    expect((await takeOutbox(db.app, "test", 10, 0)).map((m) => m.topic)).toContain("payout.approval_needed");
+    expect(failure(await approvePayout(context(), "finance_1", { idempotencyKey: key(), payoutId: big.payoutId }))).toEqual({ code: "SAME_PERSON" });
+    expect(value(await approvePayout(context(), "finance_2", { idempotencyKey: key(), payoutId: big.payoutId })).response.state).toBe("APPROVED");
+  });
+
+  it("a bad idempotency key is refused before the provider is asked anything", async () => {
+    const { payoutId } = await failedPayout();
+    let asked = 0;
+    const counting = context({
+      provider: providerLike({
+        verifyTransfer: (reference) => {
+          asked += 1;
+          return sim.verifyTransfer(reference);
+        },
+        verifyRefund: (reference) => {
+          asked += 1;
+          return sim.verifyRefund(reference);
+        },
+      }),
+    });
+    expect(failure(await requeue(payoutId, "", counting))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
+    expect(failure(await requeueRefund(counting, "finance_1", { idempotencyKey: "x".repeat(201), refundId: payoutId, reason: "BALANCE_TOPPED_UP" }))).toEqual({
+      code: "IDEMPOTENCY_KEY_INVALID",
+    });
+    expect(asked).toBe(0);
+  });
+
+  it("refunds: a slow 'failed' answer cannot fail the new attempt, and a requeue waits for a request that may still arrive", async () => {
+    const deal = await agreed();
+    const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    sim.customerPays(payment.paymentId, ETB(99_900n));
+    expect(await settlePayment(context(), payment.paymentId)).toBe("unmatched");
+    const refundId = (await one("SELECT id FROM app.refunds WHERE payment_id = $1", [payment.paymentId])).id as string;
+    sim.faults.transfers = "fail";
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+    sim.processOutgoing();
+    sim.faults.transfers = "succeed";
+
+    let sentAgain = false;
+    const slow = context({
+      provider: providerLike({
+        verifyRefund: async (reference) => {
+          const stale = await sim.verifyRefund(reference);
+          if (!sentAgain) {
+            sentAgain = true;
+            expect(await settleRefund(context(), refundId)).toBe("failed");
+            value(await requeueRefund(context(), "finance_1", { idempotencyKey: key(), refundId, reason: "BALANCE_TOPPED_UP" }));
+            const losing = context({ provider: providerLike({ createRefund: () => Promise.resolve(err({ code: "UNAVAILABLE" })) }) });
+            expect(await sendRefund(losing, refundId)).toBe("retry");
+          }
+          return stale;
+        },
+      }),
+    });
+    expect(await settleRefund(slow, refundId)).toBe("already_settled");
+    expect(await refundOf(refundId)).toMatchObject({ state: "SUBMITTED", attempt: 2 });
+    expect(await balanceOf(db.app, accounts.owedBack(payment.paymentId))).toBe(0n);
+
+    // Booked as failed by the provider's own answer while that request may still arrive: requeue waits.
+    const failedStatus: TransferStatus = { ...value(await sim.verifyRefund(refundId)), state: "failed" };
+    const current = (await refundOf(refundId)).retry_reference as string;
+    const reporting = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(ok({ ...failedStatus, reference: current })) }) });
+    expect(await settleRefund(reporting, refundId)).toBe("failed");
+    expect(failure(await requeueRefund(reporting, "finance_1", { idempotencyKey: key(), refundId, reason: "BALANCE_TOPPED_UP" }))).toEqual({
+      code: "REQUEST_MAY_STILL_ARRIVE",
+    });
+    await unansweredLongAgo("refunds", refundId);
+    expect(value(await requeueRefund(reporting, "finance_1", { idempotencyKey: key(), refundId, reason: "BALANCE_TOPPED_UP" })).response.state).toBe("QUEUED");
+    expect((await checkLedger(db.app)).ok).toBe(true);
   });
 });
