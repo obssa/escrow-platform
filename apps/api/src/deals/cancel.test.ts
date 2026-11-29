@@ -1,3 +1,4 @@
+import { ok } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -5,7 +6,7 @@ import { createKit, failure, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
 import { getDeal } from "./agreement-flow.js";
 import { cancelDeal } from "./cancel-flow.js";
-import { pollOpenPayments, startPayment } from "./funding-flow.js";
+import { pollOpenPayments, settlePayment, startPayment } from "./funding-flow.js";
 
 /**
  * Cancelling before the deal is paid (R2 step 6; docs/03, section 4.5). Either side may, and nothing moves. A buyer
@@ -177,5 +178,96 @@ describe("once the money is held", () => {
     const { deal: expired, seller: other } = await proposed();
     await db.owner.query("UPDATE app.deals SET state = 'EXPIRED' WHERE id = $1", [expired.id]);
     expect(failure(await cancel(context(), other, expired.id))).toEqual({ code: "NOT_CANCELLABLE" });
+  });
+});
+
+describe("review of #37", () => {
+  it("cancelled while the checkout was being opened: no checkout is handed out, and money paid anyway still goes back", async () => {
+    const { deal, buyer, seller } = await agreed();
+    let paymentId = "";
+    const opening = context({
+      provider: providerLike({
+        createCollection: async (input) => {
+          if (paymentId === "") {
+            paymentId = input.reference;
+            value(await cancelDeal(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id }));
+            // The provider has not heard of it yet: that does not end the watch.
+            await pollOpenPayments(context(), 100);
+          }
+          return sim.createCollection(input);
+        },
+      }),
+    });
+    expect(failure(await startPayment(opening, { userId: buyer }, deal.id))).toEqual({ code: "WRONG_STATE", state: "CANCELLED" });
+    expect((await one("SELECT watch_until IS NOT NULL AS watched FROM app.payments WHERE id = $1", [paymentId])).watched).toBe(true);
+    // The buyer pays all the same (a payment request already on their phone), and the message is lost.
+    sim.faults.callback = "lost";
+    expect(sim.customerPays(paymentId).ok).toBe(true);
+    clock.now = START + 60_000;
+    expect((await pollOpenPayments(context(), 100)).unmatched).toBe(1);
+    expect(await balanceOf(db.app, accounts.owedBack(paymentId))).toBe(100_000n);
+    expect((await one("SELECT state FROM app.refunds WHERE payment_id = $1", [paymentId])).state).toBe("QUEUED");
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("two copies of the same request to pay, one opening it first, give the same place to pay", async () => {
+    const { deal, buyer } = await agreed();
+    let copy: Awaited<ReturnType<typeof startPayment>> | null = null;
+    const racing = context({
+      provider: providerLike({
+        createCollection: async (input) => {
+          if (copy === null) copy = await startPayment(context(), { userId: buyer }, deal.id);
+          return sim.createCollection(input);
+        },
+      }),
+    });
+    const first = value(await startPayment(racing, { userId: buyer }, deal.id));
+    expect(first).toEqual(value(copy as unknown as Awaited<ReturnType<typeof startPayment>>));
+  });
+
+  it("a cancelled payment is watched until well after its checkout stops being payable", async () => {
+    const { deal, buyer, seller } = await agreed();
+    const payment = value(await startPayment(context(), { userId: buyer }, deal.id));
+    value(await cancelDeal(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id }));
+    const row = await one(
+      "SELECT (extract(epoch FROM watch_until) * 1000)::bigint::text AS until, (extract(epoch FROM expires_at) * 1000)::bigint::text AS payable FROM app.payments WHERE id = $1",
+      [payment.paymentId],
+    );
+    expect(Number(row.until)).toBe(Number(row.payable) + 3 * DAY);
+  });
+
+  it("a request with a key that can never be used asks nothing of the provider", async () => {
+    const { deal, buyer } = await agreed();
+    value(await startPayment(context(), { userId: buyer }, deal.id));
+    let asked = 0;
+    const counting = context({
+      provider: providerLike({
+        verifyCollection: (reference) => {
+          asked += 1;
+          return sim.verifyCollection(reference);
+        },
+      }),
+    });
+    expect(failure(await cancelDeal(counting, { userId: buyer }, { idempotencyKey: "", dealId: deal.id }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
+    expect(asked).toBe(0);
+  });
+
+  it("a payment recorded after the provider was asked, before the deal is locked, keeps the deal", async () => {
+    const { deal, buyer, seller, holdingId } = await agreed();
+    const payment = value(await startPayment(context(), { userId: buyer }, deal.id));
+    const stale = context({
+      provider: providerLike({
+        verifyCollection: async (reference) => {
+          const before = value(await sim.verifyCollection(reference));
+          // The buyer pays, and its message is handled, just after the provider said "in progress".
+          sim.customerPays(payment.paymentId);
+          expect(await settlePayment(context(), payment.paymentId)).toBe("funded");
+          return ok(before);
+        },
+      }),
+    });
+    expect(failure(await cancelDeal(stale, { userId: seller }, { idempotencyKey: key(), dealId: deal.id }))).toEqual({ code: "NEEDS_BOTH_SIDES" });
+    expect(await dealState(deal.id)).toBe("ACTIVE");
+    expect(await balanceOf(db.app, accounts.dealHeld(holdingId))).toBe(100_000n);
   });
 });

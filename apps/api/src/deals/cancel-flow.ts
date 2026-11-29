@@ -12,7 +12,7 @@ import {
   unwrap,
 } from "@escrow/domain";
 import { transact } from "../platform/db.js";
-import { type Answer, type IdempotencyError, idempotent } from "../platform/idempotency.js";
+import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Actor, asParty, type DealView, loadDeal, recordDecision, recordEvent, TS, view } from "./agreement-flow.js";
 import { LATE_PAYMENT_WATCH_MS } from "./expiry-flow.js";
@@ -48,6 +48,9 @@ export async function cancelDeal(
   actor: Actor,
   input: { readonly idempotencyKey: string; readonly dealId: string },
 ): Promise<Result<Answer<DealView>, CancelError>> {
+  // A request that can never be carried out asks nothing of the provider.
+  if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
+
   // 1. Settle the payments still in progress. Only for a party's agreed deal; anyone else learns nothing here.
   const outcomes: Settled[] = [];
   const asked = new Set<string>();
@@ -80,12 +83,12 @@ export async function cancelDeal(
       if (rows.some((payment) => !asked.has(payment.id))) return err({ code: "PAYMENT_JUST_STARTED" });
       for (const payment of rows) {
         const closed = unwrap(transition(paymentMachine, payment.state, "expire", "system"));
-        await tx.query(`UPDATE app.payments SET state = $2, reason = 'DEAL_CANCELLED', watch_until = ${TS(4)}, updated_at = ${TS(3)} WHERE id = $1`, [
-          payment.id,
-          closed,
-          now,
-          now + LATE_PAYMENT_WATCH_MS,
-        ]);
+        // Watched until well after its checkout stops being payable (its own time to pay), however far off that is.
+        await tx.query(
+          `UPDATE app.payments SET state = $2, reason = 'DEAL_CANCELLED', updated_at = ${TS(3)},
+                  watch_until = greatest(${TS(3)}, expires_at) + make_interval(secs => $4::bigint / 1000) WHERE id = $1`,
+          [payment.id, closed, now, LATE_PAYMENT_WATCH_MS],
+        );
       }
       // Nothing was paid into it, so the holding simply closes. A holding with money in it is never touched here.
       const holdings = await tx.query("SELECT id FROM app.holdings WHERE deal_id = $1 AND state = 'UNFUNDED' FOR UPDATE", [deal.id]);

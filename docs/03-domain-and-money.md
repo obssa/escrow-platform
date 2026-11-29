@@ -119,7 +119,7 @@ stateDiagram-v2
   INSPECTING --> RETURNING: buyer rejects, return agreed
   RETURNING --> CANCELLED: seller confirms return received
   ACCEPTED --> COMPLETED: all holdings released
-  DRAFT --> CANCELLED: creator cancels
+  DRAFT --> CANCELLED: creator cancels (DRAFT lasts only while a deal is created)
   PROPOSED --> CANCELLED: either party cancels
   AGREED --> CANCELLED: either party cancels before funding
   ACTIVE --> CANCELLED: both agree, or seller misses deadline
@@ -345,9 +345,9 @@ The code is `apps/api/src/deals/cancel-flow.ts`; the decision is `decideCancel` 
 | Later      | Nobody                   | `NOT_CANCELLABLE`. After delivery, a problem is a return or a dispute                            |
 
 1. Before an agreed deal is cancelled, every payment of it still in progress is settled with the provider, outside any transaction. A buyer who has paid gets the deal, even if the provider's message was lost: the deal is then active, and one side alone can no longer cancel it.
-2. While the provider cannot say whether the buyer paid (no answer, or an answer that cannot be right), the deal is not cancelled (`PROVIDER_UNANSWERED`); the person tries again.
-3. A payment the provider still shows as in progress does not stop the cancel. A payment stays open until the time to pay ends, which can be days, so waiting for it would let an abandoned payment block the cancel. It is closed on our side (`DEAL_CANCELLED`) and watched for three days like an expired deal's (section 4.4): paid after all, it is recorded as owed back and sent back automatically (section 4.3), with the provider's charge borne by the platform.
-4. A payment started after the provider was asked is never closed unasked: the cancel is refused (`PAYMENT_JUST_STARTED`) and the next try settles it first.
+2. While the provider gives no answer, the deal is not cancelled (`PROVIDER_UNANSWERED`); the person tries again. An answer that cannot be right is reported to a person and refuses this try; that payment is then closed, so the next try goes ahead.
+3. A payment the provider still shows as in progress does not stop the cancel. A payment stays open until the time to pay ends, which can be days, so waiting for it would let an abandoned payment block the cancel. It is closed on our side (`DEAL_CANCELLED`) and watched until three days after its checkout stops being payable (its own time to pay), like an expired deal's (section 4.4): paid after all, it is recorded as owed back and sent back automatically (section 4.3), with the provider's charge borne by the platform.
+4. A payment started after the provider was asked is never closed unasked: the cancel is refused (`PAYMENT_JUST_STARTED`) and the next try settles it first. A payment closed while the provider was still opening it hands the buyer no place to pay, and "never heard of it" from the provider does not end its watch: the request to open it may have reached the provider after all.
 5. Under the deal's lock: the open payments close, the empty holding closes, the deal becomes `CANCELLED` with the side that cancelled in the deal's history, a decision record (`deal_cancel`) is kept, and a message is queued so the other side can be told. A cancelled deal no longer counts against anyone's limits.
 
 The request carries an idempotency key, so a repeated tap cancels once. A payment and a cancel at the same moment are serialised by the deal's lock: the deal ends up active, or cancelled with any late money owed back, never both. Tests cover each row and that race.
