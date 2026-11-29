@@ -129,6 +129,17 @@ export type DealView = {
   readonly holding: { readonly id: string; readonly state: string; readonly amount: MoneyView } | null;
   /** One side's open request to cancel a paid deal, waiting for the other side. Only while the deal is active. */
   readonly cancelRequest: { readonly id: string; readonly askedBy: Side; readonly askedAt: number } | null;
+  /** The deal's latest dispute, if it has one: what it is about, under which version of the terms, and in whose words. */
+  readonly dispute: {
+    readonly id: string;
+    readonly state: string;
+    readonly openedBy: Side;
+    readonly reason: string;
+    readonly termsVersion: number;
+    readonly about: { readonly point: number } | { readonly term: string };
+    readonly statement: string;
+    readonly negotiationEndsAt: number;
+  } | null;
 };
 
 /* ---- Time: limits count by the day and month in Addis Ababa (UTC+3, no daylight saving) ---- */
@@ -196,6 +207,24 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     deal.id,
   ]);
   const request = deal.state === "ACTIVE" ? (asked.rows[0] as { id: string; asked_by: Side; asked_at: string } | undefined) : undefined;
+  const disputes = await tx.query(
+    `SELECT id, state, opened_by, reason, terms_version, point_index, term, statement, ${MS("negotiation_ends_at")} AS ends
+       FROM app.disputes WHERE deal_id = $1 ORDER BY id DESC LIMIT 1`,
+    [deal.id],
+  );
+  const dispute = disputes.rows[0] as
+    | {
+        id: string;
+        state: string;
+        opened_by: Side;
+        reason: string;
+        terms_version: number;
+        point_index: number | null;
+        term: string | null;
+        statement: string;
+        ends: string;
+      }
+    | undefined;
   const side = (record: Agreement["buyer"]): SideView => ({ confirmed: record.confirmed, accepted: record.acceptedVersion === deal.agreement.version });
 
   return {
@@ -218,6 +247,19 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     inspectionEndsAt: deal.inspection_ends_at === null ? null : Number(deal.inspection_ends_at),
     holding: holding === undefined ? null : { id: holding.id, state: holding.state, amount: { amount: holding.amount, currency: holding.currency } },
     cancelRequest: request === undefined ? null : { id: request.id, askedBy: request.asked_by, askedAt: Number(request.asked_at) },
+    dispute:
+      dispute === undefined
+        ? null
+        : {
+            id: dispute.id,
+            state: dispute.state,
+            openedBy: dispute.opened_by,
+            reason: dispute.reason,
+            termsVersion: dispute.terms_version,
+            about: dispute.point_index === null ? { term: dispute.term as string } : { point: dispute.point_index },
+            statement: dispute.statement,
+            negotiationEndsAt: Number(dispute.ends),
+          },
   };
 }
 

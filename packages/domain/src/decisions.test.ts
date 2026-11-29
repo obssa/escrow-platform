@@ -11,6 +11,7 @@ import {
   decideHandover,
   decideInspectionElapsed,
   decideMutualCancel,
+  decideOpenDispute,
   decideUnmatchedReturn,
   fundingDeadline,
   HOUR_MS,
@@ -113,6 +114,52 @@ describe("one side cancels before the deal is paid", () => {
     for (const deal of ["DRAFT", "DELIVERED", "INSPECTING", "RETURNING", "DISPUTED", "ACCEPTED", "COMPLETED", "CANCELLED", "EXPIRED"] as const) {
       expect(decideCancel(rules, { deal, side: "seller", openPayments: "none" })).toMatchObject({ outcome: "deny", reasons: ["NOT_CANCELLABLE"], event: null });
     }
+  });
+});
+
+describe("opening a dispute", () => {
+  const open = { deal: "ACTIVE", side: "buyer", now: 1_000, inspectionEndsAt: null, holdings: ["FUNDED"] } as const;
+
+  it("either side, while the seller delivers; the time to agree comes from the rule set", () => {
+    for (const deal of ["ACTIVE", "DELIVERED", "RETURNING"] as const) {
+      for (const side of ["buyer", "seller"] as const) {
+        expect(decideOpenDispute(rules, { ...open, deal, side })).toMatchObject({ outcome: "allow", reasons: [], event: "open_dispute" });
+        expect(transition(dealMachine, deal, "open_dispute", side)).toEqual({ ok: true, value: "DISPUTED" });
+      }
+    }
+    expect(decideOpenDispute(rules, open)).toEqual({
+      kind: "open_dispute",
+      ruleSetVersion: 1,
+      outcome: "allow",
+      reasons: [],
+      inputs: open,
+      event: "open_dispute",
+      negotiationEndsAt: 1_000 + rules.dispute.negotiationHours * HOUR_MS,
+    });
+    // Opening it freezes the money.
+    expect(transition(holdingMachine, "FUNDED", "freeze", "system")).toEqual({ ok: true, value: "FROZEN" });
+  });
+
+  it("while the buyer checks the item: the buyer alone, and only before the checking time ends", () => {
+    const checking = { ...open, deal: "INSPECTING", inspectionEndsAt: 2_000 } as const;
+    expect(decideOpenDispute(rules, { ...checking, now: 1_999 })).toMatchObject({ outcome: "allow" });
+    expect(decideOpenDispute(rules, { ...checking, now: 2_000 })).toMatchObject({
+      outcome: "deny",
+      reasons: ["CHECKING_TIME_OVER"],
+      event: null,
+      negotiationEndsAt: null,
+    });
+    expect(decideOpenDispute(rules, { ...checking, inspectionEndsAt: null })).toMatchObject({ reasons: ["CHECKING_TIME_OVER"] });
+    expect(decideOpenDispute(rules, { ...checking, side: "seller" })).toMatchObject({ outcome: "deny", reasons: ["ONLY_THE_BUYER_NOW"] });
+    expect(transition(dealMachine, "INSPECTING", "open_dispute", "seller").ok).toBe(false);
+  });
+
+  it("never before the money is held, after it is released, twice, or on money that is not simply held", () => {
+    for (const deal of ["PROPOSED", "AGREED", "ACCEPTED", "COMPLETED", "CANCELLED", "EXPIRED", "DISPUTED"] as const) {
+      expect(decideOpenDispute(rules, { ...open, deal })).toMatchObject({ outcome: "deny", reasons: ["NOT_DISPUTABLE"] });
+    }
+    expect(decideOpenDispute(rules, { ...open, holdings: ["FROZEN"] })).toMatchObject({ reasons: ["MONEY_NOT_HELD"] });
+    expect(decideOpenDispute(rules, { ...open, holdings: [] })).toMatchObject({ reasons: ["MONEY_NOT_HELD"] });
   });
 });
 

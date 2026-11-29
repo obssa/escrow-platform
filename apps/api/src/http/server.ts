@@ -4,6 +4,7 @@ import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
+import { openDispute } from "../deals/dispute-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
 import { liftRefundHold, requeueRefund, resolveRefundHoldAsMade } from "../deals/refund-flow.js";
@@ -20,7 +21,7 @@ import {
 import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
-import { cancelAnswerBody, changeTermsBody, handoverBody, pauseBody, proposeBody, requeueBody, seenVersionBody } from "./schemas.js";
+import { cancelAnswerBody, changeTermsBody, disputeBody, handoverBody, pauseBody, proposeBody, requeueBody, seenVersionBody } from "./schemas.js";
 
 /**
  * The HTTP layer. See docs/02-architecture.md, section 8.
@@ -218,6 +219,26 @@ export const routes: readonly Route[] = [
     idempotent: true,
     handle: async (call) =>
       answer(await withdrawCancelRequest(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call), requestId: param(call, "requestId") })),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/disputes",
+    summary: "Open a dispute about one agreed point or term. The money freezes until the two sides agree or a person decides.",
+    access: "user",
+    idempotent: true,
+    body: disputeBody,
+    handle: async (call) => {
+      const body = call.body as z.infer<typeof disputeBody>;
+      return answer(
+        await openDispute(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          dealId: id(call),
+          reason: body.reason,
+          subject: body.point === undefined ? { term: body.term as NonNullable<typeof body.term> } : { point: body.point },
+          statement: body.statement,
+        }),
+      );
+    },
   },
   {
     method: "POST",
