@@ -255,6 +255,7 @@ function Next({ deal }: { readonly deal: DealView }) {
     case "DISPUTED":
       switch (deal.dispute?.state) {
         case "NEGOTIATING":
+          if (Date.now() >= deal.dispute.negotiationEndsAt) return <p>The money is frozen. The time to agree is over: a case handler takes the case now.</p>;
           return (
             <p>
               The money is frozen. You can agree an outcome together until <When at={deal.dispute.negotiationEndsAt} />; after that a case handler decides.
@@ -263,6 +264,8 @@ function Next({ deal }: { readonly deal: DealView }) {
         case "IN_REVIEW":
           return <p>The money is frozen. A case handler is deciding, using the agreed terms and what you both said.</p>;
         case "DECIDED":
+          if (Date.now() >= (deal.dispute.decision?.appealUntil ?? 0))
+            return <p>A case handler has decided, and the time to appeal is over: the decision is being carried out.</p>;
           return (
             <p>
               A case handler has decided. Either side can appeal until <When at={deal.dispute.decision?.appealUntil ?? 0} />; then the decision is carried out.
@@ -758,6 +761,8 @@ function DisputeCard({ deal, keys, busy }: { readonly deal: DealView; readonly k
   const offer = dispute.offer;
   const theirOffer = offer !== null && offer.madeBy !== deal.yourSide;
   const appealOpen = dispute.state === "DECIDED" && dispute.decision !== null && Date.now() < dispute.decision.appealUntil;
+  // Past the time to agree the API refuses offers; the worker sends the case to review at its next round.
+  const agreeing = dispute.state === "NEGOTIATING" && Date.now() < dispute.negotiationEndsAt;
   return (
     <section className="card" aria-labelledby="dispute-heading">
       <h2 id="dispute-heading">{dispute.state === "CLOSED" ? "The dispute, settled" : "The dispute"}</h2>
@@ -783,7 +788,7 @@ function DisputeCard({ deal, keys, busy }: { readonly deal: DealView; readonly k
         </p>
       ) : null}
 
-      {dispute.state === "NEGOTIATING" && offer !== null ? (
+      {agreeing && offer !== null ? (
         theirOffer ? (
           <section className="offer" aria-labelledby="offer-heading">
             <h3 id="offer-heading">The {offer.madeBy} offers</h3>
@@ -825,21 +830,23 @@ function DisputeCard({ deal, keys, busy }: { readonly deal: DealView; readonly k
         )
       ) : null}
 
-      {dispute.state === "NEGOTIATING" ? (
+      {agreeing ? (
         <div className="offer">
           <h3>{offer === null ? "Propose an outcome" : "Propose something else"}</h3>
           <p className="muted">The other side can accept it, and then it is carried out at once. A new proposal replaces the open one.</p>
           <div className="actions">
-            {(["REFUND", "RELEASE"] as const).map((kind) => (
-              <Form method="post" replace key={kind}>
-                <input type="hidden" name="intent" value="offer" />
-                <input type="hidden" name="kind" value={kind} />
-                <input type="hidden" name="idempotencyKey" value={`${keys.offer}-${kind}`} />
-                <button type="submit" className="btn btn-block" disabled={busy}>
-                  {kind === "REFUND" ? "Refund everything to the buyer" : "Release the money to the seller"}
-                </button>
-              </Form>
-            ))}
+            {(["REFUND", "RELEASE"] as const)
+              .filter((kind) => !(theirOffer && offer?.kind === kind))
+              .map((kind) => (
+                <Form method="post" replace key={kind}>
+                  <input type="hidden" name="intent" value="offer" />
+                  <input type="hidden" name="kind" value={kind} />
+                  <input type="hidden" name="idempotencyKey" value={`${keys.offer}-${kind}`} />
+                  <button type="submit" className="btn btn-block" disabled={busy}>
+                    {kind === "REFUND" ? "Refund everything to the buyer" : "Release the money to the seller"}
+                  </button>
+                </Form>
+              ))}
           </div>
         </div>
       ) : null}

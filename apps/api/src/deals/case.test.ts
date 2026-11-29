@@ -368,6 +368,27 @@ describe("review of #45-#47", () => {
     expect(value(await approvePayout(context(), "finance_1", { idempotencyKey: key(), payoutId: payout.id })).response.state).toBe("APPROVED");
   });
 
+  it("nor can the case handler who decided it on appeal, nor the one who decided first", async () => {
+    const { deal, seller, holdingId, disputeId } = await inReview({ price: { amount: "15000000", currency: "ETB" } });
+    value(await decide(disputeId));
+    value(await appealDispute(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, statement: "Delivered." }));
+    value(
+      await decideAppealFinally(context(), "handler_2", {
+        idempotencyKey: key(),
+        disputeId,
+        outcome: "RELEASE",
+        deciding: { point: 0 },
+        reason: "AS_AGREED",
+        note: "Signed for.",
+      }),
+    );
+    const payoutId = (await one("SELECT id FROM app.payouts WHERE holding_id = $1", [holdingId])).id as string;
+    for (const decider of ["handler_1", "handler_2"]) {
+      expect(failure(await approvePayout(context(), decider, { idempotencyKey: key(), payoutId }))).toEqual({ code: "SAME_PERSON" });
+    }
+    expect(value(await approvePayout(context(), "finance_1", { idempotencyKey: key(), payoutId })).response.state).toBe("APPROVED");
+  });
+
   it("the final decision is shown in full, and every decision record keeps the note both sides read", async () => {
     const { deal, buyer, seller, disputeId } = await inReview();
     value(await decide(disputeId));
