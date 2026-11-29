@@ -38,7 +38,8 @@ export interface PartyUsage {
 }
 
 export interface DealLimitInputs {
-  readonly price: Money;
+  /** The amount the deal will hold: what the buyer pays in, fee and VAT included when the buyer pays them. Limits bound money at risk, so they count this, not the price. */
+  readonly held: Money;
   readonly category: Category;
   readonly buyer: PartyUsage;
   readonly seller: PartyUsage;
@@ -59,15 +60,15 @@ export type LimitReason =
 
 export type DealLimitDecision = Decision<"deal_limits", DealLimitInputs, LimitReason>;
 
-/** True when what was already used plus this price goes over the limit. An unreadable total counts as over. */
-function exceeds(used: Money, price: Money, limit: bigint): boolean {
-  const total = add(used, price);
+/** True when what was already used plus this amount goes over the limit. An unreadable total counts as over. */
+function exceeds(used: Money, held: Money, limit: bigint): boolean {
+  const total = add(used, held);
   return !total.ok || total.value.amount > limit;
 }
 
 /** Checks a new deal against every limit and lists every limit it breaks, so the screen can explain all of them at once. */
 export function checkDealLimits(rules: RuleSet, inputs: DealLimitInputs): DealLimitDecision {
-  const { price, category, platformToday } = inputs;
+  const { held, category, platformToday } = inputs;
   const decide = (reasons: readonly LimitReason[]): DealLimitDecision => ({
     kind: "deal_limits",
     ruleSetVersion: rules.version,
@@ -76,13 +77,13 @@ export function checkDealLimits(rules: RuleSet, inputs: DealLimitInputs): DealLi
     inputs,
   });
 
-  const amounts = [price, platformToday, inputs.buyer.today, inputs.buyer.thisMonth, inputs.seller.today, inputs.seller.thisMonth];
+  const amounts = [held, platformToday, inputs.buyer.today, inputs.buyer.thisMonth, inputs.seller.today, inputs.seller.thisMonth];
   if (amounts.some((m) => m.currency !== rules.currency)) return decide([{ code: "CURRENCY_MISMATCH" }]);
 
   const reasons: LimitReason[] = [];
-  if (price.amount < rules.limits.minDeal) reasons.push({ code: "BELOW_MINIMUM" });
+  if (held.amount < rules.limits.minDeal) reasons.push({ code: "BELOW_MINIMUM" });
   const categoryCap = rules.limits.categoryMaxDeal[category];
-  if (categoryCap !== undefined && price.amount > categoryCap) reasons.push({ code: "OVER_CATEGORY_LIMIT" });
+  if (categoryCap !== undefined && held.amount > categoryCap) reasons.push({ code: "OVER_CATEGORY_LIMIT" });
 
   for (const side of ["buyer", "seller"] as const) {
     const party = inputs[side];
@@ -91,13 +92,13 @@ export function checkDealLimits(rules: RuleSet, inputs: DealLimitInputs): DealLi
       reasons.push({ code: "LEVEL_CANNOT_TRANSACT", side });
       continue;
     }
-    if (price.amount > limits.maxDeal) reasons.push({ code: "OVER_DEAL_LIMIT", side });
-    if (exceeds(party.today, price, limits.daily)) reasons.push({ code: "OVER_DAILY_LIMIT", side });
-    if (exceeds(party.thisMonth, price, limits.monthly)) reasons.push({ code: "OVER_MONTHLY_LIMIT", side });
+    if (held.amount > limits.maxDeal) reasons.push({ code: "OVER_DEAL_LIMIT", side });
+    if (exceeds(party.today, held, limits.daily)) reasons.push({ code: "OVER_DAILY_LIMIT", side });
+    if (exceeds(party.thisMonth, held, limits.monthly)) reasons.push({ code: "OVER_MONTHLY_LIMIT", side });
   }
 
-  if (price.amount > rules.launchCaps.perDeal) reasons.push({ code: "OVER_LAUNCH_CAP_DEAL" });
-  if (exceeds(platformToday, price, rules.launchCaps.perDay)) reasons.push({ code: "OVER_LAUNCH_CAP_DAY" });
+  if (held.amount > rules.launchCaps.perDeal) reasons.push({ code: "OVER_LAUNCH_CAP_DEAL" });
+  if (exceeds(platformToday, held, rules.launchCaps.perDay)) reasons.push({ code: "OVER_LAUNCH_CAP_DAY" });
   return decide(reasons);
 }
 

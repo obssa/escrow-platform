@@ -6,7 +6,6 @@ import type { PartyDirectory } from "../deals/agreement-flow.js";
 import { receiveProviderCallback } from "../deals/funding-flow.js";
 import type { ReleaseContext } from "../deals/release-flow.js";
 import { Refusal } from "../http/problem.js";
-import { money } from "../http/schemas.js";
 import type { Call, Route, RouteResponse } from "../http/server.js";
 
 /**
@@ -31,7 +30,9 @@ export interface Sandbox {
   pump(ctx: ReleaseContext): Promise<void>;
 }
 
-const payAmountBody = z.object({ amount: money }).strict();
+// A payment of nothing is not a payment, even in the sandbox.
+const positive = z.object({ amount: z.string().regex(/^[1-9]\d{0,17}$/, "must be more than zero, in whole santim"), currency: z.literal("ETB") }).strict();
+const payAmountBody = z.object({ amount: positive }).strict();
 
 export function createSandbox(now: () => number): Sandbox {
   // The simulator lives in this process, so its signing secret never needs to leave it.

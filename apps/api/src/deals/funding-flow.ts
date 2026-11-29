@@ -65,7 +65,7 @@ interface PaymentRow {
 }
 
 const PAYMENT_COLUMNS = `id, deal_id, holding_id, state, amount::text AS amount, currency, checkout_url, ${MS("expires_at")} AS expires_at`;
-const isOpen = (state: PaymentState): boolean => state === "CREATED" || state === "PENDING";
+const PAYMENT_COLUMNS_JOINED = `p.id, p.deal_id, p.holding_id, p.state, p.amount::text AS amount, p.currency, p.checkout_url, ${MS("p.expires_at")} AS expires_at`;
 const amountOf = (payment: PaymentRow): Money => unwrap(money(BigInt(payment.amount)));
 
 const paymentView = (payment: PaymentRow): PaymentView => ({
@@ -176,6 +176,8 @@ export type Settled =
   | "retry"
   /** This payment was settled earlier. Nothing was done. */
   | "already_settled"
+  /** The provider gave an answer that cannot be right. Nothing was recorded; a person is told. */
+  | "anomaly"
   | "unknown";
 
 /**
@@ -186,24 +188,32 @@ export type Settled =
  */
 export async function settlePayment(ctx: FundingContext, paymentId: string): Promise<Settled> {
   if (!UUID.test(paymentId)) return "unknown";
-  const read = await ctx.pool.query(`SELECT ${PAYMENT_COLUMNS} FROM app.payments WHERE id = $1`, [paymentId]);
+  // Only this mode's payments. A payment of the other mode is not this worker's to touch.
+  const read = await ctx.pool.query(
+    `SELECT ${PAYMENT_COLUMNS_JOINED} FROM app.payments p JOIN app.deals d ON d.id = p.deal_id WHERE p.id = $1 AND d.mode = $2`,
+    [paymentId, ctx.mode],
+  );
   const payment = read.rows[0] as PaymentRow | undefined;
   if (payment === undefined) return "unknown";
-  if (!isOpen(payment.state)) return "already_settled";
+  if (payment.state === "SUCCEEDED") return "already_settled";
+  const closed = payment.state === "FAILED" || payment.state === "EXPIRED";
 
   const outcome = await confirmCollection(ctx.provider, { reference: payment.id, amount: amountOf(payment) });
-  if (outcome.outcome === "not_yet") return "not_yet";
+  if (outcome.outcome === "not_yet") return closed ? "already_settled" : "not_yet";
   if (outcome.outcome === "retry") {
+    if (closed) return "already_settled";
     // The provider has never heard of a payment we have not finished opening: the buyer cannot have paid it.
     return outcome.error.code === "NOT_FOUND" && payment.state === "CREATED" ? "not_yet" : "retry";
   }
+  if (closed && outcome.outcome === "failed") return "already_settled";
 
   const settled = await transact(ctx.pool, async (tx): Promise<Result<Settled, never>> => {
     // Deal first, then payment: every writer takes locks in this order.
     const deal = await loadDeal(tx, ctx, payment.deal_id, true);
     const locked = await tx.query("SELECT state FROM app.payments WHERE id = $1 FOR UPDATE", [payment.id]);
     const state = (locked.rows[0] as { state: PaymentState }).state;
-    if (deal === null || !isOpen(state)) return ok("already_settled");
+    if (deal === null || state === "SUCCEEDED" || (closed && state !== payment.state)) return ok("already_settled");
+    const lateSuccess = state === "FAILED" || state === "EXPIRED";
     const toPending: PaymentEvent[] = state === "CREATED" ? ["submit"] : [];
 
     if (outcome.outcome === "failed") {
@@ -211,10 +221,19 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
       return ok("failed");
     }
 
+    // An answer that cannot be right, or money in a currency or for a reference we did not ask for:
+    // nothing goes into the ledger. The attempt is closed and a person looks at it with the provider.
+    if (outcome.outcome === "invalid" || (outcome.outcome === "mismatch" && outcome.reason !== "AMOUNT")) {
+      const reason = outcome.outcome === "invalid" ? `PROVIDER_${outcome.reason}` : `${outcome.reason}_MISMATCH`;
+      if (!lateSuccess) await setPayment(tx, ctx, payment.id, advance(state, ...toPending, "fail"), { reason });
+      await publish(tx, ctx.mode, "payment.attention", { paymentId: payment.id, dealId: deal.id, reason });
+      return ok("anomaly");
+    }
+
     const holdings = await tx.query("SELECT state FROM app.holdings WHERE id = $1 FOR UPDATE", [payment.holding_id]);
     const holding = (holdings.rows[0] as { state: string }).state;
-    const usable = outcome.outcome === "funded" && deal.state === "AGREED" && holding === "UNFUNDED";
-    const collected = advance(state, ...toPending, "confirm");
+    const usable = !lateSuccess && outcome.outcome === "funded" && deal.state === "AGREED" && holding === "UNFUNDED";
+    const collected = lateSuccess ? advance(state, "late_success") : advance(state, ...toPending, "confirm");
 
     let entry: Result<Entry, unknown>;
     if (usable) {
@@ -236,11 +255,11 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
         await recordEvent(tx, ctx, deal.id, "funded", deal.state, active, "system", "");
       }
     } else {
-      const reason = outcome.outcome === "mismatch" ? `${outcome.reason}_MISMATCH` : "DEAL_NOT_WAITING_FOR_MONEY";
+      const reason = lateSuccess ? "LATE_SUCCESS" : outcome.outcome === "mismatch" ? "AMOUNT_MISMATCH" : "DEAL_NOT_WAITING_FOR_MONEY";
       entry = unmatchedPayment({ paymentId: payment.id, provider: ctx.provider.code, paid: outcome.paid, providerCharge: outcome.providerCharge });
       await setPayment(tx, ctx, payment.id, collected, { result: "unmatched", reason });
       // Someone has to give this money back. The outbox makes sure it is not forgotten.
-      await publish(tx, "payment.unmatched", { paymentId: payment.id, dealId: deal.id, reason });
+      await publish(tx, ctx.mode, "payment.unmatched", { paymentId: payment.id, dealId: deal.id, reason });
     }
     // These entries always balance and only add to a balance, so a refusal would be a bug. unwrap stops loudly.
     unwrap(await post(tx, unwrap(entry)));
@@ -253,12 +272,30 @@ export async function settlePayment(ctx: FundingContext, paymentId: string): Pro
  * Asks the provider about every payment that is still open, oldest first.
  * This is what finds a payment whose callback was lost. Run it on a schedule.
  */
-export async function pollOpenPayments(ctx: FundingContext, limit: number): Promise<Record<Settled, number>> {
-  const tally: Record<Settled, number> = { funded: 0, unmatched: 0, failed: 0, not_yet: 0, retry: 0, already_settled: 0, unknown: 0 };
+export async function pollOpenPayments(ctx: FundingContext, limit: number, onError?: (error: unknown) => void): Promise<Record<Settled | "error", number>> {
+  const tally: Record<Settled | "error", number> = {
+    funded: 0,
+    unmatched: 0,
+    failed: 0,
+    not_yet: 0,
+    retry: 0,
+    already_settled: 0,
+    anomaly: 0,
+    unknown: 0,
+    error: 0,
+  };
   const open = await ctx.pool.query(
     "SELECT p.id FROM app.payments p JOIN app.deals d ON d.id = p.deal_id WHERE p.state IN ('CREATED', 'PENDING') AND d.mode = $1 ORDER BY p.id LIMIT $2",
     [ctx.mode, limit],
   );
-  for (const row of open.rows) tally[await settlePayment(ctx, (row as { id: string }).id)] += 1;
+  // One payment that fails to settle must not stop the others from being checked.
+  for (const row of open.rows) {
+    try {
+      tally[await settlePayment(ctx, (row as { id: string }).id)] += 1;
+    } catch (error) {
+      onError?.(error);
+      tally.error += 1;
+    }
+  }
   return tally;
 }

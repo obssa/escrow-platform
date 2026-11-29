@@ -230,8 +230,8 @@ describe("the running service in test mode", () => {
     const future = { ...terms(), delivery: { method: "shipped" as const, deadline: Date.now() + 7 * 86_400_000 } };
     const created = await http("POST", "/v1/deals", { user: buyer, key: key(), body: { side: "buyer", counterpartyId: seller, terms: future } });
     const dealId = created.body["id"] as string;
-    for (const point of KEY_POINTS) await http("POST", `/v1/deals/${dealId}/key-points/${point}/confirm`, { user: seller, key: key() });
-    await http("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key() });
+    for (const point of KEY_POINTS) await http("POST", `/v1/deals/${dealId}/key-points/${point}/confirm`, { user: seller, key: key(), body: { version: 1 } });
+    await http("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key(), body: { version: 1 } });
     const payment = await http("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
     return { buyer, seller, dealId, paymentId: payment.body["paymentId"] as string, created };
   }

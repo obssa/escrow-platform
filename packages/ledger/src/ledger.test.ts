@@ -51,7 +51,15 @@ describe("one deal from payment to payout (the worked example in docs/03)", () =
   });
 
   it("starts with clean books", async () => {
-    expect(await checkLedger(db().app)).toEqual({ ok: true, unbalancedEntries: [], trialBalanceDifference: 0n, negativeBalances: [], drift: [] });
+    expect(await checkLedger(db().app)).toEqual({
+      ok: true,
+      unbalancedEntries: [],
+      trialBalanceDifference: 0n,
+      negativeBalances: [],
+      drift: [],
+      tamperedEntries: [],
+      chartProblems: [],
+    });
     expect(await balanceOf(db().app, accounts.dealHeld("h_1"))).toBe(0n);
     expect(await customerLiabilities(db().app)).toBe(0n);
   });
@@ -267,10 +275,23 @@ describe("what the database itself refuses", () => {
     await owner.query("INSERT INTO ledger.entries (idempotency_key, event, reference, content_hash) VALUES ('direct:2', 'e', '', repeat('0', 64))");
     expect(await sqlStateOf(owner.query("COMMIT"))).toBe("LG001");
 
-    // A line added to an entry that was already complete.
+    // A line added to an entry that was already complete is refused at once.
     await owner.query("BEGIN");
-    await owner.query("INSERT INTO ledger.postings SELECT min(id), 9, 'deal_held', 'h_p', 'credit', 500, 'ETB' FROM ledger.entries");
-    expect(await sqlStateOf(owner.query("COMMIT"))).toBe("LG001");
+    expect(await sqlStateOf(owner.query("INSERT INTO ledger.postings SELECT min(id), 9, 'deal_held', 'h_p', 'credit', 500, 'ETB' FROM ledger.entries"))).toBe(
+      "LG005",
+    );
+    await owner.query("ROLLBACK");
+
+    // Two lines that balance each other, added to a complete entry, are refused too.
+    await owner.query("BEGIN");
+    expect(
+      await sqlStateOf(
+        owner.query(
+          "INSERT INTO ledger.postings SELECT min(id), 9, 'provider_balance', 'sim', 'debit', 777700, 'ETB' FROM ledger.entries UNION ALL SELECT min(id), 10, 'fee_revenue', '', 'credit', 777700, 'ETB' FROM ledger.entries",
+        ),
+      ),
+    ).toBe("LG005");
+    await owner.query("ROLLBACK");
 
     expect(await balanceOf(db().app, accounts.dealHeld("h_p"))).toBe(10_000n);
     expect((await checkLedger(db().app)).ok).toBe(true);
@@ -351,5 +372,75 @@ describe("the checks notice damage", () => {
       { accountKind: "refund_in_transit", accountSubject: "below", stored: -5n, recomputed: null },
     ]);
     expect(check.drift).toHaveLength(2);
+  });
+});
+
+describe("tampering by the owner of the tables is noticed (independent review, 29 Nov 2026)", () => {
+  const db = useDatabase();
+
+  beforeAll(async () => {
+    unwrap(await post(db().app, fund("h_t", "pay_t", birr(10_000n), birr(150n))));
+    unwrap(
+      await post(db().app, unwrap(releaseDecided({ holdingId: "h_t", held: birr(10_000n), sellerReceives: birr(9_655n), fee: birr(300n), vat: birr(45n) }))),
+    );
+  });
+
+  it("an edit made with the guard switched off is found by its fingerprint", async () => {
+    const owner = db().owner;
+    expect((await checkLedger(db().app)).ok).toBe(true);
+    await owner.query("ALTER TABLE ledger.postings DISABLE TRIGGER postings_append_only");
+    // Move money between fee and VAT so the entry still balances.
+    await owner.query("UPDATE ledger.postings SET amount = 1 WHERE account_kind = 'vat_payable'");
+    await owner.query("UPDATE ledger.postings SET amount = 34499 WHERE account_kind = 'fee_revenue'");
+    await owner.query("ALTER TABLE ledger.postings ENABLE TRIGGER postings_append_only");
+    const release = await owner.query("SELECT id::text AS id FROM ledger.entries WHERE idempotency_key = 'release:h_t'");
+
+    const check = await checkLedger(db().app);
+    expect(check.ok).toBe(false);
+    expect(check.unbalancedEntries).toEqual([]);
+    expect(check.tamperedEntries).toEqual([BigInt(release.rows[0].id)]);
+  });
+
+  it("the chart of accounts cannot be edited, and an edit forced through is found", async () => {
+    const owner = db().owner;
+    expect(await sqlStateOf(owner.query("UPDATE ledger.account_kinds SET customer_liability = false WHERE kind = 'seller_payable'"))).toBe("LG003");
+    expect(await sqlStateOf(owner.query("DELETE FROM ledger.account_kinds WHERE kind = 'fee_revenue'"))).toBe("LG003");
+    await owner.query("ALTER TABLE ledger.account_kinds DISABLE TRIGGER account_kinds_fixed");
+    await owner.query("UPDATE ledger.account_kinds SET customer_liability = false WHERE kind = 'seller_payable'");
+    await owner.query("DELETE FROM ledger.account_kinds WHERE kind = 'provider_pending'");
+    await owner.query("INSERT INTO ledger.account_kinds VALUES ('made_up', 'debit', false, false, false)");
+    await owner.query("ALTER TABLE ledger.account_kinds ENABLE TRIGGER account_kinds_fixed");
+    expect((await checkLedger(db().app)).chartProblems).toEqual([
+      "provider_pending is missing",
+      "seller_payable differs from the code",
+      "made_up is not in the code",
+    ]);
+  });
+});
+
+describe("unmatched money owed back cannot hide a shortfall (independent review, 29 Nov 2026)", () => {
+  const db = useDatabase();
+
+  it("an unmatched-receipts balance below zero is reported, and does not shrink what we owe", async () => {
+    unwrap(await post(db().app, fund("h_u", "pay_u", birr(9_655n))));
+    const owedBefore = await customerLiabilities(db().app);
+    // Nothing debits this account yet. A future bug sending unmatched money back twice would look like this.
+    const wrong: Entry = {
+      idempotencyKey: "bad:1",
+      event: "unmatched_refund",
+      reference: "",
+      postings: [debit(accounts.unallocatedReceipts, birr(5_000n)), credit(accounts.providerBalance("sim"), birr(5_000n))],
+    };
+    unwrap(await post(db().app, wrong));
+    const check = await checkLedger(db().app);
+    expect(check.ok).toBe(false);
+    expect(check.negativeBalances).toEqual([{ accountKind: "unallocated_receipts", accountSubject: "", stored: null, recomputed: -500_000n }]);
+    expect(await customerLiabilities(db().app)).toBe(owedBefore);
+  });
+
+  it("the same key with a different event or reference is refused, however the text is split", async () => {
+    const parts = (event: string, reference: string): Entry => ({ ...fund("h_k", "pay_k", birr(1n)), idempotencyKey: "split:1", event, reference });
+    unwrap(await post(db().app, parts("x\ny", "h9")));
+    expect(await post(db().app, parts("x", "y\nh9"))).toEqual({ ok: false, error: { code: "KEY_REUSED" } });
   });
 });

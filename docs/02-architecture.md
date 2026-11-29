@@ -118,6 +118,7 @@ Rules that hold for every write:
 - **IDs:** UUIDv7 (time-ordered), with human-friendly deal codes for sharing.
 - **Tenant isolation:** row-level security on every table that carries an `organisation_id`. The API sets the organisation and mode with `SET LOCAL` at the start of each transaction, which works with PgBouncer transaction pooling.
 - **Test and live modes:** each row carries a `mode`. Test-mode data uses the simulated provider and can never reach a real one.
+- **Every database:** `CONNECT` is revoked from `PUBLIC` and granted only to the roles that need it, because `escrow_app` is a server-wide role and a login for another database on the same server could otherwise reach this one.
 - **Ledger tables:** insert-only. The application's database role has no UPDATE or DELETE permission on them; a trigger rejects both as a second guard.
 - **Partitioning:** journal, audit log, callback inbox and outbox are partitioned by month. Not built yet: the tables are plain until volume needs it, and adding partitions later does not change the code that uses them.
 - **Sensitive fields** (ID numbers, bank and wallet numbers, documents) are encrypted per field with keys held in OpenBao; a keyed hash is stored beside them for lookup.
@@ -239,18 +240,18 @@ Not built yet: real sign-in, API keys, rate limits, pagination and list endpoint
 
 **Where the real limits are:** the payment provider's API, the SMS gateway and Telegram (about 30 messages per second to different users without paid broadcast **[Confirmed]**).
 
-| Concern                 | Design                                                                                                                                    |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| API capacity            | Stateless replicas behind the load balancer; add replicas to scale                                                                        |
-| Database connections    | PgBouncer in transaction mode; small fixed pool per process                                                                               |
-| Lock contention         | Per-deal row locks only; ledger is insert-only; shared-account balances are rolled up in the background, not on the write path            |
-| Bursts of callbacks     | Inbox: store, reply, process from queue                                                                                                   |
-| Slow outside services   | Every outside call is queued, rate-limited, retried, and has a timeout and circuit breaker                                                |
-| Double taps and retries | Idempotency keys; unique constraints on provider references                                                                               |
-| Live deal status        | Server-sent events fed by Valkey pub/sub, about 10,000 connections per app server; falls back to polling every 15 s                       |
-| Heavy reads             | Read replica from day one for dashboards, exports, lists and back-office; the primary serves writes and read-your-own-write requests only |
-| Abuse                   | Token-bucket limits per IP, user, organisation and API key                                                                                |
-| Static assets           | Long-lived caching, compressed, served from the web servers or a local CDN                                                                |
+| Concern                 | Design                                                                                                                                                                                                                                                               |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API capacity            | Stateless replicas behind the load balancer; add replicas to scale                                                                                                                                                                                                   |
+| Database connections    | PgBouncer in transaction mode; small fixed pool per process                                                                                                                                                                                                          |
+| Lock contention         | Per-deal row locks, plus one short lock per new proposal or change of terms that makes the platform-wide daily cap exact (to be measured in the R6 load test); ledger is insert-only; shared-account balances are rolled up in the background, not on the write path |
+| Bursts of callbacks     | Inbox: store, reply, process from queue                                                                                                                                                                                                                              |
+| Slow outside services   | Every outside call is queued, rate-limited, retried, and has a timeout and circuit breaker                                                                                                                                                                           |
+| Double taps and retries | Idempotency keys; unique constraints on provider references                                                                                                                                                                                                          |
+| Live deal status        | Server-sent events fed by Valkey pub/sub, about 10,000 connections per app server; falls back to polling every 15 s                                                                                                                                                  |
+| Heavy reads             | Read replica from day one for dashboards, exports, lists and back-office; the primary serves writes and read-your-own-write requests only                                                                                                                            |
+| Abuse                   | Token-bucket limits per IP, user, organisation and API key                                                                                                                                                                                                           |
+| Static assets           | Long-lived caching, compressed, served from the web servers or a local CDN                                                                                                                                                                                           |
 
 **Performance targets**
 

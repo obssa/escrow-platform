@@ -199,7 +199,7 @@ async function releaseHoldings(tx: Queryable, ctx: ReleaseContext, deal: DealRow
     );
     const payoutId = (created.rows[0] as { id: string }).id;
     if (needsPerson) await recordPayoutEvent(tx, ctx, payoutId, "require_approval", payoutMachine.initial, state, "system", "");
-    await publish(tx, needsPerson ? "payout.approval_needed" : "payout.send", { payoutId, dealId: deal.id });
+    await publish(tx, ctx.mode, needsPerson ? "payout.approval_needed" : "payout.send", { payoutId, dealId: deal.id });
   }
 }
 
@@ -248,20 +248,31 @@ export async function checkElapsedInspection(ctx: ReleaseContext, dealId: string
     }
     await tx.query(`UPDATE app.deals SET auto_release_checked_at = ${TS(2)} WHERE id = $1`, [deal.id, ctx.now()]);
     if (decision.outcome === "deny") return ok("refused");
-    await publish(tx, "deal.review_needed", { dealId: deal.id, reasons: decision.reasons });
+    await publish(tx, ctx.mode, "deal.review_needed", { dealId: deal.id, reasons: decision.reasons });
     return ok("referred");
   });
   return unwrap(outcome);
 }
 
 /** Looks at every deal whose checking time has ended and that has not been looked at yet. Run on a schedule. */
-export async function releaseElapsedInspections(ctx: ReleaseContext, limit: number): Promise<Record<Elapsed, number>> {
-  const tally: Record<Elapsed, number> = { released: 0, referred: 0, refused: 0, skipped: 0 };
+export async function releaseElapsedInspections(
+  ctx: ReleaseContext,
+  limit: number,
+  onError?: (error: unknown) => void,
+): Promise<Record<Elapsed | "error", number>> {
+  const tally: Record<Elapsed | "error", number> = { released: 0, referred: 0, refused: 0, skipped: 0, error: 0 };
   const due = await ctx.pool.query(
     `SELECT id FROM app.deals WHERE mode = $1 AND state = 'INSPECTING' AND auto_release_checked_at IS NULL AND inspection_ends_at <= ${TS(2)} ORDER BY inspection_ends_at LIMIT $3`,
     [ctx.mode, ctx.now(), limit],
   );
-  for (const row of due.rows) tally[await checkElapsedInspection(ctx, (row as { id: string }).id)] += 1;
+  for (const row of due.rows) {
+    try {
+      tally[await checkElapsedInspection(ctx, (row as { id: string }).id)] += 1;
+    } catch (error) {
+      onError?.(error);
+      tally.error += 1;
+    }
+  }
   return tally;
 }
 
@@ -337,9 +348,9 @@ async function movePayout(
 }
 
 /** Marks a payout as needing a person, once, and queues the message that tells them. */
-async function needsAttention(db: Queryable, payout: PayoutRow, code: string): Promise<void> {
+async function needsAttention(db: Queryable, mode: ReleaseContext["mode"], payout: PayoutRow, code: string): Promise<void> {
   const marked = await db.query("UPDATE app.payouts SET attention = $2 WHERE id = $1 AND attention IS DISTINCT FROM $2 RETURNING 1", [payout.id, code]);
-  if (marked.rows.length === 1) await publish(db, "payout.attention", { payoutId: payout.id, dealId: payout.deal_id, code });
+  if (marked.rows.length === 1) await publish(db, mode, "payout.attention", { payoutId: payout.id, dealId: payout.deal_id, code });
 }
 
 /** The provider did not make the transfer. The money is owed to the seller again and a person takes over. */
@@ -355,7 +366,7 @@ async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string):
           unwrap(payoutFailed({ holdingId: current.holding_id, payoutId: current.id, attempt: current.attempt, amount: birrAmount(current.amount) })),
         ),
       );
-      await needsAttention(tx, current, code);
+      await needsAttention(tx, ctx.mode, current, code);
       return ok(null);
     }),
   );
@@ -373,18 +384,30 @@ export function approvePayout(ctx: ReleaseContext, operatorId: string, payoutId:
     const current = await lockPayout(tx, ctx, payout);
     if (current.state !== "AWAITING_APPROVAL") return err({ code: "WRONG_PAYOUT_STATE", state: current.state });
     const state = await movePayout(tx, ctx, current, "operator", operatorId, "approve");
-    await publish(tx, "payout.send", { payoutId, dealId: payout.deal_id });
+    await publish(tx, ctx.mode, "payout.send", { payoutId, dealId: payout.deal_id });
     return ok({ payoutId, state });
   });
 }
 
 /** Stops, or allows again, every payout from being sent. Money already with the provider is not affected. */
 export async function setPayoutsPaused(ctx: ReleaseContext, operatorId: string, paused: boolean): Promise<void> {
-  await ctx.pool.query(`UPDATE app.switches SET is_on = $1, changed_by = $2, changed_at = ${TS(3)} WHERE name = 'payouts_paused'`, [
-    paused,
-    operatorId,
-    ctx.now(),
-  ]);
+  // Taking the switch's row lock waits for any payout that is being handed over right now, so once
+  // this returns, no payout is handed to the provider until the switch is turned off again.
+  unwrap(
+    await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
+      await tx.query(`UPDATE app.switches SET is_on = $1, changed_by = $2, changed_at = ${TS(3)} WHERE name = 'payouts_paused'`, [
+        paused,
+        operatorId,
+        ctx.now(),
+      ]);
+      await tx.query(`INSERT INTO app.switch_events (name, is_on, changed_by, at) VALUES ('payouts_paused', $1, $2, ${TS(3)})`, [
+        paused,
+        operatorId,
+        ctx.now(),
+      ]);
+      return ok(null);
+    }),
+  );
 }
 
 export async function payoutsPaused(ctx: ReleaseContext): Promise<boolean> {
@@ -422,32 +445,45 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   if (payout === null) return "unknown";
   if (payout.state === "AWAITING_APPROVAL") return "not_ready";
   if (payout.state !== "QUEUED" && payout.state !== "APPROVED" && payout.state !== "SUBMITTED") return "nothing_to_do";
-  if (await payoutsPaused(ctx)) return "paused";
   if (ctx.now() < Number(payout.not_before)) return "wait";
 
   const destination = await ctx.destinations.payoutDestinationOf(payout.seller_id);
   if (destination === null) {
-    await needsAttention(ctx.pool, payout, "NO_DESTINATION");
+    await needsAttention(ctx.pool, ctx.mode, payout, "NO_DESTINATION");
     return "no_destination";
   }
 
-  // 1. Record that it is being sent. If it was already recorded (a retry), this changes nothing.
-  unwrap(
-    await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
+  // 1. Under the payout's lock, and holding the pause switch so it cannot be turned on halfway:
+  //    stop if payouts are paused, otherwise record that it is being sent. A retry changes nothing here.
+  const go = unwrap(
+    await transact(ctx.pool, async (tx): Promise<Result<"go" | "paused" | "nothing_to_do", never>> => {
       const current = await lockPayout(tx, ctx, payout);
-      if (current.state !== "QUEUED" && current.state !== "APPROVED") return ok(null);
+      const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused' FOR SHARE");
+      if ((paused.rows[0] as { is_on: boolean }).is_on) return ok("paused");
+      if (current.state === "SUBMITTED") return ok("go");
+      if (current.state !== "QUEUED" && current.state !== "APPROVED") return ok("nothing_to_do");
       const attempt = current.attempt + 1;
       await movePayout(tx, ctx, current, "system", "", "submit");
       await tx.query("UPDATE app.payouts SET attempt = $2 WHERE id = $1", [current.id, attempt]);
       unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
-      return ok(null);
+      return ok("go");
     }),
   );
+  if (go !== "go") return go;
 
   // 2. Ask the provider to make the transfer. Not in a transaction.
   const transfer = await ctx.provider.createTransfer({ reference: payout.id, amount: birrAmount(payout.amount), destination });
   if (!transfer.ok) {
     if (transfer.error.code === "UNAVAILABLE") return "retry";
+    // A refusal can mean the provider already has a transfer under this reference (an earlier send whose
+    // answer was lost). Only when the provider confirms it has none is the money owed to the seller again.
+    const known = await confirmTransfer(ctx.provider, "transfer", { reference: payout.id, amount: birrAmount(payout.amount) });
+    if (known.outcome === "confirmed" || known.outcome === "not_yet") return "submitted";
+    if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") return "retry";
+    if (known.outcome === "mismatch") {
+      await needsAttention(ctx.pool, ctx.mode, payout, `${known.reason}_MISMATCH`);
+      return "refused";
+    }
     await failPayout(ctx, payout, `PROVIDER_${transfer.error.code}`);
     return "refused";
   }
@@ -471,7 +507,7 @@ export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promi
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
   if (outcome.outcome === "retry") return outcome.error.code === "NOT_FOUND" ? "not_yet" : "retry";
   if (outcome.outcome === "mismatch") {
-    await needsAttention(ctx.pool, payout, `${outcome.reason}_MISMATCH`);
+    await needsAttention(ctx.pool, ctx.mode, payout, `${outcome.reason}_MISMATCH`);
     return "mismatch";
   }
   if (outcome.outcome === "failed") {
@@ -505,12 +541,32 @@ export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promi
 }
 
 /** Asks the provider about every payout that was sent and not yet confirmed. This finds a payout whose callback was lost. */
-export async function pollSubmittedPayouts(ctx: ReleaseContext, limit: number): Promise<Record<PayoutSettled, number>> {
-  const tally: Record<PayoutSettled, number> = { confirmed: 0, failed: 0, mismatch: 0, not_yet: 0, retry: 0, already_settled: 0, unknown: 0 };
+export async function pollSubmittedPayouts(
+  ctx: ReleaseContext,
+  limit: number,
+  onError?: (error: unknown) => void,
+): Promise<Record<PayoutSettled | "error", number>> {
+  const tally: Record<PayoutSettled | "error", number> = {
+    confirmed: 0,
+    failed: 0,
+    mismatch: 0,
+    not_yet: 0,
+    retry: 0,
+    already_settled: 0,
+    unknown: 0,
+    error: 0,
+  };
   const open = await ctx.pool.query(
     "SELECT p.id FROM app.payouts p JOIN app.deals d ON d.id = p.deal_id WHERE p.state = 'SUBMITTED' AND d.mode = $1 ORDER BY p.id LIMIT $2",
     [ctx.mode, limit],
   );
-  for (const row of open.rows) tally[await settlePayout(ctx, (row as { id: string }).id)] += 1;
+  for (const row of open.rows) {
+    try {
+      tally[await settlePayout(ctx, (row as { id: string }).id)] += 1;
+    } catch (error) {
+      onError?.(error);
+      tally.error += 1;
+    }
+  }
   return tally;
 }

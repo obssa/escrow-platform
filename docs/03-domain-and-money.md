@@ -74,20 +74,20 @@ Every day a workflow pulls the provider's report and matches each line to a ledg
 
 The rules above do not depend on the application behaving well. They are built into PostgreSQL (`packages/ledger/migrations`), and tests run against a real PostgreSQL to prove each one.
 
-| Guarantee                                  | How it is enforced                                                                                                                                                |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Only one way to write                      | The application's database role can read the ledger but cannot insert, update or delete. It can only call one function, `ledger.post`                             |
-| Every entry balances                       | The function checks it when the entry is written. A second check runs at commit for every row, however it was written                                             |
-| Held, payable and in-transit never below 0 | Each posting updates a running balance in the same transaction. A constraint on that balance refuses anything below zero, and the whole entry is undone           |
-| Nothing is changed or deleted              | Triggers refuse update, delete and truncate on entries and postings, for every role including the owner                                                           |
-| The same event is written once             | Each entry carries a key made from the event's own id. The same key with the same content returns the first entry. The same key with different content is refused |
-| An entry is all or nothing                 | It is one statement, run in the same transaction as the state change it belongs to                                                                                |
+| Guarantee                                       | How it is enforced                                                                                                                                                |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Only one way to write                           | The application's database role can read the ledger but cannot insert, update or delete. It can only call one function, `ledger.post`                             |
+| Every entry balances                            | The function checks it when the entry is written. A second check runs at commit for every row, however it was written                                             |
+| Held, payable and in-transit never below 0      | Each posting updates a running balance in the same transaction. A constraint on that balance refuses anything below zero, and the whole entry is undone           |
+| Nothing is changed or deleted, or it is noticed | Triggers refuse update, delete and truncate on entries and postings, for every role including the owner                                                           |
+| The same event is written once                  | Each entry carries a key made from the event's own id. The same key with the same content returns the first entry. The same key with different content is refused |
+| An entry is all or nothing                      | It is one statement, run in the same transaction as the state change it belongs to                                                                                |
 
 What the tests prove, among other things: twenty copies of one event arriving together are written once; ten releases of the same money arriving together result in exactly one release; and random sequences of fundings, releases, payouts, refunds, failures and repeats leave the database equal to a simple model, with checks 1 to 4 passing after every single step.
 
 Limits to know:
 
-- A database superuser can switch these guards off. The checks then report the damage (a test forces this and confirms it is noticed). The hash-chained audit log and restricted production access are the further controls.
+- The role that owns these tables, and any superuser, can switch the triggers off. So the ledger also makes tampering visible afterwards: each entry is fingerprinted from what is stored (its event, reference and every line), lines can be added only by the transaction that created the entry, and the standing checks recompute every fingerprint and compare the chart of accounts with the code. A test switches a guard off, edits an entry so it still balances, and confirms the checks report it. In production the owner role is a separate login used only for migrations. Found by the first independent review; see `docs/money-review.md`.
 - Checks 1 to 4 read the whole journal. That is fine for tests and scheduled jobs at launch size; the background roll-up in 2.4 replaces the full read later.
 - Checks 5 and 6 need the provider's own report. The functions exist; the daily job that feeds them comes with the payment provider work.
 - Splitting held money between both sides after a dispute is not written yet. It comes with disputes.

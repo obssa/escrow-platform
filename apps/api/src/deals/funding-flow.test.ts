@@ -1,7 +1,6 @@
 import { err } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
-import type { PaymentProvider } from "@escrow/payments";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, failure, HOUR, START, terms, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -110,7 +109,7 @@ describe("asking to pay", () => {
 
   it("reports a refusal by the provider", async () => {
     const { deal, buyer } = await agreed();
-    const refusing = Object.assign(Object.create(sim) as PaymentProvider, {
+    const refusing = kit.providerLike({
       createCollection: () => Promise.resolve(err({ code: "REJECTED", reason: "merchant suspended" })),
     });
     expect(failure(await startPayment(context({ provider: refusing }), { userId: buyer }, deal.id))).toEqual({ code: "PROVIDER_REFUSED", reason: "REJECTED" });
@@ -142,7 +141,7 @@ describe("the money arrives", () => {
     // Stored, not yet handled: still not active.
     expect(await dealState(deal.id, buyer)).toBe("AGREED");
 
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await dealState(deal.id, buyer)).toBe("ACTIVE");
     expect(await holdingState(holdingId)).toBe("FUNDED");
     expect(await paymentRow(payment.paymentId)).toMatchObject({ state: "SUCCEEDED", result: "funded", reason: null });
@@ -182,7 +181,7 @@ describe("the money arrives", () => {
     // Signed with the real secret, as if the secret had leaked, but the customer never paid.
     const early = sim.forgeCallback("collection", payment.paymentId, "kit-secret");
     expect(await receiveProviderCallback(context(), early.rawBody, early.headers)).toEqual({ accepted: true, stored: true });
-    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
     expect(await dealState(deal.id, buyer)).toBe("AGREED");
     const stored = await db.app.query("SELECT last_error FROM app.inbox WHERE reference = $1", [payment.paymentId]);
     expect(stored.rows).toEqual([{ last_error: "NOT_YET" }]);
@@ -193,7 +192,7 @@ describe("the money arrives", () => {
     sim.faults.callback = "duplicate";
     sim.customerPays(payment.paymentId);
     expect((await deliverCallbacks()).map((r) => r.stored)).toEqual([true, false, false]);
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await balanceOf(db.app, accounts.dealHeld(holdingId))).toBe(100_000n);
   });
 
@@ -217,7 +216,7 @@ describe("the money arrives", () => {
     expect(await settlePayment(context(), payment.paymentId)).toBe("funded");
     clock.now += 60_000;
     await deliverCallbacks();
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await settlePayment(context(), payment.paymentId)).toBe("already_settled");
     expect(await balanceOf(db.app, accounts.dealHeld(holdingId))).toBe(100_000n);
   });
@@ -239,9 +238,9 @@ describe("the money arrives", () => {
     sim.customerPays(payment.paymentId);
     await deliverCallbacks();
     sim.faults.outages = 1;
-    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
     expect(await dealState(deal.id, buyer)).toBe("AGREED");
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await dealState(deal.id, buyer)).toBe("ACTIVE");
   });
 
@@ -263,7 +262,7 @@ describe("money that cannot be used", () => {
     const owedBefore = await balanceOf(db.app, accounts.unallocatedReceipts);
     sim.customerPays(payment.paymentId, { amount: 99_900n, currency: "ETB" });
     await deliverCallbacks();
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
 
     expect(await dealState(deal.id, buyer)).toBe("AGREED");
     expect(await holdingState(holdingId)).toBe("UNFUNDED");
@@ -296,7 +295,7 @@ describe("money that cannot be used", () => {
     const { deal, buyer, payment } = await awaitingPayment();
     sim.customerFails(payment.paymentId);
     await deliverCallbacks();
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await paymentRow(payment.paymentId)).toMatchObject({ state: "FAILED", result: null });
     expect(await dealState(deal.id, buyer)).toBe("AGREED");
     expect(value(await startPayment(context(), { userId: buyer }, deal.id)).paymentId).not.toBe(payment.paymentId);
@@ -327,14 +326,14 @@ describe("things that are not payments we know", () => {
       const stray = sim.forgeCallback("collection", reference, "kit-secret");
       expect(await receiveProviderCallback(context(), stray.rawBody, stray.headers)).toEqual({ accepted: true, stored: true });
     }
-    expect(await processInbox(context(), pass)).toEqual({ handled: 2, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 2, deferred: 0, failed: 0 });
     expect(await settlePayment(context(), "not-a-payment")).toBe("unknown");
   });
 
   it("a callback about a refund waits until refunds are handled", async () => {
     const payout = sim.forgeCallback("refund", "rf_1", "kit-secret");
     await receiveProviderCallback(context(), payout.rawBody, payout.headers);
-    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
     const stored = await db.app.query("SELECT last_error FROM app.inbox WHERE reference = 'rf_1'");
     expect(stored.rows).toEqual([{ last_error: "NO_HANDLER_YET" }]);
   });
@@ -342,7 +341,7 @@ describe("things that are not payments we know", () => {
   it("a test payment is invisible to live mode", async () => {
     const { payment } = await awaitingPayment();
     sim.customerPays(payment.paymentId);
-    expect(await settlePayment(context({ mode: "live" }), payment.paymentId)).toBe("already_settled");
+    expect(await settlePayment(context({ mode: "live" }), payment.paymentId)).toBe("unknown");
     expect((await pollOpenPayments(context({ mode: "live" }), 100)).funded).toBe(0);
     expect(await paymentRow(payment.paymentId)).toMatchObject({ state: "PENDING" });
   });

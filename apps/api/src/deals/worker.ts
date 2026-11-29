@@ -1,14 +1,18 @@
-import { finish, retryLater, takeInbox, takeOutbox } from "../platform/queue.js";
+import type { Queryable } from "@escrow/ledger";
+import { backoffSeconds, failedOnce, finish, publish, type QueueName, retryLater, setAside, takeInbox, takeOutbox } from "../platform/queue.js";
 import { settlePayment } from "./funding-flow.js";
 import { type ReleaseContext, sendPayout, settlePayout } from "./release-flow.js";
 
 /**
  * The background work: handling stored provider callbacks and sending payouts.
- * See docs/02-architecture.md, section 6.
+ * See docs/02-architecture.md, section 6, and docs/adr/0002-background-jobs.md.
  *
- * Each function does one pass and returns. Whatever schedules the passes (the workflow engine
- * chosen in the next step) can call them as often as it likes and from as many workers as it
- * likes: every row is held by one worker at a time and every handler is safe to run twice.
+ * Each function does one pass and returns. They can run as often as wanted and from as many workers
+ * as wanted: every row is held by one worker at a time and every handler is safe to run twice.
+ *
+ * One row's failure never stops the others. A row whose handler throws is given back to be tried
+ * again after a growing wait, and after `MAX_FAILURES` it is set aside for a person, with a message
+ * telling them so. Ordinary waits (a paused payout, a payment not paid yet) are not failures.
  */
 
 export interface PassOptions {
@@ -16,59 +20,115 @@ export interface PassOptions {
   readonly limit: number;
   /** How long a row is held. If the worker dies, the row is free again after this. */
   readonly leaseSeconds: number;
-  /** How long a row that cannot be handled yet waits before its next try. */
+  /** How long a row that cannot be handled yet waits before its next try. Also the first wait after a failure. */
   readonly retrySeconds: number;
+  /** Told about each failure, so an operator can see it. */
+  readonly onError?: (error: unknown) => void;
 }
 
 export interface Pass {
   readonly handled: number;
   readonly deferred: number;
+  /** Rows whose handler threw. Each was given back or set aside; none stopped the pass. */
+  readonly failed: number;
+}
+
+/** After this many failures a row is set aside for a person. With the growing wait this is several hours of trying. */
+export const MAX_FAILURES = 12;
+
+/** A short, safe code for an error. Never its message, which could hold personal data. */
+export function errorCode(error: unknown): string {
+  const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  if (typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code)) return `ERROR_${code}`;
+  return error instanceof Error
+    ? `ERROR_${error.name
+        .replace(/[^A-Za-z0-9]/g, "")
+        .toUpperCase()
+        .slice(0, 40)}`
+    : "ERROR_UNKNOWN";
+}
+
+interface Row {
+  readonly id: string;
+  readonly failures: number;
 }
 
 /**
- * Handles stored callbacks. A callback only names a payment or a payout; the matching settle
- * function then asks the provider what really happened.
+ * Runs one row's handler and records what happened. The handler returns null when the row is done,
+ * or a short code when it should be tried again later.
+ */
+async function handle(
+  ctx: ReleaseContext,
+  db: Queryable,
+  queue: QueueName,
+  row: Row,
+  options: PassOptions,
+  run: () => Promise<string | null>,
+): Promise<keyof Pass> {
+  try {
+    const later = await run();
+    if (later === null) {
+      await finish(db, queue, row.id);
+      return "handled";
+    }
+    await retryLater(db, queue, row.id, later, options.retrySeconds);
+    return "deferred";
+  } catch (error) {
+    options.onError?.(error);
+    const code = errorCode(error);
+    if (row.failures + 1 >= MAX_FAILURES) {
+      await setAside(db, queue, row.id, code);
+      await publish(db, ctx.mode, "worker.set_aside", { queue, rowId: row.id, code });
+    } else {
+      await failedOnce(db, queue, row.id, code, backoffSeconds(row.failures, options.retrySeconds));
+    }
+    return "failed";
+  }
+}
+
+async function pass<T extends Row>(rows: readonly T[], each: (row: T) => Promise<keyof Pass>): Promise<Pass> {
+  const tally = { handled: 0, deferred: 0, failed: 0 };
+  for (const row of rows) tally[await each(row)] += 1;
+  return tally;
+}
+
+/** Waits that are not failures. */
+const LATER: Readonly<Record<string, string>> = {
+  retry: "PROVIDER_UNAVAILABLE",
+  not_yet: "NOT_YET",
+  no_handler: "NO_HANDLER_YET",
+  paused: "PAYOUTS_PAUSED",
+  wait: "NOT_BEFORE",
+};
+
+/**
+ * Handles stored callbacks from this worker's provider. A callback only names a payment or a payout;
+ * the matching settle function then asks the provider what really happened.
  */
 export async function processInbox(ctx: ReleaseContext, options: PassOptions): Promise<Pass> {
-  let handled = 0;
-  let deferred = 0;
-  for (const message of await takeInbox(ctx.pool, options.limit, options.leaseSeconds)) {
-    let outcome: string;
-    if (message.kind === "collection") outcome = await settlePayment(ctx, message.reference);
-    else if (message.kind === "transfer") outcome = await settlePayout(ctx, message.reference);
-    else outcome = "no_handler";
-
-    const later = { retry: "PROVIDER_UNAVAILABLE", not_yet: "NOT_YET", no_handler: "NO_HANDLER_YET" }[outcome];
-    if (later === undefined) {
-      await finish(ctx.pool, "inbox", message.id);
-      handled += 1;
-    } else {
-      await retryLater(ctx.pool, "inbox", message.id, later, options.retrySeconds);
-      deferred += 1;
-    }
-  }
-  return { handled, deferred };
+  const rows = await takeInbox(ctx.pool, ctx.provider.code, options.limit, options.leaseSeconds);
+  return pass(rows, (message) =>
+    handle(ctx, ctx.pool, "inbox", message, options, async () => {
+      let outcome: string;
+      if (message.kind === "collection") outcome = await settlePayment(ctx, message.reference);
+      else if (message.kind === "transfer") outcome = await settlePayout(ctx, message.reference);
+      else outcome = "no_handler";
+      return LATER[outcome] ?? null;
+    }),
+  );
 }
 
 /** The outbox topics this worker acts on. Other topics are messages for people and are read by the back office. */
 export const WORKER_TOPICS = ["payout.send"] as const;
 
-/** Sends the payouts that are ready. One that must wait (paused, delayed, provider down) is tried again later. */
+/** Sends the payouts of this worker's mode that are ready. One that must wait is tried again later. */
 export async function processOutbox(ctx: ReleaseContext, options: PassOptions): Promise<Pass> {
-  let handled = 0;
-  let deferred = 0;
-  for (const message of await takeOutbox(ctx.pool, options.limit, options.leaseSeconds, WORKER_TOPICS)) {
-    const { payoutId } = message.payload as { readonly payoutId?: unknown };
-    const sent = typeof payoutId === "string" ? await sendPayout(ctx, payoutId) : "unknown";
-
-    const later = { paused: "PAYOUTS_PAUSED", wait: "NOT_BEFORE", retry: "PROVIDER_UNAVAILABLE" }[sent as string];
-    if (later === undefined) {
-      await finish(ctx.pool, "outbox", message.id);
-      handled += 1;
-    } else {
-      await retryLater(ctx.pool, "outbox", message.id, later, options.retrySeconds);
-      deferred += 1;
-    }
-  }
-  return { handled, deferred };
+  const rows = await takeOutbox(ctx.pool, ctx.mode, options.limit, options.leaseSeconds, WORKER_TOPICS);
+  return pass(rows, (message) =>
+    handle(ctx, ctx.pool, "outbox", message, options, async () => {
+      const { payoutId } = message.payload as { readonly payoutId?: unknown };
+      const sent = typeof payoutId === "string" ? await sendPayout(ctx, payoutId) : "unknown";
+      return LATER[sent] ?? null;
+    }),
+  );
 }

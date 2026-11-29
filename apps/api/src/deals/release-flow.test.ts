@@ -77,7 +77,7 @@ async function released(change: Partial<Terms> = {}) {
 }
 
 /** A provider that behaves like the simulator except for the calls the test replaces. */
-const provider = (replace: Partial<PaymentProvider>): PaymentProvider => Object.assign(Object.create(sim) as PaymentProvider, replace);
+const provider = (replace: Partial<PaymentProvider>): PaymentProvider => kit.providerLike(replace);
 
 describe("delivery", () => {
   it("the seller marks the deal delivered and the buyer's checking time starts", async () => {
@@ -179,7 +179,7 @@ describe("paying the seller", () => {
     const providerBefore = await balanceOf(db.app, accounts.providerBalance("sim"));
     const { deal, buyer, holdingId, payoutId } = await released(price("1000000"));
 
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({
       state: "SUBMITTED",
       attempt: 1,
@@ -193,7 +193,7 @@ describe("paying the seller", () => {
     // The provider makes the transfer and tells us.
     sim.processOutgoing();
     await deliverCallbacks();
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
 
     expect(await payoutRow(payoutId)).toMatchObject({ state: "CONFIRMED" });
     expect(await holdingState(holdingId)).toBe("RELEASED");
@@ -227,12 +227,12 @@ describe("paying the seller", () => {
     const { payoutId } = await released();
     const before = value(await sim.getBalance()).available.amount;
     sim.faults.outages = 1;
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attempt: 1, provider_reference: null });
     // The provider has never heard of it, so asking about it changes nothing.
     expect(await settlePayout(context(), payoutId)).toBe("not_yet");
 
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attempt: 1, provider_reference: expect.stringContaining("simout_") });
     expect(before - value(await sim.getBalance()).available.amount).toBe(97_700n);
   });
@@ -268,7 +268,7 @@ describe("paying the seller", () => {
     expect(await sendPayout(context(), payoutId)).toBe("submitted");
     sim.processOutgoing();
     await deliverCallbacks();
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
 
     expect(await payoutRow(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "TRANSFER_FAILED" });
     expect(await holdingState(holdingId)).toBe("RELEASE_PENDING");
@@ -341,9 +341,9 @@ describe("paying the seller", () => {
     sim.processOutgoing();
     await deliverCallbacks();
     sim.faults.outages = 1;
-    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED" });
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "CONFIRMED" });
   });
 
@@ -363,12 +363,12 @@ describe("paying the seller", () => {
     const { payoutId } = await released();
     await setPayoutsPaused(context(), "operator_1", true);
     expect(await payoutsPaused(context())).toBe(true);
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "QUEUED", attempt: 0 });
     expect((await one("SELECT last_error FROM app.outbox WHERE payload ->> 'payoutId' = $1", [payoutId])).last_error).toBe("PAYOUTS_PAUSED");
 
     await setPayoutsPaused(context(), "operator_1", false);
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED" });
     expect(await one("SELECT changed_by FROM app.switches WHERE name = 'payouts_paused'", [])).toEqual({ changed_by: "operator_1" });
   });
@@ -381,11 +381,11 @@ describe("paying the seller", () => {
     );
     expect(decision).toEqual({ reasons: ["OVER_DELAY_THRESHOLD"], delay: 24 });
 
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
     clock.now = START + 24 * HOUR - 1;
     expect(await sendPayout(context(), payoutId)).toBe("wait");
     clock.now = START + 24 * HOUR;
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED" });
   });
 
@@ -395,7 +395,7 @@ describe("paying the seller", () => {
     expect(await messages("payout.approval_needed", deal.id)).toBe(1);
     expect(await messages("payout.send", deal.id)).toBe(0);
     // The message for staff is not something the worker acts on.
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 0 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 0, failed: 0 });
     clock.now = START + 48 * HOUR;
     expect(await sendPayout(context(), payoutId)).toBe("not_ready");
 
@@ -405,7 +405,7 @@ describe("paying the seller", () => {
     const approval = await one("SELECT event, actor, actor_id FROM app.payout_events WHERE payout_id = $1 AND event = 'approve'", [payoutId]);
     expect(approval).toEqual({ event: "approve", actor: "operator", actor_id: "operator_1" });
 
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attempt: 1 });
   });
 
@@ -442,12 +442,12 @@ describe("paying the seller", () => {
     expect(await sendPayout(context({ mode: "live" }), payoutId)).toBe("unknown");
     expect(await settlePayout(context(), payoutId)).toBe("already_settled");
 
-    await publish(db.app, "payout.send", { note: "no payout id" });
+    await publish(db.app, "test", "payout.send", { note: "no payout id" });
     const stray = sim.forgeCallback("transfer", "not-a-payout", "kit-secret");
     await receiveProviderCallback(context(), stray.rawBody, stray.headers);
-    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0 });
+    expect(await processInbox(context(), pass)).toEqual({ handled: 1, deferred: 0, failed: 0 });
     // The malformed message and the real one are both taken; the real payout is sent.
-    expect(await processOutbox(context(), pass)).toEqual({ handled: 2, deferred: 0 });
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 2, deferred: 0, failed: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED" });
   });
 });
@@ -456,7 +456,7 @@ describe("the end of the checking time", () => {
   it("releases automatically when the time is up, and not a moment before", async () => {
     const { deal, buyer, holdingId } = await delivered();
     clock.now = START + 24 * HOUR - 1;
-    expect(await releaseElapsedInspections(context(), 100)).toEqual({ released: 0, referred: 0, refused: 0, skipped: 0 });
+    expect(await releaseElapsedInspections(context(), 100)).toEqual({ released: 0, referred: 0, refused: 0, skipped: 0, error: 0 });
     expect(await dealState(deal.id, buyer)).toBe("INSPECTING");
 
     clock.now = START + 24 * HOUR;
@@ -482,7 +482,7 @@ describe("the end of the checking time", () => {
       reasons: ["AUTO_RELEASE_OFF"],
     });
     expect(await messages("deal.review_needed", deal.id)).toBe(1);
-    expect(await releaseElapsedInspections(context(), 100)).toEqual({ released: 0, referred: 0, refused: 0, skipped: 0 });
+    expect(await releaseElapsedInspections(context(), 100)).toEqual({ released: 0, referred: 0, refused: 0, skipped: 0, error: 0 });
     expect(value(await acceptDelivery(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id })).response.state).toBe("ACCEPTED");
   });
 
@@ -509,7 +509,7 @@ describe("the end of the checking time", () => {
   it("leaves alone a deal that is no longer being checked or whose rules cannot be found", async () => {
     const { deal, buyer } = await delivered();
     clock.now = START + 24 * HOUR;
-    expect(await releaseElapsedInspections(context({ ruleSets: [] }), 100)).toEqual({ released: 0, referred: 0, refused: 0, skipped: 1 });
+    expect(await releaseElapsedInspections(context({ ruleSets: [] }), 100)).toEqual({ released: 0, referred: 0, refused: 0, skipped: 1, error: 0 });
     expect(await checkElapsedInspection(context(), "nope")).toBe("skipped");
     const active2 = await active();
     expect(await checkElapsedInspection(context(), active2.deal.id)).toBe("skipped");

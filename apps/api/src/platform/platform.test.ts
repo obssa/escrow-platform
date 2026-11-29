@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isRetryable, type Pool, transact } from "./db.js";
 import { canonicalJson, idempotent, type Json, requestHash } from "./idempotency.js";
 import { allMigrations } from "./migrations.js";
-import { finish, publish, retryLater, storeCallback, takeInbox, takeOutbox, waiting } from "./queue.js";
+import { backoffSeconds, failedOnce, finish, publish, retryLater, setAside, setAsideCount, storeCallback, takeInbox, takeOutbox, waiting } from "./queue.js";
 
 let db: TestDatabase;
 
@@ -198,46 +198,46 @@ describe("idempotency keys", () => {
 
 describe("the outbox", () => {
   const drain = async (): Promise<void> => {
-    for (const message of await takeOutbox(db.app, 1_000, 60)) await finish(db.app, "outbox", message.id);
+    for (const message of await takeOutbox(db.app, "test", 1_000, 60)) await finish(db.app, "outbox", message.id);
   };
 
   it("work published in a transaction that rolls back is never seen", async () => {
     await transact(db.app, async (tx): Promise<Result<never, string>> => {
-      await publish(tx, "payout.send", { payoutId: "po_never" });
+      await publish(tx, "test", "payout.send", { payoutId: "po_never" });
       return err("changed my mind");
     });
     expect(await waiting(db.app, "outbox")).toBe(0);
-    expect(await takeOutbox(db.app, 10, 60)).toEqual([]);
+    expect(await takeOutbox(db.app, "test", 10, 60)).toEqual([]);
   });
 
   it("work published in a transaction that commits is handed to exactly one worker", async () => {
-    const id = unwrapOk(await transact(db.app, async (tx) => ok(await publish(tx, "payout.send", { payoutId: "po_1" }))));
-    const taken = await takeOutbox(db.app, 10, 60);
-    expect(taken).toEqual([{ id, topic: "payout.send", payload: { payoutId: "po_1" }, attempts: 1 }]);
+    const id = unwrapOk(await transact(db.app, async (tx) => ok(await publish(tx, "test", "payout.send", { payoutId: "po_1" }))));
+    const taken = await takeOutbox(db.app, "test", 10, 60);
+    expect(taken).toEqual([{ id, topic: "payout.send", payload: { payoutId: "po_1" }, attempts: 1, failures: 0 }]);
     // Held by the first worker, so a second worker gets nothing.
-    expect(await takeOutbox(db.app, 10, 60)).toEqual([]);
+    expect(await takeOutbox(db.app, "test", 10, 60)).toEqual([]);
     await finish(db.app, "outbox", id);
     expect(await waiting(db.app, "outbox")).toBe(0);
-    expect(await takeOutbox(db.app, 10, 0)).toEqual([]);
+    expect(await takeOutbox(db.app, "test", 10, 0)).toEqual([]);
   });
 
   it("a message whose worker died is taken again when the lease runs out", async () => {
-    const id = await publish(db.app, "payout.send", { payoutId: "po_2" });
-    expect((await takeOutbox(db.app, 10, 0)).map((m) => m.attempts)).toEqual([1]);
-    const second = await takeOutbox(db.app, 10, 60);
+    const id = await publish(db.app, "test", "payout.send", { payoutId: "po_2" });
+    expect((await takeOutbox(db.app, "test", 10, 0)).map((m) => m.attempts)).toEqual([1]);
+    const second = await takeOutbox(db.app, "test", 10, 60);
     expect(second.map((m) => [m.id, m.attempts])).toEqual([[id, 2]]);
     await finish(db.app, "outbox", id);
   });
 
   it("a failed message waits before it is tried again, and keeps the error code", async () => {
-    const id = await publish(db.app, "payout.send", { payoutId: "po_3" });
-    await takeOutbox(db.app, 10, 60);
+    const id = await publish(db.app, "test", "payout.send", { payoutId: "po_3" });
+    await takeOutbox(db.app, "test", 10, 60);
     await retryLater(db.app, "outbox", id, "PROVIDER_UNAVAILABLE", 3_600);
-    expect(await takeOutbox(db.app, 10, 60)).toEqual([]);
+    expect(await takeOutbox(db.app, "test", 10, 60)).toEqual([]);
     expect(await waiting(db.app, "outbox")).toBe(1);
 
     await retryLater(db.app, "outbox", id, "X".repeat(900), 0);
-    const again = await takeOutbox(db.app, 10, 60);
+    const again = await takeOutbox(db.app, "test", 10, 60);
     expect(again.map((m) => m.attempts)).toEqual([2]);
     const stored = await db.app.query("SELECT length(last_error) AS n FROM app.outbox WHERE id = $1", [id]);
     expect(stored.rows[0].n).toBe(500);
@@ -247,14 +247,42 @@ describe("the outbox", () => {
   it("five workers taking at the same moment never get the same message, and get them oldest first", async () => {
     await drain();
     const ids: string[] = [];
-    for (let n = 0; n < 50; n += 1) ids.push(await publish(db.app, "note", { n }));
-    const batches = await Promise.all(Array.from({ length: 5 }, () => takeOutbox(db.app, 20, 60)));
+    for (let n = 0; n < 50; n += 1) ids.push(await publish(db.app, "test", "note", { n }));
+    const batches = await Promise.all(Array.from({ length: 5 }, () => takeOutbox(db.app, "test", 20, 60)));
     const taken = batches.flat().map((m) => m.id);
     expect(taken).toHaveLength(50);
     expect(new Set(taken).size).toBe(50);
     expect([...taken].sort()).toEqual([...ids].sort());
     for (const batch of batches) expect(batch.map((m) => m.id)).toEqual(batch.map((m) => m.id).sort());
     await Promise.all(taken.map((id) => finish(db.app, "outbox", id)));
+    expect(await waiting(db.app, "outbox")).toBe(0);
+  });
+});
+
+describe("work belongs to one mode, and a row that keeps failing goes to a person (independent review, 29 Nov 2026)", () => {
+  it("a live worker never takes test work, nor the reverse", async () => {
+    const testId = await publish(db.app, "test", "payout.send", { payoutId: "po_test" });
+    const liveId = await publish(db.app, "live", "payout.send", { payoutId: "po_live" });
+    expect((await takeOutbox(db.app, "live", 10, 60)).map((m) => m.id)).toEqual([liveId]);
+    expect((await takeOutbox(db.app, "test", 10, 60)).map((m) => m.id)).toEqual([testId]);
+    await finish(db.app, "outbox", testId);
+    await finish(db.app, "outbox", liveId);
+  });
+
+  it("the wait after a failure doubles each time, up to an hour", () => {
+    expect([0, 1, 2, 3].map((n) => backoffSeconds(n, 5))).toEqual([5, 10, 20, 40]);
+    expect(backoffSeconds(20, 5)).toBe(3_600);
+  });
+
+  it("a failure is counted and the row comes back later; a row set aside never comes back", async () => {
+    const id = await publish(db.app, "test", "payout.send", { payoutId: "po_failing" });
+    await takeOutbox(db.app, "test", 10, 60);
+    await failedOnce(db.app, "outbox", id, "ERROR_X", 0);
+    const again = await takeOutbox(db.app, "test", 10, 60);
+    expect(again.map((m) => [m.id, m.failures])).toEqual([[id, 1]]);
+    await setAside(db.app, "outbox", id, "ERROR_X");
+    expect(await takeOutbox(db.app, "test", 10, 0)).toEqual([]);
+    expect(await setAsideCount(db.app, "outbox")).toBe(1);
     expect(await waiting(db.app, "outbox")).toBe(0);
   });
 });
@@ -280,12 +308,15 @@ describe("the callback inbox", () => {
   });
 
   it("hands each stored callback to one worker, which marks it done", async () => {
-    const taken = await takeInbox(db.app, 10, 60);
-    expect(taken.map((m) => ({ ...m, id: "" }))).toEqual([
-      { id: "", provider: "sim", eventId: "evt_1", kind: "collection", reference: "pay_1", attempts: 1 },
-      { id: "", provider: "other", eventId: "evt_1", kind: "collection", reference: "pay_1", attempts: 1 },
+    // Each worker takes only its own provider's callbacks.
+    const sim = await takeInbox(db.app, "sim", 10, 60);
+    const other = await takeInbox(db.app, "other", 10, 60);
+    expect(sim.map((m) => ({ ...m, id: "" }))).toEqual([
+      { id: "", provider: "sim", eventId: "evt_1", kind: "collection", reference: "pay_1", attempts: 1, failures: 0 },
     ]);
-    expect(await takeInbox(db.app, 10, 60)).toEqual([]);
+    expect(other.map((m) => m.provider)).toEqual(["other"]);
+    const taken = [...sim, ...other];
+    expect(await takeInbox(db.app, "sim", 10, 60)).toEqual([]);
     for (const message of taken) await finish(db.app, "inbox", message.id);
     expect(await waiting(db.app, "inbox")).toBe(0);
     // Done, but still on record: a repeat is still recognised.

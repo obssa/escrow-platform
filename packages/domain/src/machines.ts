@@ -91,13 +91,17 @@ export const paymentMachine = defineMachine({
   name: "payment",
   states: ["CREATED", "PENDING", "SUCCEEDED", "FAILED", "EXPIRED"],
   initial: "CREATED",
-  terminal: ["SUCCEEDED", "FAILED", "EXPIRED"],
+  terminal: ["SUCCEEDED"],
   rows: [
     ["CREATED", "submit", "PENDING", system],
     ["CREATED", "expire", "EXPIRED", system],
-    ["PENDING", "confirm", "SUCCEEDED", system], // signature-valid callback and provider verify call both passed
+    ["PENDING", "confirm", "SUCCEEDED", system], // the provider verify call confirmed it
     ["PENDING", "fail", "FAILED", system],
     ["PENDING", "expire", "EXPIRED", system],
+    // The provider reports success for an attempt we had closed. The money is real, so it is recorded
+    // (as owed back, because the deal no longer waits for it) rather than dropped.
+    ["FAILED", "late_success", "SUCCEEDED", system],
+    ["EXPIRED", "late_success", "SUCCEEDED", system],
   ],
 });
 

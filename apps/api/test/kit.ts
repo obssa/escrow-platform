@@ -1,7 +1,7 @@
 import { KEY_POINTS, type Level, PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import type { TestDatabase } from "@escrow/ledger/testing";
-import { type Destination, Simulator } from "@escrow/payments";
-import { acceptTerms, confirmKeyPoint, type DealView, proposeDeal } from "../src/deals/agreement-flow.js";
+import { type Destination, type PaymentProvider, Simulator } from "@escrow/payments";
+import { acceptTerms, confirmKeyPoint, type DealView, getDeal, proposeDeal } from "../src/deals/agreement-flow.js";
 import { settlePayment, startPayment } from "../src/deals/funding-flow.js";
 import type { ReleaseContext } from "../src/deals/release-flow.js";
 import type { Terms } from "../src/deals/terms.js";
@@ -74,8 +74,10 @@ export function createKit(db: () => TestDatabase) {
 
   /** The given person confirms every key point and accepts. */
   const agree = async (dealId: string, userId: string): Promise<DealView> => {
-    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId }, { idempotencyKey: key(), dealId, point }));
-    return value(await acceptTerms(context(), { userId }, { idempotencyKey: key(), dealId })).response;
+    // Confirms and accepts the version the person can see now, as a real client would.
+    const version = value(await getDeal(context(), { userId }, dealId)).terms.version;
+    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId }, { idempotencyKey: key(), dealId, point, version }));
+    return value(await acceptTerms(context(), { userId }, { idempotencyKey: key(), dealId, version })).response;
   };
 
   /** A deal both sides have agreed, ready to be paid. */
@@ -97,5 +99,18 @@ export function createKit(db: () => TestDatabase) {
     return made;
   };
 
-  return { clock, sim, levels, destinations, person, key, context, proposed, agree, agreed, active };
+  /**
+   * A provider that behaves like the simulator except for the calls a test replaces. Every other call
+   * goes to the simulator itself, which keeps private state and so cannot be copied.
+   */
+  const providerLike = (replace: Partial<PaymentProvider>): PaymentProvider =>
+    new Proxy(sim, {
+      get(target, property) {
+        if (property in replace) return replace[property as keyof PaymentProvider];
+        const member: unknown = Reflect.get(target, property, target);
+        return typeof member === "function" ? member.bind(target) : member;
+      },
+    }) as PaymentProvider;
+
+  return { clock, sim, levels, destinations, person, key, context, proposed, agree, agreed, active, providerLike };
 }

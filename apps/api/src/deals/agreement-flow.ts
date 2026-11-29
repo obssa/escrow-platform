@@ -85,6 +85,8 @@ export type DealError =
   | { readonly code: "WRONG_STATE"; readonly state: DealState }
   | { readonly code: "ACCEPTANCE_WINDOW_CLOSED" }
   | { readonly code: "UNKNOWN_KEY_POINT" }
+  /** The terms changed after the person read them. They must read the new version first. */
+  | { readonly code: "TERMS_CHANGED"; readonly version: number }
   | AgreementError;
 
 /** An amount as it travels in JSON: whole santim as a string. */
@@ -253,10 +255,12 @@ export async function recordEvent(
 
 async function used(tx: Queryable, ctx: Context, since: number, userId: string | null, exceptDealId: string | null): Promise<Money> {
   const result = await tx.query(
-    `SELECT coalesce(sum(price), 0)::text AS total FROM app.deals
-     WHERE mode = $1 AND created_at >= ${TS(2)} AND state NOT IN ('CANCELLED', 'EXPIRED')
-       AND ($3::text IS NULL OR buyer_id = $3 OR seller_id = $3)
-       AND ($4::uuid IS NULL OR id <> $4)`,
+    // Limits count the money each deal holds: what the buyer pays in, in the current version of its terms.
+    `SELECT coalesce(sum((t.quote -> 'buyerPays' ->> 'amount')::bigint), 0)::text AS total
+     FROM app.deals d JOIN app.deal_terms t ON t.deal_id = d.id AND t.version = d.terms_version
+     WHERE d.mode = $1 AND d.created_at >= ${TS(2)} AND d.state NOT IN ('CANCELLED', 'EXPIRED')
+       AND ($3::text IS NULL OR d.buyer_id = $3 OR d.seller_id = $3)
+       AND ($4::uuid IS NULL OR d.id <> $4)`,
     [ctx.mode, since, userId, exceptDealId],
   );
   return unwrap(money(BigInt((result.rows[0] as { total: string }).total)));
@@ -296,19 +300,20 @@ async function assess(
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
   }
 
+  // The breakdown first: limits count the money the deal will hold, which includes the fee when the buyer pays it.
+  const quoted = quote(rules, price, terms.feePayer);
+  if (!quoted.ok) return err({ code: "QUOTE_REFUSED", reason: quoted.error.code });
+
   const today = dayStart(now);
   const month = monthStart(now);
   const decision = checkDealLimits(rules, {
-    price,
+    held: quoted.value.buyerPays,
     category: terms.category,
     buyer: { level: buyerLevel, today: await used(tx, ctx, today, buyerId, exceptDealId), thisMonth: await used(tx, ctx, month, buyerId, exceptDealId) },
     seller: { level: sellerLevel, today: await used(tx, ctx, today, sellerId, exceptDealId), thisMonth: await used(tx, ctx, month, sellerId, exceptDealId) },
     platformToday: await used(tx, ctx, today, null, exceptDealId),
   });
   if (decision.outcome !== "allow") return err({ code: "OVER_LIMITS", reasons: decision.reasons });
-
-  const quoted = quote(rules, price, terms.feePayer);
-  if (!quoted.ok) return err({ code: "QUOTE_REFUSED", reason: quoted.error.code });
   return ok({ quote: quoted.value, decision, price });
 }
 
@@ -431,15 +436,20 @@ async function saveAgreement(tx: Queryable, ctx: Context, deal: DealRow, agreeme
 export function confirmKeyPoint(
   ctx: Context,
   actor: Actor,
-  input: { readonly idempotencyKey: string; readonly dealId: string; readonly point: string },
+  input: { readonly idempotencyKey: string; readonly dealId: string; readonly point: string; readonly version: number },
 ): Promise<Result<Answer<DealView>, DealError>> {
-  const id = { scope: `${actor.userId} deals.confirm_point`, key: input.idempotencyKey, request: { dealId: input.dealId, point: input.point } };
+  const id = {
+    scope: `${actor.userId} deals.confirm_point`,
+    key: input.idempotencyKey,
+    request: { dealId: input.dealId, point: input.point, version: input.version },
+  };
   return transact(ctx.pool, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return found;
       const { deal, side } = found.value;
       if (deal.state !== "PROPOSED") return err({ code: "WRONG_STATE", state: deal.state });
+      if (input.version !== deal.terms_version) return err({ code: "TERMS_CHANGED", version: deal.terms_version });
       const point = KEY_POINTS.find((p) => p === input.point);
       if (point === undefined) return err({ code: "UNKNOWN_KEY_POINT" });
 
@@ -460,9 +470,9 @@ export function confirmKeyPoint(
 export function acceptTerms(
   ctx: Context,
   actor: Actor,
-  input: { readonly idempotencyKey: string; readonly dealId: string },
+  input: { readonly idempotencyKey: string; readonly dealId: string; readonly version: number },
 ): Promise<Result<Answer<DealView>, DealError>> {
-  const id = { scope: `${actor.userId} deals.accept`, key: input.idempotencyKey, request: { dealId: input.dealId } };
+  const id = { scope: `${actor.userId} deals.accept`, key: input.idempotencyKey, request: { dealId: input.dealId, version: input.version } };
   return transact(ctx.pool, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
@@ -471,6 +481,7 @@ export function acceptTerms(
       const now = ctx.now();
       if (deal.state !== "PROPOSED") return err({ code: "WRONG_STATE", state: deal.state });
       if (now > Number(deal.acceptance_deadline)) return err({ code: "ACCEPTANCE_WINDOW_CLOSED" });
+      if (input.version !== deal.terms_version) return err({ code: "TERMS_CHANGED", version: deal.terms_version });
 
       const accepted = accept(deal.agreement, side);
       if (!accepted.ok) return accepted;
@@ -536,6 +547,7 @@ export function requestTermsChange(
       const { deal, side } = found.value;
       const now = ctx.now();
       if (deal.state !== "PROPOSED" && deal.state !== "AGREED") return err({ code: "WRONG_STATE", state: deal.state });
+      if (deal.state === "PROPOSED" && now > Number(deal.acceptance_deadline)) return err({ code: "ACCEPTANCE_WINDOW_CLOSED" });
       if (input.reason.trim().length < 1 || input.reason.length > 500)
         return err({ code: "INVALID_TERMS", problems: ["a reason of 1 to 500 characters is needed for a change"] });
 

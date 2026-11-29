@@ -58,8 +58,9 @@ async function proposedOverHttp(change: Parameters<typeof terms>[0] = {}) {
 
 async function agreedOverHttp(change: Parameters<typeof terms>[0] = {}) {
   const made = await proposedOverHttp(change);
-  for (const point of KEY_POINTS) await call("POST", `/v1/deals/${made.dealId}/key-points/${point}/confirm`, { user: made.seller, key: key() });
-  const accepted = await call("POST", `/v1/deals/${made.dealId}/accept`, { user: made.seller, key: key() });
+  for (const point of KEY_POINTS)
+    await call("POST", `/v1/deals/${made.dealId}/key-points/${point}/confirm`, { user: made.seller, key: key(), body: { version: 1 } });
+  const accepted = await call("POST", `/v1/deals/${made.dealId}/accept`, { user: made.seller, key: key(), body: { version: 1 } });
   return { ...made, accepted };
 }
 
@@ -95,10 +96,10 @@ describe("one deal over HTTP, from proposal to the seller being paid", () => {
     expect(seen.body.agreement.yourMissingPoints).toEqual([...KEY_POINTS]);
 
     for (const point of KEY_POINTS) {
-      const confirmed = await call("POST", `/v1/deals/${dealId}/key-points/${point}/confirm`, { user: seller, key: key() });
+      const confirmed = await call("POST", `/v1/deals/${dealId}/key-points/${point}/confirm`, { user: seller, key: key(), body: { version: 1 } });
       expect(confirmed.status).toBe(200);
     }
-    const agreed = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key() });
+    const agreed = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key(), body: { version: 1 } });
     expect(agreed.body).toMatchObject({ state: "AGREED", holding: { state: "UNFUNDED", amount: { amount: "1000000", currency: "ETB" } } });
 
     const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
@@ -171,10 +172,10 @@ describe("repeats", () => {
 
   it("a write without an Idempotency-Key is refused", async () => {
     const { dealId, seller } = await proposedOverHttp();
-    const missing = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller });
+    const missing = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, body: { version: 1 } });
     expect(missing.status).toBe(400);
     expect(missing.body.code).toBe("IDEMPOTENCY_KEY_INVALID");
-    const unprintable = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: "has space" });
+    const unprintable = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: "has space", body: { version: 1 } });
     expect(unprintable.body.code).toBe("IDEMPOTENCY_KEY_INVALID");
   });
 });
@@ -258,7 +259,7 @@ describe("who may do what", () => {
 describe("refusals", () => {
   it("are problem details with a stable code and nothing internal", async () => {
     const { dealId, seller } = await proposedOverHttp();
-    const early = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key() });
+    const early = await call("POST", `/v1/deals/${dealId}/accept`, { user: seller, key: key(), body: { version: 1 } });
     expect(early.status).toBe(409);
     expect(early.headers["content-type"]).toContain("application/problem+json");
     expect(early.body).toEqual({

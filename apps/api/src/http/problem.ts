@@ -29,6 +29,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   ALREADY_ACCEPTED: [409, "You have already accepted this version of the terms"],
   POINTS_NOT_CONFIRMED: [409, "Every key point must be confirmed before the terms can be accepted"],
   ACCEPTANCE_WINDOW_CLOSED: [409, "The time to accept these terms has passed"],
+  TERMS_CHANGED: [409, "The terms have changed since you read them. Read the new version first"],
   FUNDING_WINDOW_CLOSED: [409, "The time to pay for this deal has passed"],
   TEST_ACTION_REFUSED: [409, "The simulated provider refused this"],
 
@@ -56,7 +57,7 @@ export interface Problem {
 }
 
 /** Details that are safe and useful to send back with a refusal. Anything else in an error is dropped. */
-const DETAILS = ["problems", "reasons", "missing", "state", "side", "reason", "issues"] as const;
+const DETAILS = ["problems", "reasons", "missing", "state", "side", "reason", "issues", "version"] as const;
 
 export function problem(error: { readonly code: string } & Readonly<Record<string, unknown>>): Problem {
   const [status, title] = STATUS[error.code] ?? (STATUS["INTERNAL"] as readonly [number, string]);

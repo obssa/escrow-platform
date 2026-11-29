@@ -7,6 +7,7 @@ import { credit, debit, type Entry, entryProblems, type Posting } from "./entry.
  *
  * Each function only builds the entry. Nothing is written until it is passed to `post`.
  * The idempotency key comes from the id of the event itself, so the same event can never be written twice.
+ * A collected payment has one key whether it funds a deal or is owed back, so it can never be counted both ways.
  */
 
 export interface InvalidEntry {
@@ -34,7 +35,7 @@ export function fundingConfirmed(p: {
 }): Result<Entry, InvalidEntry> {
   const arrived = subtract(p.paid, p.providerCharge);
   if (!arrived.ok) return err({ code: "INVALID_ENTRY", problems: ["the provider charge does not fit inside the payment"] });
-  return build(`funding:${p.paymentId}`, "funding_confirmed", p.holdingId, [
+  return build(`payment_collected:${p.paymentId}`, "funding_confirmed", p.holdingId, [
     debit(accounts.providerBalance(p.provider), arrived.value),
     debit(accounts.providerCharges, p.providerCharge),
     credit(accounts.dealHeld(p.holdingId), p.paid),
@@ -136,6 +137,18 @@ export function refundConfirmed(p: TransferConfirmed & { readonly refundId: stri
   ]);
 }
 
+/**
+ * Part of a refund kept to cover the provider's charge, when the rule set makes the buyer bear it
+ * (`refundAmounts` in the domain). The kept amount leaves holding and repays our expense. Written
+ * with the refund, so the holding reaches zero once the rest has been refunded.
+ */
+export function refundChargeKept(p: { readonly holdingId: string; readonly refundId: string; readonly amount: Money }): Result<Entry, InvalidEntry> {
+  return build(`refund_charge_kept:${p.refundId}`, "refund_charge_kept", p.holdingId, [
+    debit(accounts.dealHeld(p.holdingId), p.amount),
+    credit(accounts.providerCharges, p.amount),
+  ]);
+}
+
 /** We moved our own money to the provider to cover its charges. */
 export function bufferToppedUp(p: { readonly transferId: string; readonly provider: string; readonly amount: Money }): Result<Entry, InvalidEntry> {
   return build(`buffer_top_up:${p.transferId}`, "buffer_topped_up", "", [
@@ -157,7 +170,7 @@ export function unmatchedPayment(p: {
 }): Result<Entry, InvalidEntry> {
   const arrived = subtract(p.paid, p.providerCharge);
   if (!arrived.ok) return err({ code: "INVALID_ENTRY", problems: ["the provider charge does not fit inside the payment"] });
-  return build(`unmatched_payment:${p.paymentId}`, "unmatched_payment", "", [
+  return build(`payment_collected:${p.paymentId}`, "unmatched_payment", "", [
     debit(accounts.providerBalance(p.provider), arrived.value),
     debit(accounts.providerCharges, p.providerCharge),
     credit(accounts.unallocatedReceipts, p.paid),
