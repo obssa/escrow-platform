@@ -140,6 +140,31 @@ test("either side cancels a deal nobody has paid, even with JavaScript turned of
   await expect(chip(seller)).toHaveText("Cancelled");
 });
 
+test("money paid after the deal was cancelled is shown going back, not 'nothing was paid'", async ({ browser, request }) => {
+  const buyerName = name("buyer");
+  const sellerName = name("seller");
+  const seller = await personIn(browser, sellerName);
+  const deal = await proposeAsSeller(seller, buyerName, "20,000", "Sent by courier or post");
+  const buyer = await personIn(browser, buyerName);
+  await buyer.goto(deal);
+  await confirmAndAccept(buyer);
+  await buyer.getByRole("button", { name: /^Pay ETB 20,000\.00$/ }).click();
+  await expect(buyer.getByRole("button", { name: "Pay now (test)" })).toBeVisible();
+  // The seller cancels while the buyer is on the payment page; the buyer pays all the same.
+  const dealId = deal.split("/").pop() ?? "";
+  const cancelled = await request.post(`${API_URL}/v1/deals/${dealId}/cancel`, {
+    headers: { "x-test-user": sellerName, "idempotency-key": `cancel-${dealId}` },
+  });
+  expect(cancelled.status()).toBe(200);
+  await buyer.getByRole("button", { name: "Pay now (test)" }).click();
+  await expect(async () => {
+    await buyer.reload();
+    await expect(buyer.locator(".where")).toHaveText(/Being returned to the buyer|Returned to the buyer/, { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+  await expect(chip(buyer)).toHaveText("Cancelled");
+  await expect(buyer.getByText(/The deal is cancelled\. ETB 20,000\.00 (is on its way back|has been returned) to the buyer\./)).toBeVisible();
+});
+
 test("a paid deal is cancelled only when both agree, and the buyer gets the money back", async ({ browser }) => {
   const { buyer, seller } = await paidDeal(browser, "Sent by courier or post");
   // The seller asks, then thinks again.

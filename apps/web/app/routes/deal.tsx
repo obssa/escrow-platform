@@ -211,9 +211,21 @@ function Next({ deal }: { readonly deal: DealView }) {
     case "COMPLETED":
       return <p>Done. The seller has been paid.</p>;
     case "CANCELLED":
-      if (deal.holding?.state === "REFUND_PENDING") return <p>The deal is cancelled. The money is on its way back to the buyer.</p>;
-      if (deal.holding?.state === "REFUNDED") return <p>The deal is cancelled. The money has been returned to the buyer.</p>;
-      return <p>The deal is cancelled. Nothing was paid, so nothing needs to be returned.</p>;
+    case "EXPIRED": {
+      const ended = deal.state === "CANCELLED" ? "The deal is cancelled." : "The deal expired.";
+      // Money may have been paid after all (a payment that went through after the deal ended): it is going back.
+      if (deal.moneyBack !== null)
+        return deal.moneyBack.returned ? (
+          <p>
+            {ended} {birr(deal.moneyBack.amount)} has been returned to the buyer.
+          </p>
+        ) : (
+          <p>
+            {ended} {birr(deal.moneyBack.amount)} is on its way back to the buyer.
+          </p>
+        );
+      return <p>{ended} Nothing was paid, so nothing needs to be returned.</p>;
+    }
     default:
       return <p>{status(deal.state).label}.</p>;
   }
@@ -251,13 +263,13 @@ export default function DealPage() {
     ? "Held for this deal"
     : deal.state === "ACCEPTED" || deal.state === "COMPLETED"
       ? "Released to the seller"
-      : deal.holding?.state === "REFUND_PENDING"
-        ? "Being returned to the buyer"
-        : deal.holding?.state === "REFUNDED"
+      : deal.moneyBack !== null && ended
+        ? deal.moneyBack.returned
           ? "Returned to the buyer"
-          : ended
-            ? "Nothing was paid"
-            : "Not paid yet";
+          : "Being returned to the buyer"
+        : ended
+          ? "Nothing was paid"
+          : "Not paid yet";
   const request = deal.state === "ACTIVE" ? deal.cancelRequest : null;
   const theyAsked = request !== null && request.askedBy !== deal.yourSide;
 
@@ -271,7 +283,7 @@ export default function DealPage() {
         <span className={`chip ${chip.tone}`} data-state={deal.state}>
           {chip.label}
         </span>
-        <p className="amount">{birr(q.buyerPays)}</p>
+        <p className="amount">{birr(deal.moneyBack !== null && ended ? deal.moneyBack.amount : q.buyerPays)}</p>
         <p className="where">{where}</p>
         <div className="next">
           <p className="eyebrow">What happens next</p>

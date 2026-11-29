@@ -129,6 +129,11 @@ export type DealView = {
   readonly holding: { readonly id: string; readonly state: string; readonly amount: MoneyView } | null;
   /** One side's open request to cancel a paid deal, waiting for the other side. Only while the deal is active. */
   readonly cancelRequest: { readonly id: string; readonly askedBy: Side; readonly askedAt: number } | null;
+  /**
+   * Money going back to the buyer for this deal (a cancel by agreement, or a payment made after the deal could no longer
+   * use it), in total, and whether all of it has been returned. Null when there is none.
+   */
+  readonly moneyBack: { readonly amount: MoneyView; readonly returned: boolean } | null;
   /** The deal's latest dispute, if it has one: what it is about, under which version of the terms, and in whose words. */
   readonly dispute: {
     readonly id: string;
@@ -225,6 +230,11 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
         ends: string;
       }
     | undefined;
+  const back = await tx.query(
+    "SELECT coalesce(sum(amount), 0)::text AS amount, count(*)::int AS refunds, bool_and(state = 'CONFIRMED') AS returned FROM app.refunds WHERE deal_id = $1",
+    [deal.id],
+  );
+  const moneyBack = back.rows[0] as { amount: string; refunds: number; returned: boolean | null };
   const side = (record: Agreement["buyer"]): SideView => ({ confirmed: record.confirmed, accepted: record.acceptedVersion === deal.agreement.version });
 
   return {
@@ -247,6 +257,7 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     inspectionEndsAt: deal.inspection_ends_at === null ? null : Number(deal.inspection_ends_at),
     holding: holding === undefined ? null : { id: holding.id, state: holding.state, amount: { amount: holding.amount, currency: holding.currency } },
     cancelRequest: request === undefined ? null : { id: request.id, askedBy: request.asked_by, askedAt: Number(request.asked_at) },
+    moneyBack: moneyBack.refunds === 0 ? null : { amount: { amount: moneyBack.amount, currency: "ETB" }, returned: moneyBack.returned === true },
     dispute:
       dispute === undefined
         ? null
