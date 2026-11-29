@@ -5,6 +5,7 @@ import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, 
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { openDispute } from "../deals/dispute-flow.js";
+import { answerOffer, makeOffer, withdrawOffer } from "../deals/dispute-offer-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
 import { liftRefundHold, requeueRefund, resolveRefundHoldAsMade } from "../deals/refund-flow.js";
@@ -21,7 +22,18 @@ import {
 import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
-import { cancelAnswerBody, changeTermsBody, disputeBody, handoverBody, pauseBody, proposeBody, requeueBody, seenVersionBody } from "./schemas.js";
+import {
+  cancelAnswerBody,
+  changeTermsBody,
+  disputeBody,
+  handoverBody,
+  offerAnswerBody,
+  offerBody,
+  pauseBody,
+  proposeBody,
+  requeueBody,
+  seenVersionBody,
+} from "./schemas.js";
 
 /**
  * The HTTP layer. See docs/02-architecture.md, section 8.
@@ -239,6 +251,44 @@ export const routes: readonly Route[] = [
         }),
       );
     },
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/dispute-offers",
+    summary: "Offer an outcome to a dispute: release everything to the seller, or refund everything to the buyer. Replaces any open offer.",
+    access: "user",
+    idempotent: true,
+    body: offerBody,
+    handle: async (call) =>
+      answer(
+        await makeOffer(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call), kind: (call.body as z.infer<typeof offerBody>).kind }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/dispute-offers/:offerId/answer",
+    summary: "The other side accepts the offer (it is carried out at once and the dispute is settled) or declines it.",
+    access: "user",
+    idempotent: true,
+    body: offerAnswerBody,
+    handle: async (call) =>
+      answer(
+        await answerOffer(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          dealId: id(call),
+          offerId: param(call, "offerId"),
+          accept: (call.body as z.infer<typeof offerAnswerBody>).accept,
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/deals/:id/dispute-offers/:offerId/withdraw",
+    summary: "The side that made an offer takes it back.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) =>
+      answer(await withdrawOffer(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call), offerId: param(call, "offerId") })),
   },
   {
     method: "POST",

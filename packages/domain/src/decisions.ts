@@ -1,6 +1,6 @@
 import type { Side } from "./agreement.js";
 import { refundAmounts } from "./fees.js";
-import type { DealEvent, DealState, HoldingState } from "./machines.js";
+import type { DealEvent, DealState, DisputeState, HoldingState } from "./machines.js";
 import { add, type Money } from "./money.js";
 import type { Category, Level, RuleSet } from "./rules.js";
 
@@ -370,6 +370,58 @@ export function decideOpenDispute(rules: RuleSet, inputs: OpenDisputeInputs): Op
     event: allowed ? "open_dispute" : null,
     negotiationEndsAt: allowed ? hoursAfter(inputs.now, rules.dispute.negotiationHours) : null,
   };
+}
+
+/* ---- Both sides accepted an offer that settles a dispute. What happens to the money? ---- */
+
+export type OfferKind = "RELEASE" | "REFUND";
+
+export interface AcceptOfferInputs {
+  readonly offer: OfferKind;
+  readonly deal: DealState;
+  readonly dispute: DisputeState;
+  readonly now: number;
+  readonly negotiationEndsAt: number;
+  /** Every holding of the deal that is not closed. */
+  readonly holdings: readonly HoldingState[];
+  /** What is held, and what the provider kept when the buyer paid (it does not give it back on a refund). */
+  readonly held: Money;
+  readonly collectionCharge: Money;
+}
+
+export type AcceptOfferReason =
+  /** The dispute is no longer in its time to agree (a person is reviewing it, or it is settled). */
+  | "NOT_NEGOTIATING"
+  /** The time to agree is over: a case handler decides now. */
+  | "NEGOTIATION_OVER"
+  /** The money is not frozen by this dispute. */
+  | "MONEY_NOT_FROZEN"
+  | "CURRENCY_MISMATCH";
+
+export interface AcceptOfferDecision extends Decision<"dispute_offer", AcceptOfferInputs, AcceptOfferReason> {
+  /** The deal's event: the seller is paid (release) or the buyer gets the money back (refund). Null when denied. */
+  readonly event: "decide_for_seller" | "decide_for_buyer" | null;
+  /** For a refund: what goes back to the buyer, and what is kept for the provider's charge. */
+  readonly refund: { readonly toBuyer: Money; readonly kept: Money } | null;
+}
+
+/**
+ * Both sides accepted an offer while the dispute is in its time to agree (docs/03, section 8): it is carried out at once,
+ * as a decision both parties made. A release pays the seller as if the buyer had accepted the item (fee and all); a
+ * refund gives the money held back to the buyer, the provider's charge borne as the rule set says (`refundAmounts`).
+ */
+export function decideAcceptOffer(rules: RuleSet, inputs: AcceptOfferInputs): AcceptOfferDecision {
+  const reasons: AcceptOfferReason[] = [];
+  if (inputs.dispute !== "NEGOTIATING" || inputs.deal !== "DISPUTED") reasons.push("NOT_NEGOTIATING");
+  if (inputs.now >= inputs.negotiationEndsAt) reasons.push("NEGOTIATION_OVER");
+  if (inputs.holdings.length === 0 || inputs.holdings.some((holding) => holding !== "FROZEN")) reasons.push("MONEY_NOT_FROZEN");
+  const amounts = refundAmounts(rules, inputs.held, inputs.collectionCharge);
+  if (!amounts.ok) reasons.push("CURRENCY_MISMATCH");
+  const base = { kind: "dispute_offer", ruleSetVersion: rules.version, inputs } as const;
+  if (reasons.length > 0 || !amounts.ok) return { ...base, outcome: "deny", reasons, event: null, refund: null };
+  return inputs.offer === "RELEASE"
+    ? { ...base, outcome: "allow", reasons: [], event: "decide_for_seller", refund: null }
+    : { ...base, outcome: "allow", reasons: [], event: "decide_for_buyer", refund: amounts.value };
 }
 
 /* ---- Both sides agree to cancel a paid deal. How much goes back? ---- */

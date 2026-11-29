@@ -1,24 +1,11 @@
-import {
-  type DealState,
-  dealMachine,
-  decideMutualCancel,
-  err,
-  holdingMachine,
-  money,
-  ok,
-  type Result,
-  ruleSetVersion,
-  type Side,
-  transition,
-  unwrap,
-} from "@escrow/domain";
-import { accounts, balanceOf, heldOwedBack, post, type Queryable, refundChargeKept } from "@escrow/ledger";
+import { type DealState, dealMachine, decideMutualCancel, err, ok, type Result, ruleSetVersion, type Side, transition, unwrap } from "@escrow/domain";
+import type { Queryable } from "@escrow/ledger";
 import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Actor, asParty, type DealRow, type DealView, recordDecision, recordEvent, TS, UUID, view } from "./agreement-flow.js";
 import type { FundingContext } from "./funding-flow.js";
-import { queueHoldingRefund } from "./refund-flow.js";
+import { heldMoneyOf, refundHolding } from "./holding-refund.js";
 
 /**
  * Cancelling a paid deal by agreement (docs/03-domain-and-money.md, section 4.5). One side asks; the other agrees or
@@ -174,28 +161,11 @@ async function cancelByAgreement(
   const rows = holdings.rows as { id: string; state: string }[];
   if (rows.some((holding) => holding.state !== "FUNDED")) return err({ code: "MONEY_NOT_SIMPLY_HELD" });
   for (const holding of rows) {
-    // The payment that funded it. Part payments are not built: a funded holding has exactly one.
-    const funding = await tx.query("SELECT id FROM app.payments WHERE holding_id = $1 AND result = 'funded'", [holding.id]);
-    if (funding.rows.length !== 1) throw new Error(`holding ${holding.id} has ${funding.rows.length} funding payments; expected one`);
-    const paymentId = (funding.rows[0] as { id: string }).id;
-    const charge = await tx.query(
-      `SELECT coalesce(sum(p.amount), 0)::text AS amount FROM ledger.postings p JOIN ledger.entries e ON e.id = p.entry_id
-        WHERE e.idempotency_key = $1 AND p.account_kind = 'provider_charges' AND p.direction = 'debit'`,
-      [`payment_collected:${paymentId}`],
-    );
-    const held = unwrap(money(await balanceOf(tx, accounts.dealHeld(holding.id))));
-    const collectionCharge = unwrap(money(BigInt((charge.rows[0] as { amount: string }).amount)));
+    const { paymentId, held, collectionCharge } = await heldMoneyOf(tx, holding.id);
     const decision = decideMutualCancel(rules.value, { deal: deal.state, held, collectionCharge });
     const amounts = unwrap(decision.amounts === null ? err(decision.reasons) : ok(decision.amounts));
-
     // The money goes back to the payment it came from, by the same steps as any money owed back.
-    const refundId = await queueHoldingRefund(tx, ctx, { dealId: deal.id, holdingId: holding.id, paymentId, amount: amounts.toBuyer });
-    // A funded holding has never been refunded, so its refund is always new.
-    if (refundId === null) throw new Error(`holding ${holding.id} already has a refund`);
-    unwrap(await post(tx, unwrap(heldOwedBack({ holdingId: holding.id, paymentId, amount: amounts.toBuyer }))));
-    if (amounts.kept.amount > 0n) unwrap(await post(tx, unwrap(refundChargeKept({ holdingId: holding.id, refundId, amount: amounts.kept }))));
-    const pending = unwrap(transition(holdingMachine, "FUNDED", "decide_refund", "system"));
-    await tx.query(`UPDATE app.holdings SET state = $2, updated_at = ${TS(3)} WHERE id = $1`, [holding.id, pending, now]);
+    await refundHolding(tx, ctx, { dealId: deal.id, holdingId: holding.id, from: "FUNDED", paymentId, amounts });
     await recordDecision(tx, deal.id, decision, now);
   }
 

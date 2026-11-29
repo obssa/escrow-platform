@@ -144,6 +144,8 @@ export type DealView = {
     readonly about: { readonly point: number } | { readonly term: string };
     readonly statement: string;
     readonly negotiationEndsAt: number;
+    /** The offer waiting for an answer, if any. */
+    readonly offer: { readonly id: string; readonly kind: string; readonly madeBy: Side; readonly madeAt: number } | null;
   } | null;
 };
 
@@ -235,6 +237,13 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     [deal.id],
   );
   const moneyBack = back.rows[0] as { amount: string; refunds: number; returned: boolean | null };
+  const offers =
+    dispute === undefined
+      ? { rows: [] }
+      : await tx.query(`SELECT id, kind, made_by, ${MS("created_at")} AS made_at FROM app.dispute_offers WHERE dispute_id = $1 AND state = 'OPEN'`, [
+          dispute.id,
+        ]);
+  const offer = offers.rows[0] as { id: string; kind: string; made_by: Side; made_at: string } | undefined;
   const side = (record: Agreement["buyer"]): SideView => ({ confirmed: record.confirmed, accepted: record.acceptedVersion === deal.agreement.version });
 
   return {
@@ -270,6 +279,7 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
             about: dispute.point_index === null ? { term: dispute.term as string } : { point: dispute.point_index },
             statement: dispute.statement,
             negotiationEndsAt: Number(dispute.ends),
+            offer: offer === undefined ? null : { id: offer.id, kind: offer.kind, madeBy: offer.made_by, madeAt: Number(offer.made_at) },
           },
   };
 }
