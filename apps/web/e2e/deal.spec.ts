@@ -157,10 +157,14 @@ test("money paid after the deal was cancelled is shown going back, not 'nothing 
   });
   expect(cancelled.status()).toBe(200);
   await buyer.getByRole("button", { name: "Pay now (test)" }).click();
+  // The simulated provider took the payment (an alert would say why not).
+  await expect(buyer.getByRole("alert")).toHaveCount(0);
   await expect(async () => {
-    await buyer.reload();
-    await expect(buyer.locator(".where")).toHaveText(/Being returned to the buyer|Returned to the buyer/, { timeout: 1_000 });
+    const seen = await (await request.get(`${API_URL}/v1/deals/${dealId}`, { headers: { "x-test-user": buyerName } })).json();
+    expect(seen.moneyBack, JSON.stringify({ state: seen.state, holding: seen.holding, moneyBack: seen.moneyBack })).not.toBeNull();
   }).toPass({ timeout: 20_000 });
+  await buyer.reload();
+  await expect(buyer.locator(".where")).toHaveText(/Being returned to the buyer|Returned to the buyer/);
   await expect(chip(buyer)).toHaveText("Cancelled");
   await expect(buyer.getByText(/The deal is cancelled\. ETB 20,000\.00 (is on its way back|has been returned) to the buyer\./)).toBeVisible();
 });
