@@ -7,7 +7,7 @@ import { allMigrations } from "../platform/migrations.js";
 import { publish, takeOutbox } from "../platform/queue.js";
 import { workerConcurrency } from "../runtime/start.js";
 import { type Context, dayStart, proposeDeal, requestTermsChange } from "./agreement-flow.js";
-import { processOutbox } from "./worker.js";
+import { MAX_FAILURES, processOutbox } from "./worker.js";
 
 /**
  * Each test runs on later days than the one before it: limits count everything since the start of a day or month.
@@ -203,6 +203,31 @@ describe("findings 4 and 5: the worker's lanes", () => {
     // By the time the pass reported, the other lane had finished its row.
     expect(finished).toBe(1);
     expect((await db.app.query("SELECT done_at IS NOT NULL AS done FROM app.outbox WHERE payload ->> 'refundId' = $1", [fine])).rows).toEqual([{ done: true }]);
+    await pool.end();
+  });
+
+  it("a worker whose lease ran out while its handler failed for the last time neither sets the row aside nor raises the alert (review of #22)", async () => {
+    await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE done_at IS NULL");
+    const refundId = "019ad000-0000-7000-8000-00000000000d";
+    const id = await publish(db.app, "test", "refund.send", { refundId });
+    await db.owner.query("UPDATE app.outbox SET failures = $2 WHERE id = $1", [id, MAX_FAILURES - 1]);
+    const pool = new pg.Pool({ connectionString: db.appUri, max: 2 });
+    const overtaken = new Proxy(pool, {
+      get(target, property) {
+        if (property !== "query") return Reflect.get(target, property, target);
+        return async (sql: string, params?: unknown[]) => {
+          if (sql.includes("FROM app.refunds r")) {
+            // While the handler runs, its lease runs out and another worker takes the row.
+            await db.owner.query("UPDATE app.outbox SET lease = uuidv7() WHERE id = $1", [id]);
+            throw new Error("handler broke");
+          }
+          return target.query(sql, params);
+        };
+      },
+    }) as unknown as pg.Pool;
+    expect(await processOutbox(context({ pool: overtaken }), { limit: 10, leaseSeconds: 60, retrySeconds: 0 })).toEqual({ handled: 0, deferred: 0, failed: 1 });
+    expect((await db.app.query("SELECT dead_at FROM app.outbox WHERE id = $1", [id])).rows).toEqual([{ dead_at: null }]);
+    expect((await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'worker.set_aside' AND payload ->> 'rowId' = $1", [id])).rows).toEqual([]);
     await pool.end();
   });
 

@@ -186,6 +186,10 @@ describe("believing a payout or refund", () => {
       outcome: "mismatch",
       reason: "REFERENCE",
     });
+    // A charge below zero, or in another currency, cannot be right (independent review of #22).
+    for (const charge of [santim(-5n), dollars]) {
+      expect(await confirmTransfer(answering({ transfer: { ...sent, charge } }), "refund", wanted)).toEqual({ outcome: "mismatch", reason: "CHARGE" });
+    }
     expect(await confirmTransfer(answering({ transfer: { ...sent, state: "failed" } }), "transfer", wanted)).toEqual({
       outcome: "failed",
       reason: "no reason given",

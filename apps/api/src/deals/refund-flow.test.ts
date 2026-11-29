@@ -9,6 +9,7 @@ import { allMigrations } from "../platform/migrations.js";
 import { receiveProviderCallback, settlePayment, startPayment } from "./funding-flow.js";
 import { pollSubmittedRefunds, queueReturn, sendRefund, settleRefund } from "./refund-flow.js";
 import { setPayoutsPaused } from "./release-flow.js";
+import { SEND_CLAIM_MS } from "./sending.js";
 import { processInbox, processOutbox } from "./worker.js";
 
 let db: TestDatabase;
@@ -133,7 +134,9 @@ describe("money that could not fund its deal goes back", () => {
   it("ten workers sending and then settling one refund at the same moment move the money once", async () => {
     const { paymentId, refundId } = await unmatched();
     const sent = await Promise.all(Array.from({ length: 10 }, () => sendRefund(context(), refundId)));
-    expect(sent.every((s) => s === "submitted")).toBe(true);
+    // One sends at a time; the others find it being sent and wait, or send again under the same reference.
+    expect(sent).toContain("submitted");
+    expect(sent.every((s) => s === "submitted" || s === "busy")).toBe(true);
     expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attempt: 1 });
     expect(await inTransit(refundId)).toBe(PAID);
 
@@ -321,7 +324,8 @@ describe("finding out what happened to a refund", () => {
       "UPDATE app.refunds SET state = 'CONFIRMED' WHERE id = $1",
       [failing.refundId],
     );
-    expect(failed).toBe("failed");
+    // Someone else had finished it: nothing is booked here.
+    expect(failed).toBe("already_settled");
     expect(await refundOf(failing.paymentId)).toMatchObject({ state: "CONFIRMED", attention: null });
   });
 
@@ -342,3 +346,95 @@ function unwrapStatus(result: Awaited<ReturnType<typeof sim.verifyRefund>>): Tra
   if (!result.ok) throw new Error(`no refund: ${result.error.code}`);
   return result.value;
 }
+
+describe("review of #22: one worker at a time sends a refund, and odd answers are refused", () => {
+  it("a slow worker whose refused send was overtaken by another worker's send books nothing", async () => {
+    const before = await owedBack();
+    const { paymentId, refundId } = await unmatched();
+    let overtaken: string | null = null;
+    const slow = context({
+      provider: providerLike({
+        createRefund: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })),
+        verifyRefund: async (reference) => {
+          const stale = await sim.verifyRefund(reference);
+          clock.now += SEND_CLAIM_MS + 1;
+          overtaken = await sendRefund(context(), refundId);
+          return stale;
+        },
+      }),
+    });
+    expect(await sendRefund(slow, refundId)).toBe("nothing_to_do");
+    expect(overtaken).toBe("submitted");
+    // Before the fix the money was booked as owed back again, though it had been returned.
+    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: null });
+    expect(await owedBack()).toBe(before);
+    sim.processOutgoing();
+    expect(await settleRefund(context(), refundId)).toBe("confirmed");
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("a second worker waits while the first is sending, and a claim left by a worker that died runs out", async () => {
+    const { refundId } = await unmatched();
+    let meanwhile: string | null = null;
+    const first = context({
+      provider: providerLike({
+        createRefund: async (input) => {
+          meanwhile = await sendRefund(context(), refundId);
+          return sim.createRefund(input);
+        },
+      }),
+    });
+    expect(await sendRefund(first, refundId)).toBe("submitted");
+    expect(meanwhile).toBe("busy");
+
+    await db.owner.query("UPDATE app.refunds SET sender = uuidv7(), sender_until = to_timestamp($2 / 1000.0) WHERE id = $1", [refundId, clock.now + 1_000]);
+    expect(await processOutbox(context(), pass)).toEqual({ handled: 0, deferred: 1, failed: 0 });
+    clock.now += 1_001;
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+  });
+
+  it("a confirmation with a charge below zero is never booked; a person is told", async () => {
+    const { paymentId, refundId } = await unmatched();
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+    sim.processOutgoing();
+    const status = unwrapStatus(await sim.verifyRefund(refundId));
+    const odd = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(ok({ ...status, charge: ETB(-5n) })) }) });
+    expect(await settleRefund(odd, refundId)).toBe("mismatch");
+    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: "CHARGE_MISMATCH" });
+    expect(await inTransit(refundId)).toBe(PAID);
+  });
+
+  it("a request that never arrived is sent again; the provider's own refusal goes to a person", async () => {
+    const { paymentId, refundId } = await unmatched();
+    // Nothing reaches the provider during an outage; the next send makes the refund.
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    expect(await sim.verifyRefund(refundId)).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+    sim.processOutgoing();
+    expect(await settleRefund(context(), refundId)).toBe("confirmed");
+
+    // The simulator itself refuses a refund for more than the payment it gives back to.
+    const second = await unmatched();
+    await db.owner.query("UPDATE app.refunds SET amount = $2 WHERE id = $1", [second.refundId, (PAID + 1n).toString()]);
+    expect(await sendRefund(context(), second.refundId)).toBe("refused");
+    expect(await refundOf(second.paymentId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "PROVIDER_REJECTED" });
+    expect(paymentId).not.toBe(second.paymentId);
+  });
+
+  it("ten workers settling one payment of the wrong amount at once queue one return", async () => {
+    const deal = await agreed();
+    const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    sim.customerPays(payment.paymentId, ETB(PAID));
+    const outcomes = await Promise.all(Array.from({ length: 10 }, () => settlePayment(context(), payment.paymentId)));
+    expect(outcomes.filter((o) => o === "unmatched")).toHaveLength(1);
+    expect((await db.app.query("SELECT id FROM app.refunds WHERE payment_id = $1", [payment.paymentId])).rows).toHaveLength(1);
+    expect(
+      (
+        await db.app.query("SELECT 1 FROM app.outbox o JOIN app.refunds r ON r.id::text = o.payload ->> 'refundId' WHERE r.payment_id = $1", [
+          payment.paymentId,
+        ])
+      ).rows,
+    ).toHaveLength(1);
+  });
+});
