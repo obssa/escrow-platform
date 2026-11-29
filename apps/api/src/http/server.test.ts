@@ -246,6 +246,30 @@ describe("who may do what", () => {
     expect([again.status, again.body.code]).toEqual([409, "NOT_DISPUTABLE"]);
   });
 
+  it("an offer settles a dispute when the other side accepts it", async () => {
+    const { dealId, buyer, seller } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    await call("POST", `/v1/deals/${dealId}/disputes`, {
+      user: buyer,
+      key: key(),
+      body: { reason: "NOT_DELIVERED", term: "delivery", statement: "Nothing came." },
+    });
+    expect((await call("POST", `/v1/deals/${dealId}/dispute-offers`, { user: seller, key: key(), body: { kind: "SPLIT" } })).status).toBe(400);
+    const made = await call("POST", `/v1/deals/${dealId}/dispute-offers`, { user: seller, key: key(), body: { kind: "REFUND" } });
+    expect([made.status, made.body.dispute.offer.kind]).toEqual([200, "REFUND"]);
+    const url = (action: string) => `/v1/deals/${dealId}/dispute-offers/${made.body.dispute.offer.id}/${action}`;
+    expect((await call("POST", url("answer"), { user: buyer, key: key(), body: { accept: "yes" } })).status).toBe(400);
+    const notTheirs = await call("POST", url("withdraw"), { user: buyer, key: key() });
+    expect([notTheirs.status, notTheirs.body.code]).toEqual([403, "ONLY_THE_MAKER_WITHDRAWS"]);
+    const accepted = await call("POST", url("answer"), { user: buyer, key: key(), body: { accept: true } });
+    expect([accepted.status, accepted.body.state, accepted.body.dispute.state]).toEqual([200, "CANCELLED", "CLOSED"]);
+    const late = await call("POST", url("withdraw"), { user: seller, key: key() });
+    expect([late.status, late.body.code]).toEqual([404, "OFFER_NOT_FOUND"]);
+  });
+
   it("either side cancels a deal not yet paid, once; a stranger cannot", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     expect((await call("POST", `/v1/deals/${dealId}/cancel`, { user: kit.person(), key: key() })).status).toBe(404);

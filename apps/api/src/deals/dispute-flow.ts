@@ -59,11 +59,11 @@ export interface OpenDisputeInput {
   readonly statement: string;
 }
 
-async function recordDisputeEvent(
+export async function recordDisputeEvent(
   tx: Queryable,
   ctx: ReleaseContext,
   disputeId: string,
-  event: DisputeEvent | "open",
+  event: DisputeEvent | "open" | "offer_made" | "offer_withdrawn" | "offer_declined",
   from: DisputeState,
   to: DisputeState,
   actor: Side | "system",

@@ -6,6 +6,7 @@ import {
   checkDealLimits,
   checkPlatformCap,
   type DealLimitInputs,
+  decideAcceptOffer,
   decideCancel,
   decideExpiry,
   decideHandover,
@@ -160,6 +161,54 @@ describe("opening a dispute", () => {
     }
     expect(decideOpenDispute(rules, { ...open, holdings: ["FROZEN"] })).toMatchObject({ reasons: ["MONEY_NOT_HELD"] });
     expect(decideOpenDispute(rules, { ...open, holdings: [] })).toMatchObject({ reasons: ["MONEY_NOT_HELD"] });
+  });
+});
+
+describe("an offer that settles a dispute is accepted", () => {
+  const inputs = {
+    offer: "RELEASE",
+    deal: "DISPUTED",
+    dispute: "NEGOTIATING",
+    now: 1_000,
+    negotiationEndsAt: 2_000,
+    holdings: ["FROZEN"],
+    held: birr(10_000n),
+    collectionCharge: birr(150n),
+  } as const;
+
+  it("a release pays the seller; a refund gives the buyer everything held when the platform bears the provider's charge", () => {
+    expect(decideAcceptOffer(rules, inputs)).toEqual({
+      kind: "dispute_offer",
+      ruleSetVersion: 1,
+      outcome: "allow",
+      reasons: [],
+      inputs,
+      event: "decide_for_seller",
+      refund: null,
+    });
+    expect(decideAcceptOffer(rules, { ...inputs, offer: "REFUND" })).toMatchObject({
+      outcome: "allow",
+      event: "decide_for_buyer",
+      refund: { toBuyer: birr(10_000n), kept: birr(0n) },
+    });
+    const buyerBears = { ...rules, refund: { providerChargeBorneBy: "buyer" as const } };
+    expect(decideAcceptOffer(buyerBears, { ...inputs, offer: "REFUND" }).refund).toEqual({ toBuyer: birr(9_850n), kept: birr(150n) });
+    // The machines agree: a decision both parties made is carried out by the system.
+    expect(transition(dealMachine, "DISPUTED", "decide_for_seller", "system")).toEqual({ ok: true, value: "ACCEPTED" });
+    expect(transition(dealMachine, "DISPUTED", "decide_for_buyer", "system")).toEqual({ ok: true, value: "CANCELLED" });
+    expect(transition(holdingMachine, "FROZEN", "unfreeze", "system")).toEqual({ ok: true, value: "FUNDED" });
+    expect(transition(holdingMachine, "FROZEN", "decide_refund", "system")).toEqual({ ok: true, value: "REFUND_PENDING" });
+  });
+
+  it("only in the time to agree, on money frozen by the dispute", () => {
+    for (const dispute of ["OPEN", "IN_REVIEW", "DECIDED", "CLOSED", "WITHDRAWN"] as const) {
+      expect(decideAcceptOffer(rules, { ...inputs, dispute })).toMatchObject({ outcome: "deny", reasons: ["NOT_NEGOTIATING"], event: null, refund: null });
+    }
+    expect(decideAcceptOffer(rules, { ...inputs, deal: "ACCEPTED" })).toMatchObject({ reasons: ["NOT_NEGOTIATING"] });
+    expect(decideAcceptOffer(rules, { ...inputs, now: 2_000 })).toMatchObject({ reasons: ["NEGOTIATION_OVER"] });
+    expect(decideAcceptOffer(rules, { ...inputs, holdings: ["FUNDED"] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
+    expect(decideAcceptOffer(rules, { ...inputs, holdings: [] })).toMatchObject({ reasons: ["MONEY_NOT_FROZEN"] });
+    expect(decideAcceptOffer(rules, { ...inputs, held: foreign })).toMatchObject({ outcome: "deny", reasons: ["CURRENCY_MISMATCH"] });
   });
 });
 

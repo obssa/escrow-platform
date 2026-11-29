@@ -65,6 +65,10 @@ export const disputeBody = z
   .strict()
   .refine((body) => (body.point === undefined) !== (body.term === undefined), "name exactly one agreed point or term");
 
+/** An offer that settles a dispute, and the other side's answer to it. */
+export const offerBody = z.object({ kind: z.enum(["RELEASE", "REFUND"]) }).strict();
+export const offerAnswerBody = z.object({ accept: z.boolean() }).strict();
+
 /** The other side's answer to a request to cancel a paid deal. */
 export const cancelAnswerBody = z.object({ agree: z.boolean() }).strict();
 

@@ -424,6 +424,7 @@ Each automatic choice is made by a pure function of its inputs and one rule set.
 | `deal_cancel`        | May this side cancel the deal alone, now?                                                                    | allow, deny                  |
 | `mutual_cancel`      | Both sides agreed to cancel a paid deal: how much goes back, and how much is kept for the provider's charge? | allow, deny                  |
 | `open_dispute`       | May this side open a dispute now, and when does the time to agree end?                                       | allow, deny                  |
+| `dispute_offer`      | Both sides accepted an offer: is it still in time, on frozen money, and how much goes back?                  | allow, deny                  |
 
 A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
 
@@ -495,7 +496,19 @@ The code is `apps/api/src/deals/dispute-flow.ts`; the decision is `decideOpenDis
 - Opening it, in one transaction under the deal's lock: every holding freezes (`FROZEN`), the deal is `DISPUTED`, any open request to cancel lapses, and the dispute starts its time to agree (rule set: `dispute.negotiationHours`, 72 in the placeholder). The deal's history, the dispute's own history (rows only added) and a decision record (`open_dispute`) say who opened it and when; a message is queued for the other side.
 - A frozen holding and a disputed deal release nothing: the buyer accepting, the end of the checking time and the handover code are all refused. Releasing and disputing at the same moment are serialised by the deal's lock; tests run each pair at once (accept and dispute, the end of the checking time and a last-moment dispute, the handover code and the seller's dispute) and in each order.
 - The statement is personal data: shown to both sides and the case handler, never logged.
-- Next: structured offers and their execution, then review, decision and appeal by a case handler, then evidence files and the screens.
+- Next: review, decision and appeal by a case handler, then evidence files and the screens.
+
+### 8.2 Offers (built)
+
+The code is `apps/api/src/deals/dispute-offer-flow.ts`; the decision is `decideAcceptOffer`. Endpoints: `POST /v1/deals/{id}/dispute-offers` (`{ "kind": "RELEASE" | "REFUND" }`), then `…/dispute-offers/{offerId}/answer` (`{ "accept": true | false }`) or `…/withdraw`.
+
+1. While the dispute is in its time to agree, either side offers an outcome: release everything to the seller, or refund everything to the buyer. A dispute has one open offer; a new one from either side replaces it (a counter-offer).
+2. Only the other side answers; only the maker withdraws. An answer names the offer, so an old one cannot be accepted by mistake.
+3. Accepting is a decision both parties made, carried out at once in one transaction under the deal's lock, and only while the time to agree lasts and the money is frozen by the dispute:
+   - **Release:** the money is unfrozen and released by the usual steps (the deal is `ACCEPTED`; fee, VAT and payout review as when a buyer accepts the item).
+   - **Refund:** the deal is `CANCELLED` and the money goes back to the buyer by the same steps as a cancel by agreement (`held_owed_back`; the provider's charge borne as the rule set says).
+   - The dispute is `DECIDED` and at once `CLOSED`: both parties made the decision, so there is nothing to appeal. A decision record (`dispute_offer`) keeps what was decided and the amounts; the dispute's history (rows only added) says who made, declined, withdrew and accepted each offer.
+4. A split (part to each side) is not offered yet. Which fee applies to a split, and who pays it, is the owner's decision.
 
 ## 9. Running safely with one operator
 
