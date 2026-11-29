@@ -66,7 +66,7 @@ export async function recordDisputeEvent(
   event: DisputeEvent | "open" | "offer_made" | "offer_withdrawn" | "offer_declined",
   from: DisputeState,
   to: DisputeState,
-  actor: Side | "system",
+  actor: Side | "system" | "operator",
   actorId: string,
 ): Promise<void> {
   await tx.query(`INSERT INTO app.dispute_events (dispute_id, event, from_state, to_state, actor, actor_id, at) VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)})`, [

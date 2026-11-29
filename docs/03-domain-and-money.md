@@ -425,6 +425,8 @@ Each automatic choice is made by a pure function of its inputs and one rule set.
 | `mutual_cancel`      | Both sides agreed to cancel a paid deal: how much goes back, and how much is kept for the provider's charge? | allow, deny                  |
 | `open_dispute`       | May this side open a dispute now, and when does the time to agree end?                                       | allow, deny                  |
 | `dispute_offer`      | Both sides accepted an offer: is it still in time, on frozen money, and how much goes back?                  | allow, deny                  |
+| `dispute_case`       | May this case be decided now, and until when may it be appealed?                                             | allow, deny                  |
+| `dispute_carry_out`  | Is a decided case past its appeal time, its money still frozen?                                              | allow, deny                  |
 
 A limit check lists every limit the deal breaks, so the screen can explain all of them at once. A flag from risk rules, a name mismatch or screening can only turn an automatic action into a review or a slower path. It can never cause money to move.
 
@@ -509,6 +511,15 @@ The code is `apps/api/src/deals/dispute-offer-flow.ts`; the decision is `decideA
    - **Refund:** the deal is `CANCELLED` and the money goes back to the buyer by the same steps as a cancel by agreement (`held_owed_back`; the provider's charge borne as the rule set says).
    - The dispute is `DECIDED` and at once `CLOSED`: both parties made the decision, so there is nothing to appeal. A decision record (`dispute_offer`) keeps what was decided and the amounts; the dispute's history (rows only added) says who made, declined, withdrew and accepted each offer.
 4. A split (part to each side) is not offered yet. Which fee applies to a split, and who pays it, is the owner's decision.
+
+### 8.3 Review and the case handler's decision (built)
+
+The code is `apps/api/src/deals/case-flow.ts`; the decisions are `decideCase` and `decideCarryOut`. Endpoint: `POST /v1/staff/disputes/{id}/decide` (permission `dispute.decide`: administrator, dispute handler).
+
+1. When the time to agree ends without an accepted offer, the worker (in its polling rounds) sends the dispute to review (`IN_REVIEW`); an open offer lapses, and a message is queued for a case handler.
+2. The case handler records the outcome (release or refund), exactly one agreed point or term that decides it, a reason from the template (not delivered, not as agreed, as agreed, no evidence, other) and a note both sides will read. The dispute is `DECIDED`; the decision record (`dispute_case`) keeps who decided what, on what, with the checks that allowed it, and the dispute's history has the case handler's id.
+3. The money stays frozen until the decision can no longer be appealed (rule set: `dispute.appealAllowed`, `dispute.appealHours`, 48 in the placeholder). Then the worker carries it out by the same steps as an accepted offer (release: unfreeze and release as usual; refund: the shared holding refund), records `dispute_carry_out`, and closes the dispute. A rule set with no appeal has it carried out at once.
+4. Not built yet: the appeal itself and its final decision (next), the case screen with the agreement first (step 8, back office), evidence files. Two-person checking of large decisions needs a second person on staff (section 9).
 
 ## 9. Running safely with one operator
 

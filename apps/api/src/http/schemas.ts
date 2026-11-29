@@ -1,5 +1,6 @@
 import { CATEGORIES, FEE_PAYERS } from "@escrow/domain";
 import { z } from "zod";
+import { DECISION_REASONS } from "../deals/case-flow.js";
 import { DISPUTE_REASONS, DISPUTE_TERMS } from "../deals/dispute-flow.js";
 import { REQUEUE_REASONS } from "../deals/sending.js";
 import { DELIVERY_METHODS, LIMITS, RETURN_RULES } from "../deals/terms.js";
@@ -71,6 +72,18 @@ export const offerAnswerBody = z.object({ accept: z.boolean() }).strict();
 
 /** The other side's answer to a request to cancel a paid deal. */
 export const cancelAnswerBody = z.object({ agree: z.boolean() }).strict();
+
+/** A case handler's decision: the outcome, exactly one agreed point or term that decides it, a reason and a note. */
+export const decideBody = z
+  .object({
+    outcome: z.enum(["RELEASE", "REFUND"]),
+    point: z.number().int().min(0).max(49).optional(),
+    term: z.enum(DISPUTE_TERMS).optional(),
+    reason: z.enum(DECISION_REASONS),
+    note: z.string().trim().min(1).max(2000),
+  })
+  .strict()
+  .refine((body) => (body.point === undefined) !== (body.term === undefined), "name exactly one agreed point or term");
 
 export const requeueBody = z.object({ reason: z.enum(REQUEUE_REASONS) }).strict();
 

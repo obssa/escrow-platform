@@ -123,8 +123,8 @@ describe("opening a dispute", () => {
     const { deal, buyer, seller } = await active();
     expect(failure(await open(seller, deal.id, "NOT_DELIVERED"))).toEqual({ code: "REASON_NOT_FOR_YOUR_SIDE" });
     expect(failure(await open(buyer, deal.id, "BUYER_NOT_CONFIRMING"))).toEqual({ code: "REASON_NOT_FOR_YOUR_SIDE" });
-    // The placeholder terms have four acceptance points.
-    expect(failure(await open(buyer, deal.id, "NOT_AS_DESCRIBED", { point: 4 }))).toEqual({ code: "UNKNOWN_POINT" });
+    // The test terms have two acceptance points: 0 and 1.
+    expect(failure(await open(buyer, deal.id, "NOT_AS_DESCRIBED", { point: 2 }))).toEqual({ code: "UNKNOWN_POINT" });
     expect(failure(await open("stranger", deal.id))).toEqual({ code: "NOT_FOUND" });
     expect(
       failure(

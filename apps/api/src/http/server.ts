@@ -4,6 +4,7 @@ import { z } from "zod";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
+import { decideDispute } from "../deals/case-flow.js";
 import { openDispute } from "../deals/dispute-flow.js";
 import { answerOffer, makeOffer, withdrawOffer } from "../deals/dispute-offer-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
@@ -25,6 +26,7 @@ import { problem, Refusal } from "./problem.js";
 import {
   cancelAnswerBody,
   changeTermsBody,
+  decideBody,
   disputeBody,
   handoverBody,
   offerAnswerBody,
@@ -382,6 +384,29 @@ export const routes: readonly Route[] = [
     body: pauseBody,
     handle: async ({ ctx, staff, body, idempotencyKey }) =>
       answer(await switchPayouts(ctx, staff.staffId, { idempotencyKey, paused: (body as z.infer<typeof pauseBody>).paused })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/disputes/:id/decide",
+    summary:
+      "A case handler decides a dispute in review: release or refund, the agreed point or term that decides it, and why. The money moves once it can no longer be appealed.",
+    access: "staff",
+    permission: "dispute.decide",
+    idempotent: true,
+    body: decideBody,
+    handle: async (call) => {
+      const body = call.body as z.infer<typeof decideBody>;
+      return answer(
+        await decideDispute(call.ctx, call.staff.staffId, {
+          idempotencyKey: call.idempotencyKey,
+          disputeId: id(call),
+          outcome: body.outcome,
+          deciding: body.point === undefined ? { term: body.term as NonNullable<typeof body.term> } : { point: body.point },
+          reason: body.reason,
+          note: body.note,
+        }),
+      );
+    },
   },
   {
     method: "POST",

@@ -27,6 +27,7 @@ export const STAFF_PERMISSIONS = {
   "payouts.pause": ["administrator", "finance"],
   /** Send a payout again after fixing what stopped it. */
   "payout.requeue": ["administrator", "finance"],
+  "dispute.decide": ["administrator", "dispute_handler"],
   /** Send a refund again after fixing what stopped it. */
   "refund.requeue": ["administrator", "finance"],
   /** Lift or resolve the hold on a payout or refund, once reconciled with the provider. */
