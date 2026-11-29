@@ -16,7 +16,20 @@ export function meta() {
   return [{ title: "Your deal" }];
 }
 
-const FORMS = ["confirm", "accept", "pay", "testPay", "deliver", "acceptDelivery", "handoverCode", "handover"] as const;
+const FORMS = [
+  "confirm",
+  "accept",
+  "pay",
+  "testPay",
+  "deliver",
+  "acceptDelivery",
+  "handoverCode",
+  "handover",
+  "cancel",
+  "askCancel",
+  "answerCancel",
+  "withdrawCancel",
+] as const;
 
 export async function loader({ request, params }: { request: Request; params: { id?: string } }) {
   const userId = await requireUser(request);
@@ -74,6 +87,20 @@ export async function action({ request, params }: { request: Request; params: { 
       break;
     case "acceptDelivery":
       result = await call(`/v1/deals/${id}/accept-delivery`);
+      break;
+    case "cancel":
+      result = await call(`/v1/deals/${id}/cancel`);
+      break;
+    case "askCancel":
+      result = await call(`/v1/deals/${id}/cancel-requests`);
+      break;
+    case "answerCancel":
+      result = await call(`/v1/deals/${id}/cancel-requests/${encodeURIComponent(String(form.get("requestId") ?? ""))}/answer`, {
+        agree: form.get("agree") === "yes",
+      });
+      break;
+    case "withdrawCancel":
+      result = await call(`/v1/deals/${id}/cancel-requests/${encodeURIComponent(String(form.get("requestId") ?? ""))}/withdraw`);
       break;
     case "handoverCode": {
       const issued = await api<{ readonly code: string | null }>("POST", `/v1/deals/${id}/handover-code`, { user: userId, idempotencyKey: key });
@@ -183,6 +210,10 @@ function Next({ deal }: { readonly deal: DealView }) {
       return <p>The money is released to the seller and on its way.</p>;
     case "COMPLETED":
       return <p>Done. The seller has been paid.</p>;
+    case "CANCELLED":
+      if (deal.holding?.state === "REFUND_PENDING") return <p>The deal is cancelled. The money is on its way back to the buyer.</p>;
+      if (deal.holding?.state === "REFUNDED") return <p>The deal is cancelled. The money has been returned to the buyer.</p>;
+      return <p>The deal is cancelled. Nothing was paid, so nothing needs to be returned.</p>;
     default:
       return <p>{status(deal.state).label}.</p>;
   }
@@ -214,7 +245,21 @@ export default function DealPage() {
 
   const held = ["ACTIVE", "DELIVERED", "INSPECTING", "RETURNING", "DISPUTED"].includes(deal.state);
   const inPerson = d.delivery.method === "in_person_code";
-  const where = held ? "Held for this deal" : deal.state === "ACCEPTED" || deal.state === "COMPLETED" ? "Released to the seller" : "Not paid yet";
+  const other = buyer ? "seller" : "buyer";
+  const ended = deal.state === "CANCELLED" || deal.state === "EXPIRED";
+  const where = held
+    ? "Held for this deal"
+    : deal.state === "ACCEPTED" || deal.state === "COMPLETED"
+      ? "Released to the seller"
+      : deal.holding?.state === "REFUND_PENDING"
+        ? "Being returned to the buyer"
+        : deal.holding?.state === "REFUNDED"
+          ? "Returned to the buyer"
+          : ended
+            ? "Nothing was paid"
+            : "Not paid yet";
+  const request = deal.state === "ACTIVE" ? deal.cancelRequest : null;
+  const theyAsked = request !== null && request.askedBy !== deal.yourSide;
 
   return (
     <main aria-busy={busy}>
@@ -238,6 +283,55 @@ export default function DealPage() {
         <div className="banner danger" role="alert">
           <span>{result.error}</span>
         </div>
+      ) : null}
+
+      {/* The other side asked to cancel: a decision for this person, so it comes first. */}
+      {theyAsked ? (
+        <section className="card" aria-labelledby="cancel-asked-heading">
+          <h2 id="cancel-asked-heading">The {other} asks to cancel</h2>
+          <p>
+            If you agree, the deal ends and {buyer ? "you get" : "the buyer gets"} the money back: {birr(q.buyerPays)}
+            {buyer ? "" : ". You will not be paid for this deal"}. If you keep the deal, it goes on as agreed.
+          </p>
+          <div className="actions">
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="answerCancel" />
+              <input type="hidden" name="requestId" value={request.id} />
+              <input type="hidden" name="agree" value="yes" />
+              <input type="hidden" name="idempotencyKey" value={`${keys.answerCancel}-yes`} />
+              <button type="submit" className="btn btn-block" disabled={busy}>
+                Agree to cancel
+              </button>
+            </Form>
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="answerCancel" />
+              <input type="hidden" name="requestId" value={request.id} />
+              <input type="hidden" name="agree" value="no" />
+              <input type="hidden" name="idempotencyKey" value={`${keys.answerCancel}-no`} />
+              <button type="submit" className="btn btn-block" disabled={busy}>
+                Keep the deal
+              </button>
+            </Form>
+          </div>
+        </section>
+      ) : null}
+
+      {/* This side's own request, waiting: shown near the top so it is not missed. */}
+      {request !== null && !theyAsked ? (
+        <section className="card" aria-labelledby="cancel-mine-heading">
+          <h2 id="cancel-mine-heading">You asked to cancel</h2>
+          <p className="muted">
+            Waiting for the {other} to answer. Until they agree, the deal goes on as agreed. Asked <When at={request.askedAt} />.
+          </p>
+          <Form method="post" replace>
+            <input type="hidden" name="intent" value="withdrawCancel" />
+            <input type="hidden" name="requestId" value={request.id} />
+            <input type="hidden" name="idempotencyKey" value={keys.withdrawCancel} />
+            <button type="submit" className="btn btn-block" disabled={busy}>
+              Withdraw my request
+            </button>
+          </Form>
+        </section>
       ) : null}
 
       {/* The one main action for this side, at this stage. */}
@@ -455,16 +549,54 @@ export default function DealPage() {
         </section>
       ) : null}
 
-      <section className="card" aria-labelledby="progress-heading">
-        <h2 id="progress-heading">Progress</h2>
-        <ol className="timeline">
-          {STEPS.map((step) => (
-            <li key={step.state} data-step={stepOf(deal.state, step.state)}>
-              {step.label}
-            </li>
-          ))}
-        </ol>
-      </section>
+      {/* A deal that ended without going through: the steps would only mislead. */}
+      {ended ? null : (
+        <section className="card" aria-labelledby="progress-heading">
+          <h2 id="progress-heading">Progress</h2>
+          <ol className="timeline">
+            {STEPS.map((step) => (
+              <li key={step.state} data-step={stepOf(deal.state, step.state)}>
+                {step.label}
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+
+      {/* Cancelling is never the main action: folded away until asked for. */}
+      {deal.state === "PROPOSED" || deal.state === "AGREED" ? (
+        <details className="card fold">
+          <summary>Cancel this deal</summary>
+          <p>
+            Nothing has been paid, so either side can cancel. The deal ends for both of you.
+            {deal.state === "AGREED" && buyer ? " If you have started paying, do not finish: anything paid after the deal is cancelled is sent back." : ""}
+          </p>
+          <Form method="post" replace>
+            <input type="hidden" name="intent" value="cancel" />
+            <input type="hidden" name="idempotencyKey" value={keys.cancel} />
+            <button type="submit" className="btn btn-block" disabled={busy}>
+              Yes, cancel the deal
+            </button>
+          </Form>
+        </details>
+      ) : null}
+
+      {deal.state === "ACTIVE" && request === null ? (
+        <details className="card fold">
+          <summary>Ask to cancel</summary>
+          <p>
+            The money is held, so the deal can be cancelled only if the {other} agrees. If they do, the buyer gets {birr(q.buyerPays)} back. If something is
+            wrong with the item, that is a return or a dispute instead.
+          </p>
+          <Form method="post" replace>
+            <input type="hidden" name="intent" value="askCancel" />
+            <input type="hidden" name="idempotencyKey" value={keys.askCancel} />
+            <button type="submit" className="btn btn-block" disabled={busy}>
+              Ask the {other} to cancel
+            </button>
+          </Form>
+        </details>
+      ) : null}
     </main>
   );
 }

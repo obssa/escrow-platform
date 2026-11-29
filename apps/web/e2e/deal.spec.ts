@@ -123,6 +123,59 @@ test("a deal sent by courier is marked delivered by the seller, then accepted by
   await expect(chip(buyer)).toHaveText(/Money released|Completed/);
 });
 
+test("either side cancels a deal nobody has paid, even with JavaScript turned off", async ({ browser }) => {
+  const buyerName = name("buyer");
+  const seller = await personIn(browser, name("seller"));
+  const deal = await proposeAsSeller(seller, buyerName);
+  const buyer = await personIn(browser, buyerName, false);
+  await buyer.goto(deal);
+  await buyer.getByText("Cancel this deal").click();
+  await buyer.getByRole("button", { name: "Yes, cancel the deal" }).click();
+  await expect(chip(buyer)).toHaveText("Cancelled");
+  await expect(buyer.getByText("Nothing was paid, so nothing needs to be returned.")).toBeVisible();
+  // A deal that ended has no steps left to show, and nothing left to cancel.
+  await expect(buyer.getByRole("heading", { name: "Progress" })).toHaveCount(0);
+  await expect(buyer.getByText("Cancel this deal")).toHaveCount(0);
+  await seller.reload();
+  await expect(chip(seller)).toHaveText("Cancelled");
+});
+
+test("a paid deal is cancelled only when both agree, and the buyer gets the money back", async ({ browser }) => {
+  const { buyer, seller } = await paidDeal(browser, "Sent by courier or post");
+  // The seller asks, then thinks again.
+  await seller.getByText("Ask to cancel").click();
+  await seller.getByRole("button", { name: "Ask the buyer to cancel" }).click();
+  await expect(seller.getByRole("heading", { name: "You asked to cancel" })).toBeVisible();
+  await seller.getByRole("button", { name: "Withdraw my request" }).click();
+  await expect(seller.getByRole("heading", { name: "You asked to cancel" })).toHaveCount(0);
+
+  // Asked again: the buyer keeps the deal.
+  await seller.getByText("Ask to cancel").click();
+  await seller.getByRole("button", { name: "Ask the buyer to cancel" }).click();
+  await expect(seller.getByRole("heading", { name: "You asked to cancel" })).toBeVisible();
+  await buyer.reload();
+  await expect(buyer.getByRole("heading", { name: "The seller asks to cancel" })).toBeVisible();
+  await buyer.getByRole("button", { name: "Keep the deal" }).click();
+  await expect(buyer.getByRole("heading", { name: "The seller asks to cancel" })).toHaveCount(0);
+  await expect(chip(buyer)).toHaveText("Money held");
+
+  // Asked a third time: the buyer agrees, and the money goes back.
+  await seller.reload();
+  await seller.getByText("Ask to cancel").click();
+  await seller.getByRole("button", { name: "Ask the buyer to cancel" }).click();
+  await expect(seller.getByRole("heading", { name: "You asked to cancel" })).toBeVisible();
+  await buyer.reload();
+  await expect(buyer.getByText("If you agree, the deal ends and you get the money back")).toBeVisible();
+  await buyer.getByRole("button", { name: "Agree to cancel" }).click();
+  await expect(chip(buyer)).toHaveText("Cancelled");
+  await expect(buyer.locator(".where")).toHaveText(/Being returned to the buyer|Returned to the buyer/);
+  // The worker sends the refund and the provider confirms it.
+  await expect(async () => {
+    await buyer.reload();
+    await expect(buyer.locator(".where")).toHaveText("Returned to the buyer", { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+});
+
 test("every step of agreeing works with JavaScript turned off", async ({ browser }) => {
   const buyerName = name("buyer");
   const seller = await personIn(browser, name("seller"));

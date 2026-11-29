@@ -498,3 +498,28 @@ legend {
   white-space: nowrap;
   border: 0;
 }
+
+/* Two answers side by side on wider screens, stacked on a phone. */
+.actions {
+  display: grid;
+  gap: var(--space-3);
+}
+
+@media (min-width: 40rem) {
+  .actions {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* A rarely needed action, folded away (cancelling). */
+.fold > summary {
+  cursor: pointer;
+  font-weight: 650;
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+}
+
+.fold[open] > summary {
+  margin-bottom: var(--space-3);
+}
