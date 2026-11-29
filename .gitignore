@@ -17,3 +17,6 @@ spikes/frontend-*/.output/
 spikes/frontend-*/.react-router/
 spikes/frontend-*/.tanstack/
 spikes/frontend-*/src/routeTree.gen.ts
+
+# Local tool state, including the working copies of review agents
+.claude/

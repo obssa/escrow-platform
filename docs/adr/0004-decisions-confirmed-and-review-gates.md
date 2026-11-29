@@ -21,7 +21,7 @@ On 29 Nov 2026 the owner asked for the open items to be decided on expert judgem
 
 | Gate                  | Who                                                                                                                                                  | When                                                                       |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| 1. Tests              | Automatic: unit, property and model-based tests on real PostgreSQL, with a coverage floor of 95% (100% today)                                                       | Every pull request; CI blocks the merge on failure                         |
+| 1. Tests              | Automatic: unit, property and model-based tests on real PostgreSQL, with a coverage floor of 95% (100% today)                                        | Every pull request; CI blocks the merge on failure                         |
 | 2. Independent review | A separate reviewing agent that is given the code and the rules, not the author's reasoning, and must show each finding with a concrete failing case | When each money area is first built, and again before R2                   |
 | 3. Human review       | A person who did not write the code: the owner, an engineer he hires, or an external security and code audit                                         | Before live mode is switched on. Live mode cannot be configured until then |
 
