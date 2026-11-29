@@ -242,6 +242,32 @@ Not built yet: sending unmatched money back. It is recorded and a `payment.unmat
 
 Every automatic action writes a **decision record**: trigger, inputs, rule set version, result. The back-office can show "why did this happen" for any movement.
 
+### 4.2 From delivery to the seller being paid (built)
+
+The code is `apps/api/src/deals/release-flow.ts` and `worker.ts`.
+
+1. The seller marks the deal delivered. The buyer's checking time starts, for the hours agreed in the terms.
+2. The money is released for one of two reasons: the buyer accepts, or the checking time ends with nothing frozen in a category that allows automatic release. In any other case at the end of the checking time, the decision is recorded and a message is queued for a person.
+3. Releasing writes the ledger entry (the seller is owed their part; fee and VAT are earned) and creates a payout. It does not send money.
+4. The rule set decides whether the payout may go by itself and after what delay. A payout over the approval threshold waits for a staff member.
+5. A worker sends each payout that is ready. The payout's id is the reference given to the provider, so sending it again never pays twice.
+6. The provider's answer is read with a verify call, started by its callback or by the poll. When the last payout of a deal is confirmed, the deal is `COMPLETED`.
+
+| Situation                                         | What happens                                                                              |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Payouts are paused                                | Nothing is sent. Payouts stay queued until the switch is turned off                       |
+| The payout is delayed or awaits approval          | It is not sent before its time, or before a staff member approves it                      |
+| The provider does not answer                      | It is sent again later with the same reference                                            |
+| The transfer was made but the answer was lost     | Sending again returns the same transfer; it is paid once                                  |
+| The provider or the bank refuses the transfer     | The money is owed to the seller again in the ledger, and a message is queued for a person |
+| The provider's answer does not match what we sent | It is never treated as paid. A message is queued for a person, once                       |
+| The seller has no account to pay into             | Nothing is sent. A message is queued for a person, once                                   |
+| The money is frozen                               | It is not released by an acceptance or by the end of the checking time                    |
+
+Tests cover each row, one whole deal with every balance checked at each stage, and ten workers sending or settling the same payout at the same moment.
+
+Not built yet: requeueing a payout that a person has looked at; the handover code; refunds; disputes; the back-office screens that read the queued messages; scheduling of the worker passes (decided in the next step).
+
 ## 5. Rules engine
 
 Limits, fees and timers are data, not code. A **rule set** is a versioned, dated table. A deal stores the rule set version it was created under and keeps it for its whole life.

@@ -119,6 +119,8 @@ export type DealView = {
   };
   readonly acceptanceDeadline: number;
   readonly fundingDeadline: number | null;
+  /** When the buyer's checking time ends. Null until the seller has delivered. */
+  readonly inspectionEndsAt: number | null;
   readonly holding: { readonly id: string; readonly state: string; readonly amount: MoneyView } | null;
 };
 
@@ -154,13 +156,16 @@ export interface DealRow {
   readonly agreement: Agreement;
   readonly acceptance_deadline: string;
   readonly funding_deadline: string | null;
+  readonly inspection_ends_at: string | null;
+  readonly category: string;
 }
 
 export async function loadDeal(tx: Queryable, ctx: Context, dealId: string, lock: boolean): Promise<DealRow | null> {
   if (!UUID.test(dealId)) return null;
   const result = await tx.query(
     `SELECT id, mode, state, buyer_id, seller_id, rule_set_version, terms_version, agreement,
-            ${MS("acceptance_deadline")} AS acceptance_deadline, ${MS("funding_deadline")} AS funding_deadline
+            ${MS("acceptance_deadline")} AS acceptance_deadline, ${MS("funding_deadline")} AS funding_deadline,
+            ${MS("inspection_ends_at")} AS inspection_ends_at, category
      FROM app.deals WHERE id = $1 AND mode = $2 ${lock ? "FOR UPDATE" : ""}`,
     [dealId, ctx.mode],
   );
@@ -169,7 +174,7 @@ export async function loadDeal(tx: Queryable, ctx: Context, dealId: string, lock
 
 const sideOf = (deal: DealRow, actor: Actor): Side | null => (actor.userId === deal.buyer_id ? "buyer" : actor.userId === deal.seller_id ? "seller" : null);
 
-async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promise<DealView> {
+export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promise<DealView> {
   const terms = await tx.query("SELECT version, fingerprint, document, quote FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [
     deal.id,
     deal.terms_version,
@@ -199,6 +204,7 @@ async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promise<DealV
     },
     acceptanceDeadline: Number(deal.acceptance_deadline),
     fundingDeadline: deal.funding_deadline === null ? null : Number(deal.funding_deadline),
+    inspectionEndsAt: deal.inspection_ends_at === null ? null : Number(deal.inspection_ends_at),
     holding: holding === undefined ? null : { id: holding.id, state: holding.state, amount: { amount: holding.amount, currency: holding.currency } },
   };
 }

@@ -7,7 +7,8 @@ import { createKit, failure, HOUR, START, terms, value } from "../../test/kit.js
 import { allMigrations } from "../platform/migrations.js";
 import { waiting } from "../platform/queue.js";
 import { getDeal, requestTermsChange } from "./agreement-flow.js";
-import { type PaymentView, pollOpenPayments, processInbox, receiveProviderCallback, settlePayment, startPayment } from "./funding-flow.js";
+import { type PaymentView, pollOpenPayments, receiveProviderCallback, settlePayment, startPayment } from "./funding-flow.js";
+import { processInbox } from "./worker.js";
 
 let db: TestDatabase;
 const kit = createKit(() => db);
@@ -330,11 +331,11 @@ describe("things that are not payments we know", () => {
     expect(await settlePayment(context(), "not-a-payment")).toBe("unknown");
   });
 
-  it("a callback about a payout waits until payouts are handled", async () => {
-    const payout = sim.forgeCallback("transfer", "po_1", "kit-secret");
+  it("a callback about a refund waits until refunds are handled", async () => {
+    const payout = sim.forgeCallback("refund", "rf_1", "kit-secret");
     await receiveProviderCallback(context(), payout.rawBody, payout.headers);
     expect(await processInbox(context(), pass)).toEqual({ handled: 0, deferred: 1 });
-    const stored = await db.app.query("SELECT last_error FROM app.inbox WHERE reference = 'po_1'");
+    const stored = await db.app.query("SELECT last_error FROM app.inbox WHERE reference = 'rf_1'");
     expect(stored.rows).toEqual([{ last_error: "NO_HANDLER_YET" }]);
   });
 
