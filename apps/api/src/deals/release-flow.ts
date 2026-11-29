@@ -31,7 +31,7 @@ import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Actor, asParty, type DealRow, type DealView, loadDeal, recordEvent, TS, UUID, view } from "./agreement-flow.js";
-import { askAboutGivenUp, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
+import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
   bounded,
@@ -897,7 +897,6 @@ export async function resolvePayoutHoldAsMade(
   if (payout === null) return err({ code: "NOT_FOUND" });
   const amount = birrAmount(payout.amount);
   const made = payout.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "payout", { reference: payout.hold_reference, amount });
-  // The later attempt, if it was sent, must be one the provider will never make.
   // The later attempt, if one was ever sent, must be one the provider will never make.
   const laterSent = payout.reference !== payout.hold_reference && (payout.state === "SUBMITTED" || payout.attempt > 1);
   const later = laterSent ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }) : "dead";
@@ -933,8 +932,9 @@ export async function resolvePayoutHoldAsMade(
       await recordPayoutEvent(tx, ctx, current.id, "resolve_hold", "SUBMITTED", "CONFIRMED", "operator", operatorId, "PROVIDER_CONFIRMED_MADE");
       // The later attempt is given up and watched, in case the provider ever says it was made too.
       if (current.reference !== payout.hold_reference) await giveUpAttempt(tx, "payout", current.reference, ctx.now());
-      // The earlier attempt is now booked as the one that paid: no longer watched, or it would hold the payout again.
-      await endWatch(tx, payout.hold_reference as string);
+      // The earlier attempt is now booked as the one that paid: no longer watched, and a later callback about it
+      // finds the confirmed payout, or it would hold the payout again.
+      await bookAttemptAsMade(tx, "payout", payout.hold_reference as string, ctx.now());
       return ok({ payoutId: current.id, state: "CONFIRMED" as PayoutState });
     }),
   );

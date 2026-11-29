@@ -18,7 +18,7 @@ import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Context, loadDeal, recordDecision, TS, UUID } from "./agreement-flow.js";
-import { askAboutGivenUp, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
+import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
   bounded,
@@ -540,8 +540,9 @@ export async function resolveRefundHoldAsMade(
         );
         await recordRefundEvent(tx, ctx, current.id, "resolve_hold", "SUBMITTED", "CONFIRMED", { operatorId, reason: "PROVIDER_CONFIRMED_MADE" });
         if (current.reference !== refund.hold_reference) await giveUpAttempt(tx, "refund", current.reference, ctx.now());
-        // The earlier attempt is now booked as the one that gave the money back: no longer watched.
-        await endWatch(tx, refund.hold_reference as string);
+        // The earlier attempt is now booked as the one that gave the money back: no longer watched, and a later
+        // callback about it finds the confirmed refund.
+        await bookAttemptAsMade(tx, "refund", refund.hold_reference as string, ctx.now());
         return ok({ refundId: current.id, state: "CONFIRMED" as PayoutState });
       },
     ),
