@@ -28,6 +28,8 @@ export type CollectionOutcome =
   | { readonly outcome: "failed"; readonly state: "failed" | "expired" }
   /** Money arrived but not what was asked for. A person decides; meanwhile it is recorded as an unmatched receipt. */
   | { readonly outcome: "mismatch"; readonly reason: "AMOUNT" | "CURRENCY" | "REFERENCE"; readonly paid: Money; readonly providerCharge: Money }
+  /** The provider reports a success that cannot be right: nothing paid, or a charge larger than the payment. Nothing is recorded; a person looks. */
+  | { readonly outcome: "invalid"; readonly reason: "NOTHING_PAID" | "CHARGE_EXCEEDS_PAYMENT" }
   | { readonly outcome: "retry"; readonly error: ProviderError };
 
 /** Asks the provider about one payment and decides what it means. */
@@ -47,6 +49,10 @@ export async function confirmCollection(provider: PaymentProvider, expected: Exp
   });
   if (status.reference !== expected.reference) return mismatch("REFERENCE");
   if (status.paid.currency !== expected.amount.currency) return mismatch("CURRENCY");
+  if (status.paid.amount <= 0n) return { outcome: "invalid", reason: "NOTHING_PAID" };
+  if (status.charge.amount < 0n || status.charge.currency !== status.paid.currency || status.charge.amount > status.paid.amount) {
+    return { outcome: "invalid", reason: "CHARGE_EXCEEDS_PAYMENT" };
+  }
   if (status.paid.amount !== expected.amount.amount) return mismatch("AMOUNT");
   return { outcome: "funded", paid: status.paid, providerCharge: status.charge, providerReference: status.providerReference };
 }

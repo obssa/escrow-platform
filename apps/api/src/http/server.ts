@@ -7,7 +7,7 @@ import { acceptDelivery, approvePayout, markDelivered, payoutsPaused, type Relea
 import type { Answer, Json } from "../platform/idempotency.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
-import { changeTermsBody, pauseBody, proposeBody } from "./schemas.js";
+import { changeTermsBody, pauseBody, proposeBody, seenVersionBody } from "./schemas.js";
 
 /**
  * The HTTP layer. See docs/02-architecture.md, section 8.
@@ -118,19 +118,35 @@ export const routes: readonly Route[] = [
   {
     method: "POST",
     path: "/v1/deals/:id/key-points/:point/confirm",
-    summary: "Confirm one of the six key points of the current terms.",
+    summary: "Confirm one of the six key points of the version of the terms the person was shown.",
     access: "user",
     idempotent: true,
+    body: seenVersionBody,
     handle: async (call) =>
-      answer(await confirmKeyPoint(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call), point: param(call, "point") })),
+      answer(
+        await confirmKeyPoint(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          dealId: id(call),
+          point: param(call, "point"),
+          version: (call.body as z.infer<typeof seenVersionBody>).version,
+        }),
+      ),
   },
   {
     method: "POST",
     path: "/v1/deals/:id/accept",
-    summary: "Accept the current terms. Refused until every key point is confirmed.",
+    summary: "Accept the version of the terms the person was shown. Refused until every key point is confirmed, and if the terms changed since.",
     access: "user",
     idempotent: true,
-    handle: async (call) => answer(await acceptTerms(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
+    body: seenVersionBody,
+    handle: async (call) =>
+      answer(
+        await acceptTerms(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          dealId: id(call),
+          version: (call.body as z.infer<typeof seenVersionBody>).version,
+        }),
+      ),
   },
   {
     method: "POST",

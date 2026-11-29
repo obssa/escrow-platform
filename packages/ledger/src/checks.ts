@@ -27,10 +27,14 @@ export interface LedgerCheck {
   readonly unbalancedEntries: readonly bigint[];
   /** Check 2: all debits minus all credits. Zero when the books balance. */
   readonly trialBalanceDifference: bigint;
-  /** Check 3: held, payable or in-transit accounts whose balance is below zero. */
+  /** Check 3: accounts owed to customers (held, payable, in transit, unmatched receipts) whose balance is below zero. */
   readonly negativeBalances: readonly Drift[];
   /** Check 4: accounts whose running balance differs from the sum of their postings. */
   readonly drift: readonly Drift[];
+  /** Entries whose stored lines no longer match the fingerprint taken when they were written: changed, added or removed. */
+  readonly tamperedEntries: readonly bigint[];
+  /** Differences between the chart of accounts in the database and the one in the code. */
+  readonly chartProblems: readonly string[];
 }
 
 const optionalWholeNumber = (row: unknown, name: string): bigint | null => {
@@ -49,7 +53,29 @@ const RECOMPUTED = `
   WHERE k.tracked
   GROUP BY p.account_kind, p.account_subject, p.currency`;
 
-/** Runs checks 1 to 4 against the journal as it stands. */
+/** Compares the chart of accounts in the database with ACCOUNT_KINDS. */
+async function chartProblemsIn(db: Queryable): Promise<string[]> {
+  const result = await db.query("SELECT kind, normal_side, per_subject, tracked, customer_liability FROM ledger.account_kinds");
+  const found: string[] = [];
+  const stored = new Map(result.rows.map((row) => [text(row, "kind"), row as Record<string, unknown>]));
+  for (const [kind, info] of Object.entries(ACCOUNT_KINDS)) {
+    const row = stored.get(kind);
+    if (row === undefined) {
+      found.push(`${kind} is missing`);
+      continue;
+    }
+    const same =
+      row["normal_side"] === info.normalSide &&
+      row["per_subject"] === info.perSubject &&
+      row["tracked"] === info.tracked &&
+      row["customer_liability"] === info.customerLiability;
+    if (!same) found.push(`${kind} differs from the code`);
+  }
+  for (const kind of stored.keys()) if (!(kind in ACCOUNT_KINDS)) found.push(`${kind} is not in the code`);
+  return found;
+}
+
+/** Runs checks 1 to 4, and the tamper and chart checks, against the journal as it stands. */
 export async function checkLedger(db: Queryable): Promise<LedgerCheck> {
   const unbalanced = await db.query(`
     SELECT e.id::text AS id
@@ -75,6 +101,19 @@ export async function checkLedger(db: Queryable): Promise<LedgerCheck> {
     WHERE b.balance IS DISTINCT FROM r.balance OR b.balance < 0 OR r.balance < 0
     ORDER BY 1, 2`);
 
+  // Shared accounts owed to customers have no running balance row, so they are summed here.
+  const sharedNegative = await db.query(`
+    SELECT p.account_kind, p.account_subject,
+           sum(CASE WHEN p.direction = k.normal_side THEN p.amount ELSE -p.amount END)::text AS recomputed
+    FROM ledger.postings p
+    JOIN ledger.account_kinds k ON k.kind = p.account_kind
+    WHERE k.customer_liability AND NOT k.tracked
+    GROUP BY p.account_kind, p.account_subject, p.currency
+    HAVING sum(CASE WHEN p.direction = k.normal_side THEN p.amount ELSE -p.amount END) < 0
+    ORDER BY 1, 2`);
+
+  const tampered = await db.query("SELECT id::text AS id FROM ledger.entries WHERE content_hash <> ledger.stored_fingerprint(id) ORDER BY id");
+
   const rows: Drift[] = compared.rows.map((row) => ({
     accountKind: text(row, "account_kind"),
     accountSubject: text(row, "account_subject"),
@@ -84,15 +123,33 @@ export async function checkLedger(db: Queryable): Promise<LedgerCheck> {
 
   const unbalancedEntries = unbalanced.rows.map((row) => wholeNumber(row, "id"));
   const trialBalanceDifference = wholeNumber(trial.rows[0], "difference");
-  const negativeBalances = rows.filter((r) => (r.stored ?? 0n) < 0n || (r.recomputed ?? 0n) < 0n);
+  const negativeBalances = [
+    ...rows.filter((r) => (r.stored ?? 0n) < 0n || (r.recomputed ?? 0n) < 0n),
+    ...sharedNegative.rows.map((row) => ({
+      accountKind: text(row, "account_kind"),
+      accountSubject: text(row, "account_subject"),
+      stored: null,
+      recomputed: wholeNumber(row, "recomputed"),
+    })),
+  ];
   const drift = rows.filter((r) => r.stored !== r.recomputed);
+  const tamperedEntries = tampered.rows.map((row) => wholeNumber(row, "id"));
+  const chartProblems = await chartProblemsIn(db);
 
   return {
-    ok: unbalancedEntries.length === 0 && trialBalanceDifference === 0n && negativeBalances.length === 0 && drift.length === 0,
+    ok:
+      unbalancedEntries.length === 0 &&
+      trialBalanceDifference === 0n &&
+      negativeBalances.length === 0 &&
+      drift.length === 0 &&
+      tamperedEntries.length === 0 &&
+      chartProblems.length === 0,
     unbalancedEntries,
     trialBalanceDifference,
     negativeBalances,
     drift,
+    tamperedEntries,
+    chartProblems,
   };
 }
 
@@ -115,13 +172,20 @@ export async function balanceOf(db: Queryable, account: Account, currency: Curre
   return wholeNumber(result.rows[0], "balance");
 }
 
-/** Everything we owe to customers: held, payable, in transit and unmatched receipts. */
+/**
+ * Everything we owe to customers: held, payable, in transit and unmatched receipts.
+ * Each account counts as at least zero, so an account that has wrongly gone below zero (which check 3
+ * reports) can never make the total look smaller and hide a shortfall in the coverage check.
+ */
 export async function customerLiabilities(db: Queryable, currency: Currency = "ETB"): Promise<bigint> {
   const result = await db.query(
-    `SELECT coalesce(sum(CASE WHEN p.direction = k.normal_side THEN p.amount ELSE -p.amount END), 0)::text AS total
-     FROM ledger.postings p
-     JOIN ledger.account_kinds k ON k.kind = p.account_kind
-     WHERE k.customer_liability AND p.currency = $1`,
+    `SELECT coalesce(sum(greatest(balance, 0)), 0)::text AS total FROM (
+       SELECT sum(CASE WHEN p.direction = k.normal_side THEN p.amount ELSE -p.amount END) AS balance
+       FROM ledger.postings p
+       JOIN ledger.account_kinds k ON k.kind = p.account_kind
+       WHERE k.customer_liability AND p.currency = $1
+       GROUP BY p.account_kind, p.account_subject
+     ) per_account`,
     [currency],
   );
   return wholeNumber(result.rows[0], "total");

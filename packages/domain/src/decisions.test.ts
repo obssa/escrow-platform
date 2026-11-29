@@ -26,7 +26,7 @@ const foreign: Money = { amount: 100_000n, currency: "USD" as Currency };
 const fresh = (level: Level) => ({ level, today: birr(0n), thisMonth: birr(0n) });
 
 const deal = (change: Partial<DealLimitInputs> = {}): DealLimitInputs => ({
-  price: birr(58_000n),
+  held: birr(58_000n),
   category: "phone_electronics",
   buyer: fresh("L1"),
   seller: fresh("L1"),
@@ -41,12 +41,12 @@ describe("deal limits", () => {
   });
 
   it("allows a deal exactly at a limit", () => {
-    expect(checkDealLimits(rules, deal({ price: birr(100_000n) })).outcome).toBe("allow");
-    expect(checkDealLimits(rules, deal({ price: birr(100n) })).outcome).toBe("allow");
+    expect(checkDealLimits(rules, deal({ held: birr(100_000n) })).outcome).toBe("allow");
+    expect(checkDealLimits(rules, deal({ held: birr(100n) })).outcome).toBe("allow");
   });
 
   it("refuses a deal below the smallest deal", () => {
-    expect(checkDealLimits(rules, deal({ price: santim(9_999n) })).reasons).toEqual([{ code: "BELOW_MINIMUM" }]);
+    expect(checkDealLimits(rules, deal({ held: santim(9_999n) })).reasons).toEqual([{ code: "BELOW_MINIMUM" }]);
   });
 
   it("refuses a side that is not verified, and says which side", () => {
@@ -57,7 +57,7 @@ describe("deal limits", () => {
   });
 
   it("applies each side's own level", () => {
-    const d = checkDealLimits(rules, deal({ price: birr(150_000n), buyer: fresh("L2"), seller: fresh("L1") }));
+    const d = checkDealLimits(rules, deal({ held: birr(150_000n), buyer: fresh("L2"), seller: fresh("L1") }));
     expect(d.reasons).toEqual([{ code: "OVER_DEAL_LIMIT", side: "seller" }]);
   });
 
@@ -73,19 +73,19 @@ describe("deal limits", () => {
       r.limits.categoryMaxDeal.vehicle = 5_000_000n;
     });
     expect(checkDealLimits(capped, deal({ category: "vehicle" })).reasons).toEqual([{ code: "OVER_CATEGORY_LIMIT" }]);
-    expect(checkDealLimits(capped, deal({ category: "vehicle", price: birr(50_000n) })).outcome).toBe("allow");
+    expect(checkDealLimits(capped, deal({ category: "vehicle", held: birr(50_000n) })).outcome).toBe("allow");
     expect(checkDealLimits(capped, deal({ category: "other" })).outcome).toBe("allow");
   });
 
   it("applies the platform-wide launch caps to everyone", () => {
-    const big = checkDealLimits(rules, deal({ price: birr(250_000n), buyer: fresh("B2"), seller: fresh("B2") }));
+    const big = checkDealLimits(rules, deal({ held: birr(250_000n), buyer: fresh("B2"), seller: fresh("B2") }));
     expect(big.reasons).toEqual([{ code: "OVER_LAUNCH_CAP_DEAL" }]);
     const busyDay = checkDealLimits(rules, deal({ platformToday: birr(1_990_000n) }));
     expect(busyDay.reasons).toEqual([{ code: "OVER_LAUNCH_CAP_DAY" }]);
   });
 
   it("lists every broken limit at once", () => {
-    const d = checkDealLimits(rules, deal({ price: birr(300_000n), buyer: fresh("L0") }));
+    const d = checkDealLimits(rules, deal({ held: birr(300_000n), buyer: fresh("L0") }));
     expect(d.reasons).toEqual([
       { code: "LEVEL_CANNOT_TRANSACT", side: "buyer" },
       { code: "OVER_DEAL_LIMIT", side: "seller" },
@@ -95,7 +95,7 @@ describe("deal limits", () => {
   });
 
   it("refuses another currency anywhere in the inputs", () => {
-    for (const inputs of [deal({ price: foreign }), deal({ platformToday: foreign }), deal({ buyer: { level: "L1", today: foreign, thisMonth: birr(0n) } })]) {
+    for (const inputs of [deal({ held: foreign }), deal({ platformToday: foreign }), deal({ buyer: { level: "L1", today: foreign, thisMonth: birr(0n) } })]) {
       expect(checkDealLimits(rules, inputs).reasons).toEqual([{ code: "CURRENCY_MISMATCH" }]);
     }
   });
@@ -109,7 +109,7 @@ describe("deal limits", () => {
     const amount = fc.bigInt({ min: 0n, max: 3n * 10n ** 8n });
     const party = fc.record({ level: fc.constantFrom(...LEVELS), today: amount.map(santim), thisMonth: amount.map(santim) });
     const inputs = fc.record({
-      price: amount.map(santim),
+      held: amount.map(santim),
       category: fc.constantFrom(...CATEGORIES),
       buyer: party,
       seller: party,
@@ -120,15 +120,15 @@ describe("deal limits", () => {
         const d = checkDealLimits(rules, i);
         expect(d.outcome === "allow").toBe(d.reasons.length === 0);
         if (d.outcome !== "allow") return;
-        expect(i.price.amount >= rules.limits.minDeal).toBe(true);
-        expect(i.price.amount <= rules.launchCaps.perDeal).toBe(true);
-        expect(i.platformToday.amount + i.price.amount <= rules.launchCaps.perDay).toBe(true);
+        expect(i.held.amount >= rules.limits.minDeal).toBe(true);
+        expect(i.held.amount <= rules.launchCaps.perDeal).toBe(true);
+        expect(i.platformToday.amount + i.held.amount <= rules.launchCaps.perDay).toBe(true);
         for (const side of [i.buyer, i.seller]) {
           const limits = rules.limits.byLevel[side.level];
           expect(side.level).not.toBe("L0");
-          expect(i.price.amount <= limits.maxDeal).toBe(true);
-          expect(side.today.amount + i.price.amount <= limits.daily).toBe(true);
-          expect(side.thisMonth.amount + i.price.amount <= limits.monthly).toBe(true);
+          expect(i.held.amount <= limits.maxDeal).toBe(true);
+          expect(side.today.amount + i.held.amount <= limits.daily).toBe(true);
+          expect(side.thisMonth.amount + i.held.amount <= limits.monthly).toBe(true);
         }
       }),
       { numRuns: 500 },
@@ -338,7 +338,7 @@ describe("storing a decision", () => {
       outcome: "deny",
       reasons: [{ code: "LEVEL_CANNOT_TRANSACT", side: "buyer" }],
       inputs: {
-        price: { amount: "5800000", currency: "ETB" },
+        held: { amount: "5800000", currency: "ETB" },
         category: "phone_electronics",
         buyer: { level: "L0", today: { amount: "0", currency: "ETB" }, thisMonth: { amount: "0", currency: "ETB" } },
         seller: { level: "L1", today: { amount: "0", currency: "ETB" }, thisMonth: { amount: "0", currency: "ETB" } },

@@ -212,7 +212,15 @@ describe("any sequence of money events", () => {
       for (const payout of h.payouts) expect(await balanceOf(db.app, accounts.payoutInTransit(payout.id))).toBe(payout.amount);
       for (const refund of h.refunds) expect(await balanceOf(db.app, accounts.refundInTransit(refund.id))).toBe(refund.amount);
       const check = await checkLedger(db.app);
-      expect(check, `after ${s.op}`).toEqual({ ok: true, unbalancedEntries: [], trialBalanceDifference: 0n, negativeBalances: [], drift: [] });
+      expect(check, `after ${s.op}`).toEqual({
+        ok: true,
+        unbalancedEntries: [],
+        trialBalanceDifference: 0n,
+        negativeBalances: [],
+        drift: [],
+        tamperedEntries: [],
+        chartProblems: [],
+      });
     }
 
     // At the end of the sequence: the shared accounts and the total owed to customers also agree.

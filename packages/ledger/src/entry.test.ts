@@ -9,6 +9,7 @@ import {
   payoutConfirmed,
   payoutFailed,
   payoutSubmitted,
+  refundChargeKept,
   refundConfirmed,
   refundFailed,
   refundSubmitted,
@@ -142,7 +143,7 @@ describe("the entry for each event", () => {
   it("funding: the whole payment is held, and the provider's charge is our expense", () => {
     const entry = unwrap(fundingConfirmed({ paymentId: "pay_1", holdingId: "h_1", provider: "sim", paid: birr(10_000n), providerCharge: birr(150n) }));
     expect(entry).toEqual({
-      idempotencyKey: "funding:pay_1",
+      idempotencyKey: "payment_collected:pay_1",
       event: "funding_confirmed",
       reference: "h_1",
       postings: [
@@ -232,13 +233,30 @@ describe("the entry for each event", () => {
 
   it("a payment that cannot be used for its deal is owed back in full, and the provider's charge is our expense", () => {
     const entry = unwrap(unmatchedPayment({ paymentId: "pay_9", provider: "sim", paid: birr(1_000n), providerCharge: birr(15n) }));
-    expect(entry.idempotencyKey).toBe("unmatched_payment:pay_9");
+    expect(entry.idempotencyKey).toBe("payment_collected:pay_9");
     expect(entry.postings).toEqual([
       debit(accounts.providerBalance("sim"), birr(985n)),
       debit(accounts.providerCharges, birr(15n)),
       credit(accounts.unallocatedReceipts, birr(1_000n)),
     ]);
     expect(unmatchedPayment({ paymentId: "p", provider: "sim", paid: birr(1n), providerCharge: birr(2n) }).ok).toBe(false);
+  });
+
+  it("a collected payment has one key whether it funds a deal or is owed back, so it can never be recorded both ways", () => {
+    const paid = { paymentId: "pay_7", provider: "sim", paid: birr(100n), providerCharge: birr(1n) };
+    const funding = unwrap(fundingConfirmed({ ...paid, holdingId: "h_7" }));
+    const unmatched = unwrap(unmatchedPayment(paid));
+    expect(funding.idempotencyKey).toBe(unmatched.idempotencyKey);
+  });
+
+  it("the part of a refund kept for the provider's charge leaves holding and repays our expense", () => {
+    const entry = unwrap(refundChargeKept({ holdingId: "h_1", refundId: "rf_1", amount: birr(150n) }));
+    expect(entry).toEqual({
+      idempotencyKey: "refund_charge_kept:rf_1",
+      event: "refund_charge_kept",
+      reference: "h_1",
+      postings: [debit(accounts.dealHeld("h_1"), birr(150n)), credit(accounts.providerCharges, birr(150n))],
+    });
   });
 
   it("an event with nothing to move is refused", () => {

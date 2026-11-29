@@ -47,3 +47,6 @@ export const proposeBody = z
 export const changeTermsBody = z.object({ terms, reason: z.string().max(500) }).strict();
 
 export const pauseBody = z.object({ paused: z.boolean() }).strict();
+
+/** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
+export const seenVersionBody = z.object({ version: z.number().int().min(1) }).strict();

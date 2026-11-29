@@ -91,6 +91,24 @@ describe("believing a payment", () => {
     expect((await confirmCollection(sim, { reference: "pay_2", amount: birr(100n) })).outcome).toBe("mismatch");
   });
 
+  it("a success that cannot be right is never recorded: nothing paid, or a charge larger than the payment", async () => {
+    const paid: CollectionStatus = {
+      reference: "pay_1",
+      providerReference: "x",
+      state: "succeeded",
+      requested: birr(10_000n),
+      paid: birr(10_000n),
+      charge: birr(150n),
+    };
+    const nothing = { outcome: "invalid", reason: "NOTHING_PAID" };
+    const tooMuch = { outcome: "invalid", reason: "CHARGE_EXCEEDS_PAYMENT" };
+    expect(await confirmCollection(answering({ collection: { ...paid, paid: santim(0n) } }), expected)).toEqual(nothing);
+    expect(await confirmCollection(answering({ collection: { ...paid, charge: birr(10_001n) } }), expected)).toEqual(tooMuch);
+    expect(await confirmCollection(answering({ collection: { ...paid, charge: santim(-1n) } }), expected)).toEqual(tooMuch);
+    expect(await confirmCollection(answering({ collection: { ...paid, charge: dollars } }), expected)).toEqual(tooMuch);
+    expect((await confirmCollection(answering({ collection: { ...paid, charge: birr(10_000n) } }), expected)).outcome).toBe("funded");
+  });
+
   it("a different currency or reference in the provider's answer is a mismatch", async () => {
     const paid: CollectionStatus = {
       reference: "pay_1",

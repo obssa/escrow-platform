@@ -1,3 +1,4 @@
+import type { Mode } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import type { VerifiedCallback } from "@escrow/payments";
 import type { Json } from "./idempotency.js";
@@ -10,6 +11,10 @@ import type { Json } from "./idempotency.js";
  * another worker takes the row. So a row is handled at least once and a handler must be safe
  * to run twice: every handler in this system is, because every money step has its own
  * idempotency key.
+ *
+ * Each row belongs to one mode (outbox) or one payment provider (inbox), and a worker takes only
+ * its own. A row whose handler keeps failing is set aside for a person after a number of failures,
+ * so it can never hold up the rows behind it.
  */
 
 const TABLES = { outbox: "app.outbox", inbox: "app.inbox" } as const;
@@ -25,11 +30,17 @@ export interface OutboxMessage {
   readonly payload: Json;
   /** 1 the first time a worker takes it, 2 after one failure or lost lease, and so on. */
   readonly attempts: number;
+  /** How many times its handler has failed so far. */
+  readonly failures: number;
 }
 
 /** Adds work to be done after `tx` commits. If `tx` rolls back, the work is never seen by anyone. */
-export async function publish(tx: Queryable, topic: string, payload: Json): Promise<string> {
-  const result = await tx.query("INSERT INTO app.outbox (topic, payload) VALUES ($1, $2::jsonb) RETURNING id", [topic, JSON.stringify(payload)]);
+export async function publish(tx: Queryable, mode: Mode, topic: string, payload: Json): Promise<string> {
+  const result = await tx.query("INSERT INTO app.outbox (mode, topic, payload) VALUES ($1, $2, $3::jsonb) RETURNING id", [
+    mode,
+    topic,
+    JSON.stringify(payload),
+  ]);
   return (result.rows[0] as { id: string }).id;
 }
 
@@ -42,6 +53,7 @@ export interface InboxMessage {
   readonly kind: VerifiedCallback["kind"];
   readonly reference: string;
   readonly attempts: number;
+  readonly failures: number;
 }
 
 /**
@@ -59,36 +71,40 @@ export async function storeCallback(db: Queryable, provider: string, callback: V
 
 /* ---- Taking and finishing rows ---- */
 
-const take = (table: string, columns: string, onlyTopics: boolean): string => `
+/** Takes rows of one owner (a mode or a provider), oldest first. $1 limit, $2 lease seconds, $3 owner, $4 topics. */
+const take = (table: string, owner: "mode" | "provider", columns: string, onlyTopics: boolean): string => `
   UPDATE ${table} q
   SET claimed_until = now() + make_interval(secs => $2), attempts = q.attempts + 1
   WHERE q.id IN (
     SELECT id FROM ${table}
-    WHERE done_at IS NULL AND available_at <= now() AND (claimed_until IS NULL OR claimed_until <= now())
-      ${onlyTopics ? "AND topic = ANY($3)" : ""}
+    WHERE ${owner} = $3 AND done_at IS NULL AND available_at <= now() AND (claimed_until IS NULL OR claimed_until <= now())
+      ${onlyTopics ? "AND topic = ANY($4)" : ""}
     ORDER BY id
     LIMIT $1
     FOR UPDATE SKIP LOCKED
   )
   RETURNING ${columns}`;
 
+const byId = <T extends { readonly id: string }>(rows: readonly unknown[]): T[] => (rows as T[]).sort((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
+
 /**
- * Takes up to `limit` outbox messages, oldest first, and holds them for `leaseSeconds`.
+ * Takes up to `limit` outbox messages of one mode, oldest first, and holds them for `leaseSeconds`.
  * Two workers never get the same message at the same time. With `topics`, only those topics are taken.
  */
-export async function takeOutbox(db: Queryable, limit: number, leaseSeconds: number, topics?: readonly string[]): Promise<OutboxMessage[]> {
-  const columns = "q.id, q.topic, q.payload, q.attempts";
+export async function takeOutbox(db: Queryable, mode: Mode, limit: number, leaseSeconds: number, topics?: readonly string[]): Promise<OutboxMessage[]> {
+  const columns = "q.id, q.topic, q.payload, q.attempts, q.failures";
   const result =
     topics === undefined
-      ? await db.query(take(TABLES.outbox, columns, false), [limit, leaseSeconds])
-      : await db.query(take(TABLES.outbox, columns, true), [limit, leaseSeconds, [...topics]]);
-  return (result.rows as OutboxMessage[]).sort((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
+      ? await db.query(take(TABLES.outbox, "mode", columns, false), [limit, leaseSeconds, mode])
+      : await db.query(take(TABLES.outbox, "mode", columns, true), [limit, leaseSeconds, mode, [...topics]]);
+  return byId<OutboxMessage>(result.rows);
 }
 
-/** Takes up to `limit` stored callbacks, oldest first, and holds them for `leaseSeconds`. */
-export async function takeInbox(db: Queryable, limit: number, leaseSeconds: number): Promise<InboxMessage[]> {
-  const result = await db.query(take(TABLES.inbox, 'q.id, q.provider, q.event_id AS "eventId", q.kind, q.reference, q.attempts', false), [limit, leaseSeconds]);
-  return (result.rows as InboxMessage[]).sort((a, b) => Number(a.id > b.id) - Number(a.id < b.id));
+/** Takes up to `limit` stored callbacks from one provider, oldest first, and holds them for `leaseSeconds`. */
+export async function takeInbox(db: Queryable, provider: string, limit: number, leaseSeconds: number): Promise<InboxMessage[]> {
+  const columns = 'q.id, q.provider, q.event_id AS "eventId", q.kind, q.reference, q.attempts, q.failures';
+  const result = await db.query(take(TABLES.inbox, "provider", columns, false), [limit, leaseSeconds, provider]);
+  return byId<InboxMessage>(result.rows);
 }
 
 /** Marks a row as handled. It is never taken again. */
@@ -106,6 +122,33 @@ export async function retryLater(db: Queryable, queue: QueueName, id: string, er
     delaySeconds,
     errorCode.slice(0, MAX_ERROR_LENGTH),
   ]);
+}
+
+/** The wait before the next try after a failure: `baseSeconds` doubled for each failure so far, at most an hour. */
+export function backoffSeconds(failures: number, baseSeconds: number): number {
+  return Math.min(baseSeconds * 2 ** Math.max(0, failures), 3_600);
+}
+
+/** Records that a row's handler failed, and gives the row back to be tried again after a growing wait. */
+export async function failedOnce(db: Queryable, queue: QueueName, id: string, errorCode: string, delaySeconds: number): Promise<void> {
+  await db.query(
+    `UPDATE ${TABLES[queue]} SET claimed_until = NULL, available_at = now() + make_interval(secs => $2), last_error = $3, failures = failures + 1 WHERE id = $1`,
+    [id, delaySeconds, errorCode.slice(0, MAX_ERROR_LENGTH)],
+  );
+}
+
+/** Sets a row aside for a person. It is never taken again, and it no longer counts as waiting. */
+export async function setAside(db: Queryable, queue: QueueName, id: string, errorCode: string): Promise<void> {
+  await db.query(`UPDATE ${TABLES[queue]} SET done_at = now(), dead_at = now(), claimed_until = NULL, last_error = $2, failures = failures + 1 WHERE id = $1`, [
+    id,
+    errorCode.slice(0, MAX_ERROR_LENGTH),
+  ]);
+}
+
+/** How many rows have been set aside for a person. For dashboards and tests. */
+export async function setAsideCount(db: Queryable, queue: QueueName): Promise<number> {
+  const result = await db.query(`SELECT count(*)::int AS n FROM ${TABLES[queue]} WHERE dead_at IS NOT NULL`);
+  return (result.rows[0] as { n: number }).n;
 }
 
 /** How many rows are still waiting to be handled. For dashboards and tests. */

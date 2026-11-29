@@ -56,17 +56,17 @@ console.log(`   The buyer pays ${birr(quote.buyerPays)}. The seller receives ${b
 
 say("2. The seller tries to accept at once and is refused, because no key point is confirmed yet.");
 try {
-  await call("POST", `/v1/deals/${deal.id}/accept`, { user: seller, idempotent: true });
+  await call("POST", `/v1/deals/${deal.id}/accept`, { user: seller, idempotent: true, body: { version: deal.terms.version } });
 } catch (error) {
   console.log(`   ${error.message.slice(0, 120)}...`);
 }
 
 say("3. The seller confirms the six key points one by one, then accepts.");
 for (const point of ["price", "item", "deadline", "release", "problem", "safety"]) {
-  await call("POST", `/v1/deals/${deal.id}/key-points/${point}/confirm`, { user: seller, idempotent: true });
+  await call("POST", `/v1/deals/${deal.id}/key-points/${point}/confirm`, { user: seller, idempotent: true, body: { version: deal.terms.version } });
   console.log(`   Confirmed: ${point}`);
 }
-deal = await call("POST", `/v1/deals/${deal.id}/accept`, { user: seller, idempotent: true });
+deal = await call("POST", `/v1/deals/${deal.id}/accept`, { user: seller, idempotent: true, body: { version: deal.terms.version } });
 console.log(`   Deal is ${deal.state}. Holding ${deal.holding.state} for ${birr(deal.holding.amount)}.`);
 
 say("4. The buyer asks to pay and is sent to the provider.");

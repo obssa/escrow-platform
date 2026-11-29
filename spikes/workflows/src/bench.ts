@@ -114,9 +114,10 @@ async function enqueue(engine: Engine, url: string, jobIds: readonly string[]): 
   if (engine === "outbox") {
     const client = new pg.Client({ connectionString: url });
     await client.connect();
-    await client.query("INSERT INTO app.outbox (topic, payload) SELECT 'spike.payout', jsonb_build_object('jobId', id) FROM unnest($1::text[]) AS id", [
-      jobIds,
-    ]);
+    await client.query(
+      "INSERT INTO app.outbox (mode, topic, payload) SELECT 'test', 'spike.payout', jsonb_build_object('jobId', id) FROM unnest($1::text[]) AS id",
+      [jobIds],
+    );
     await client.end();
     return async () => {};
   }

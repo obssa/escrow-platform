@@ -44,11 +44,11 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "pass" | "onError" | "beforeRound">, polling: boolean): Promise<void> {
   const steps: readonly [name: string, run: (() => Promise<unknown>) | undefined][] = [
     ["before_round", options.beforeRound],
-    ["inbox", () => processInbox(ctx, options.pass)],
-    ["outbox", () => processOutbox(ctx, options.pass)],
-    ["poll_payments", polling ? () => pollOpenPayments(ctx, options.pass.limit) : undefined],
-    ["poll_payouts", polling ? () => pollSubmittedPayouts(ctx, options.pass.limit) : undefined],
-    ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit)],
+    ["inbox", () => processInbox(ctx, { ...options.pass, onError: (error) => options.onError("inbox", error) })],
+    ["outbox", () => processOutbox(ctx, { ...options.pass, onError: (error) => options.onError("outbox", error) })],
+    ["poll_payments", polling ? () => pollOpenPayments(ctx, options.pass.limit, (error) => options.onError("poll_payments", error)) : undefined],
+    ["poll_payouts", polling ? () => pollSubmittedPayouts(ctx, options.pass.limit, (error) => options.onError("poll_payouts", error)) : undefined],
+    ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
   ];
   for (const [name, run] of steps) {
     if (run === undefined) continue;

@@ -32,7 +32,7 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 async function runOutbox(): Promise<void> {
   ready();
   for (;;) {
-    const taken = await takeOutbox(pool, concurrency, LEASE_SECONDS, ["spike.payout"]);
+    const taken = await takeOutbox(pool, "test", concurrency, LEASE_SECONDS, ["spike.payout"]);
     if (taken.length === 0) {
       await pause(100);
       continue;

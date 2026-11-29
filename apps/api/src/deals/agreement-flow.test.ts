@@ -72,8 +72,10 @@ async function proposed(change: Partial<Terms> = {}, ctx: Context = context()): 
 
 /** The other side confirms every key point and accepts. */
 async function agree(dealId: string, userId: string, ctx: Context = context()): Promise<DealView> {
-  for (const point of KEY_POINTS) value(await confirmKeyPoint(ctx, { userId }, { idempotencyKey: key(), dealId, point }));
-  return value(await acceptTerms(ctx, { userId }, { idempotencyKey: key(), dealId })).response;
+  // Confirms and accepts the version the person can see now, as a real client would.
+  const version = value(await getDeal(ctx, { userId }, dealId)).terms.version;
+  for (const point of KEY_POINTS) value(await confirmKeyPoint(ctx, { userId }, { idempotencyKey: key(), dealId, point, version }));
+  return value(await acceptTerms(ctx, { userId }, { idempotencyKey: key(), dealId, version })).response;
 }
 
 const count = async (table: string, dealId: string, where = "true"): Promise<number> => {
@@ -227,19 +229,20 @@ describe("seeing a deal", () => {
     expect(await getDeal(context(), { userId: buyer }, "019ad000-0000-7000-8000-000000000000")).toEqual(notFound);
     // A test deal does not exist as far as live mode is concerned.
     expect(await getDeal(context({ mode: "live" }), { userId: buyer }, deal.id)).toEqual(notFound);
-    expect(failure(await acceptTerms(context(), { userId: person() }, { idempotencyKey: key(), dealId: deal.id }))).toEqual({ code: "NOT_FOUND" });
-    expect(failure(await acceptTerms(context(), { userId: buyer }, { idempotencyKey: key(), dealId: "nope" }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await acceptTerms(context(), { userId: person() }, { idempotencyKey: key(), dealId: deal.id, version: 1 }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await acceptTerms(context(), { userId: buyer }, { idempotencyKey: key(), dealId: "nope", version: 1 }))).toEqual({ code: "NOT_FOUND" });
   });
 });
 
 describe("confirming and accepting", () => {
   it("the other side cannot accept until it has confirmed all six key points", async () => {
     const { deal, seller } = await proposed();
-    const early = await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id });
+    const early = await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1 });
     expect(failure(early)).toEqual({ code: "POINTS_NOT_CONFIRMED", missing: [...KEY_POINTS] });
 
-    for (const point of KEY_POINTS.slice(0, 5)) value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point }));
-    const nearly = await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id });
+    for (const point of KEY_POINTS.slice(0, 5))
+      value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point }));
+    const nearly = await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1 });
     expect(failure(nearly)).toEqual({ code: "POINTS_NOT_CONFIRMED", missing: ["safety"] });
     expect(value(await getDeal(context(), { userId: seller }, deal.id)).state).toBe("PROPOSED");
     expect(await count("agreement_evidence", deal.id, "action = 'accepted'")).toBe(0);
@@ -247,17 +250,17 @@ describe("confirming and accepting", () => {
 
   it("each confirmation is recorded once, with the person's level at that moment", async () => {
     const { deal, seller } = await proposed();
-    const once = value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point: "price" }));
+    const once = value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point: "price" }));
     expect(once.response.agreement.seller.confirmed).toEqual(["price"]);
     expect(once.response.agreement.yourMissingPoints).toEqual(KEY_POINTS.filter((p) => p !== "price"));
-    value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point: "price" }));
+    value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point: "price" }));
     expect(await count("agreement_evidence", deal.id, "action = 'confirmed_point' AND point = 'price' AND level = 'L1'")).toBe(1);
 
     levels.delete(seller);
-    value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point: "item" }));
+    value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point: "item" }));
     expect(await count("agreement_evidence", deal.id, "point = 'item' AND level = 'L0'")).toBe(1);
 
-    const unknown = await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point: "colour" });
+    const unknown = await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point: "colour" });
     expect(failure(unknown)).toEqual({ code: "UNKNOWN_KEY_POINT" });
   });
 
@@ -285,31 +288,37 @@ describe("confirming and accepting", () => {
     const { deal, buyer, seller } = await proposed();
     await agree(deal.id, seller);
     const wrong = { code: "WRONG_STATE", state: "AGREED" };
-    expect(failure(await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id }))).toEqual(wrong);
-    expect(failure(await confirmKeyPoint(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id, point: "price" }))).toEqual(wrong);
+    expect(failure(await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1 }))).toEqual(wrong);
+    expect(failure(await confirmKeyPoint(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id, version: 1, point: "price" }))).toEqual(wrong);
   });
 
   it("the writer of the terms has already accepted and cannot do so twice", async () => {
     const { deal, buyer } = await proposed();
     const already = { code: "ALREADY_ACCEPTED" };
-    expect(failure(await acceptTerms(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id }))).toEqual(already);
-    expect(failure(await confirmKeyPoint(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id, point: "price" }))).toEqual(already);
+    expect(failure(await acceptTerms(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id, version: 1 }))).toEqual(already);
+    expect(failure(await confirmKeyPoint(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id, version: 1, point: "price" }))).toEqual(
+      already,
+    );
   });
 
   it("accepting is refused after the acceptance window has closed", async () => {
     const { deal, seller } = await proposed();
-    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point }));
+    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point }));
     now = START + 72 * HOUR + 1;
-    expect(failure(await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id }))).toEqual({ code: "ACCEPTANCE_WINDOW_CLOSED" });
+    expect(failure(await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1 }))).toEqual({
+      code: "ACCEPTANCE_WINDOW_CLOSED",
+    });
     now = START + 72 * HOUR;
-    expect(value(await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id })).response.state).toBe("AGREED");
+    expect(value(await acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1 })).response.state).toBe("AGREED");
     now = START;
   });
 
   it("five accept requests arriving together agree the deal once and open one holding", async () => {
     const { deal, seller } = await proposed();
-    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point }));
-    const results = await Promise.all(Array.from({ length: 5 }, () => acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id })));
+    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point }));
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () => acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1 })),
+    );
     expect(results.filter((r) => r.ok)).toHaveLength(1);
     for (const r of results) if (!r.ok) expect(r.error).toEqual({ code: "WRONG_STATE", state: "AGREED" });
     expect(await count("holdings", deal.id)).toBe(1);
@@ -318,7 +327,7 @@ describe("confirming and accepting", () => {
 
   it("someone who is not a party cannot confirm anything", async () => {
     const { deal } = await proposed();
-    const outsider = await confirmKeyPoint(context(), { userId: person() }, { idempotencyKey: key(), dealId: deal.id, point: "price" });
+    const outsider = await confirmKeyPoint(context(), { userId: person() }, { idempotencyKey: key(), dealId: deal.id, version: 1, point: "price" });
     expect(failure(outsider)).toEqual({ code: "NOT_FOUND" });
   });
 
@@ -337,8 +346,8 @@ describe("confirming and accepting", () => {
 
   it("refuses to agree a deal whose rule set can no longer be found, and changes nothing", async () => {
     const { deal, seller } = await proposed();
-    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point }));
-    const lost = await acceptTerms(context({ ruleSets: [] }), { userId: seller }, { idempotencyKey: key(), dealId: deal.id });
+    for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point }));
+    const lost = await acceptTerms(context({ ruleSets: [] }), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1 });
     expect(failure(lost)).toEqual({ code: "RULES_UNAVAILABLE", reason: "NO_RULE_SET" });
     expect(value(await getDeal(context(), { userId: seller }, deal.id)).agreement.seller.accepted).toBe(false);
   });
@@ -349,7 +358,7 @@ describe("asking for a change", () => {
 
   it("makes a new version that the other side must confirm and accept again", async () => {
     const { deal, buyer, seller } = await proposed();
-    value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, point: "price" }));
+    value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, version: 1, point: "price" }));
 
     const changed = value(
       await requestTermsChange(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, terms: cheaper, reason: "Small scratch on the back" }),
