@@ -47,6 +47,11 @@ export function requestHash(request: Json): string {
 
 const VALID_KEY = /^[\x21-\x7e]{1,200}$/;
 
+/** True for a key of 1 to 200 printable characters. For callers that must refuse a bad key before doing anything else. */
+export function validIdempotencyKey(key: string): boolean {
+  return VALID_KEY.test(key);
+}
+
 /**
  * Runs `work` once per (scope, key). Must be called inside a transaction, with `tx` being that transaction.
  *
