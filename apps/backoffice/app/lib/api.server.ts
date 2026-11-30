@@ -14,7 +14,7 @@ export type ApiResult<T> = { readonly ok: true; readonly value: T } | { readonly
 const UNAVAILABLE: Problem = { status: 503, code: "API_UNAVAILABLE", title: "The service could not be reached. Try again in a moment." };
 
 export async function api<T>(
-  method: "GET" | "POST",
+  method: "GET" | "POST" | "PUT",
   path: string,
   staff: StaffSession,
   options: { readonly body?: unknown; readonly idempotencyKey?: string } = {},

@@ -231,6 +231,7 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/staff/disputes/{id}/decide`                | Staff with the role    | Decide a dispute in review: release or refund, what decides it, and why  |
 | `POST /v1/staff/disputes/{id}/final`                 | Staff with the role    | Decide an appeal (another case handler); carried out at once             |
 | `POST /v1/staff/payouts/{id}/approve`                | Staff with the role    | Approve a payout that is waiting for a person                            |
+| `GET /v1/staff/switches/payouts-paused`              | Staff with the role    | Whether payouts are paused, and who changed it last and when             |
 | `PUT /v1/staff/switches/payouts-paused`              | Staff with the role    | Pause or resume all payouts                                              |
 | `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role    | Send a payout again after fixing what stopped it                         |
 | `POST /v1/staff/refunds/{id}/requeue`                | Staff with the role    | Send a refund again after fixing what stopped it                         |

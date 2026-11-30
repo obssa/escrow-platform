@@ -17,6 +17,7 @@ import {
   approvePayout,
   liftPayoutHold,
   markDelivered,
+  payoutSwitch,
   type ReleaseContext,
   requeuePayout,
   resolvePayoutHoldAsMade,
@@ -444,6 +445,14 @@ export const routes: readonly Route[] = [
     permission: "payout.approve",
     idempotent: true,
     handle: async (call) => answer(await approvePayout(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/switches/payouts-paused",
+    summary: "Whether every payout is stopped, and who last changed the switch and when.",
+    access: "staff",
+    permission: "payouts.read",
+    handle: async ({ ctx }) => ({ status: 200, body: await payoutSwitch(ctx) }),
   },
   {
     method: "PUT",

@@ -303,6 +303,9 @@ importers:
 
   apps/backoffice:
     dependencies:
+      '@escrow/domain':
+        specifier: workspace:*
+        version: link:../../packages/domain
       '@react-router/node':
         specifier: 'catalog:'
         version: 8.5.2(react-router@8.5.2(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(typescript@7.0.2)

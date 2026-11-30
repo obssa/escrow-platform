@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
-import { Form, isRouteErrorResponse, Link, Links, Meta, Outlet, Scripts, ScrollRestoration, useRouteError, useRouteLoaderData } from "react-router";
+import { Form, isRouteErrorResponse, Link, Links, Meta, NavLink, Outlet, Scripts, ScrollRestoration, useRouteError, useRouteLoaderData } from "react-router";
 import "../../../prototype/styles/tokens.css";
 import "../../web/app/styles/app.css";
 import "./styles/backoffice.css";
 import { currentStaff } from "./lib/session.server.js";
-import { ROLE_LABEL } from "./lib/staff.js";
+import { may, ROLE_LABEL } from "./lib/staff.js";
 
 /** A small icon drawn inline, so no extra request is needed. */
 export function links() {
@@ -38,6 +38,14 @@ export function Layout({ children }: { readonly children: ReactNode }) {
             <Link to="/" className="brand">
               Escrow<span>.</span> back office
             </Link>
+            {data?.staff ? (
+              <nav className="bo-nav" aria-label="Back office">
+                <NavLink to="/" end>
+                  Work queue
+                </NavLink>
+                {may(data.staff.role, "payouts.read") ? <NavLink to="/payouts">Payouts</NavLink> : null}
+              </nav>
+            ) : null}
             {data?.staff ? (
               <span className="who">
                 {data.staff.staffId} · {ROLE_LABEL[data.staff.role]} ·{" "}

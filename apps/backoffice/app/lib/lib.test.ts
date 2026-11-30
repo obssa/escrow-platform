@@ -2,7 +2,102 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.server.js";
 import { readConfig } from "./config.server.js";
-import { isRole, isStaffId, queueLine, ROLE_LABEL, ROLES, subjects, TOPIC, topicOf } from "./staff.js";
+import { birr, birrOf, text, when } from "./format.js";
+import {
+  DECISION_REASONS,
+  decidingChoice,
+  isRole,
+  isStaffId,
+  MAY,
+  may,
+  pageFor,
+  queueLine,
+  REQUEUE_REASONS,
+  ROLE_LABEL,
+  ROLES,
+  readDeciding,
+  subjects,
+  TERM_LABEL,
+  TOPIC,
+  toneOf,
+  toolsFor,
+  topicOf,
+} from "./staff.js";
+
+/** A list of words written as a TypeScript array in an API source file, for checking the pages use the same. */
+function apiList(file: string, name: string): string[] {
+  const source = readFileSync(new URL(`../../../api/src/${file}`, import.meta.url), "utf8");
+  const start = source.indexOf(name);
+  expect(start, `${name} in ${file}`).toBeGreaterThan(-1);
+  const list = source.slice(source.indexOf("[", start), source.indexOf("]", start) + 1);
+  return [...list.matchAll(/"([a-z_A-Z]+)"/g)].map((match) => match[1] ?? "");
+}
+
+describe("what the pages offer matches what the API allows", () => {
+  it("gives each role the same permissions as the API's table", () => {
+    for (const [permission, roles] of Object.entries(MAY)) expect([...roles], permission).toEqual(apiList("http/auth.ts", `"${permission}": [`));
+  });
+
+  it("offers the same reasons and terms the API accepts", () => {
+    expect(DECISION_REASONS.map((reason) => reason.value)).toEqual(apiList("deals/case-flow.ts", "DECISION_REASONS = ["));
+    expect(REQUEUE_REASONS.map((reason) => reason.value)).toEqual(apiList("deals/sending.ts", "REQUEUE_REASONS = ["));
+    expect(Object.keys(TERM_LABEL)).toEqual(apiList("deals/dispute-flow.ts", "DISPUTE_TERMS = ["));
+  });
+
+  it("links a work item to its dispute case or deal, only for roles that may open it", () => {
+    expect(pageFor("dispute_handler", { dealId: "d1", disputeId: "x/1" })).toBe("/disputes/x%2F1");
+    expect(pageFor("finance", { dealId: "d1", disputeId: "x1" })).toBe("/deals/d1");
+    expect(pageFor("identity_reviewer", { dealId: "d1" })).toBeNull();
+    expect(pageFor("finance", { rowId: "r1" })).toBeNull();
+    expect([may("finance", "payout.approve"), may("support", "payout.approve")]).toEqual([true, false]);
+  });
+
+  it("offers only the payout and refund tools that fit the state and the role", () => {
+    const held = { state: "SUBMITTED", hold: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE" };
+    expect(toolsFor("finance", "payout", held)).toEqual(["lift", "resolve"]);
+    expect(toolsFor("support", "payout", held)).toEqual([]);
+    expect(toolsFor("finance", "payout", { state: "AWAITING_APPROVAL", hold: null })).toEqual(["approve"]);
+    expect(toolsFor("compliance", "payout", { state: "AWAITING_APPROVAL", hold: null })).toEqual([]);
+    expect(toolsFor("finance", "refund", { state: "NEEDS_ATTENTION", hold: null })).toEqual(["requeue"]);
+    expect(toolsFor("support", "refund", { state: "NEEDS_ATTENTION", hold: null })).toEqual([]);
+    expect(toolsFor("finance", "refund", { state: "AWAITING_APPROVAL", hold: null })).toEqual([]);
+    expect(toolsFor("administrator", "payout", { state: "CONFIRMED", hold: undefined })).toEqual([]);
+  });
+
+  it("reads back what decides a dispute, and nothing else", () => {
+    expect([decidingChoice({ point: 2 }), decidingChoice({ term: "delivery" })]).toEqual(["point:2", "term:delivery"]);
+    expect([readDeciding("point:2"), readDeciding("term:delivery")]).toEqual([{ point: 2 }, { term: "delivery" }]);
+    for (const bad of ["point:", "point:123", "point:-1", "term:", "term:constructor", "term:price", "delivery"]) expect(readDeciding(bad), bad).toBeNull();
+  });
+
+  it("colours each state by how it stands", () => {
+    expect([toneOf("NEEDS_ATTENTION"), toneOf("CONFIRMED"), toneOf("FUNDED"), toneOf("CANCELLED"), toneOf("PROPOSED")]).toEqual([
+      "danger",
+      "ok",
+      "held",
+      "muted",
+      "info",
+    ]);
+  });
+});
+
+describe("amounts and dates for staff", () => {
+  it("shows whole santim as birr, and a dash rather than a wrong number", () => {
+    expect([birr("5800000"), birr("1"), birr(5800000), birr("1.5"), birr(null)]).toEqual(["ETB 58,000.00", "ETB 0.01", "—", "—", "—"]);
+    expect([birrOf({ amount: "2000000", currency: "ETB" }), birrOf({ amount: "1", currency: "USD" }), birrOf({ amount: 1 }), birrOf(null)]).toEqual([
+      "ETB 20,000.00",
+      "—",
+      "—",
+      "—",
+    ]);
+  });
+
+  it("shows a time in both calendars, Addis Ababa time", () => {
+    expect(when(Date.UTC(2026, 10, 30, 7, 0))).toBe("30 Nov 2026, 10:00 · 21 Hedar 2019");
+    expect([when(null), when(Number.NaN), when("soon")]).toEqual(["—", "—", "—"]);
+    expect([text(null), text(""), text("x"), text(3), text(["a"])]).toEqual(["—", "—", "x", "3", '["a"]']);
+  });
+});
 
 const SECRET = "s".repeat(32);
 const staff = { staffId: "finance_1", role: "finance" } as const;
