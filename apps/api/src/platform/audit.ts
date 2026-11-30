@@ -30,3 +30,52 @@ export async function verifyAudit(db: Queryable): Promise<readonly string[]> {
   const found = await db.query("SELECT audit.verify() AS problem");
   return (found.rows as { problem: string }[]).map((row) => row.problem);
 }
+
+/** How many committed records wait to be sealed. Staying above zero means sealing is held back. */
+export async function pendingAudit(db: Queryable): Promise<number> {
+  const found = await db.query("SELECT audit.pending()::text AS n");
+  return Number((found.rows[0] as { n: string }).n);
+}
+
+/** What the worker remembers between rounds about the audit log. */
+export interface AuditWatch {
+  /** When the whole log was last checked. */
+  lastVerified: number;
+  /** Since when records have waited with nothing sealed, or null. */
+  stalledSince: number | null;
+}
+
+/** Check the whole log this often, and say so when sealing is held back longer than this. */
+export const AUDIT_CHECK_MS = 60 * 60_000;
+export const AUDIT_STALL_MS = 10 * 60_000;
+
+/**
+ * One round's audit work: seal what is committed; say when records wait with nothing sealed for too long (a transaction
+ * left open somewhere holds sealing back, and records not yet sealed are not yet protected); and check the whole log
+ * every hour. Problems are reported as errors, so they reach whoever watches the service (review of #89).
+ */
+export async function watchAudit(
+  db: Queryable,
+  watch: AuditWatch,
+  now: number,
+  tell: { readonly sealed: (head: AuditHead) => void; readonly problem: (error: Error) => void },
+): Promise<void> {
+  const done = await sealAudit(db, 1_000);
+  if (done.sealed > 0) {
+    tell.sealed(done.head);
+    watch.stalledSince = null;
+  } else if ((await pendingAudit(db)) > 0) {
+    watch.stalledSince ??= now;
+    if (now - watch.stalledSince >= AUDIT_STALL_MS)
+      tell.problem(
+        new Error(
+          `audit log: records have waited ${Math.round((now - watch.stalledSince) / 60_000)} minutes to be sealed; a transaction left open holds sealing back`,
+        ),
+      );
+  } else watch.stalledSince = null;
+  if (now - watch.lastVerified >= AUDIT_CHECK_MS) {
+    watch.lastVerified = now;
+    const problems = await verifyAudit(db);
+    if (problems.length > 0) tell.problem(new Error(`audit log: ${problems.length} problems, the first: ${problems[0]}`));
+  }
+}

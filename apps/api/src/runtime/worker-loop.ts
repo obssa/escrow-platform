@@ -6,7 +6,7 @@ import { pollOpenPayments } from "../deals/funding-flow.js";
 import { pollSubmittedRefunds } from "../deals/refund-flow.js";
 import { pollSubmittedPayouts, type ReleaseContext, releaseElapsedInspections } from "../deals/release-flow.js";
 import { type PassOptions, processInbox, processOutbox } from "../deals/worker.js";
-import { type AuditHead, sealAudit } from "../platform/audit.js";
+import { type AuditHead, type AuditWatch, watchAudit } from "../platform/audit.js";
 import { forgetOldStaffChallenges } from "../staff/staff-flow.js";
 import { lapseOldChanges } from "../staff/team-flow.js";
 
@@ -55,6 +55,7 @@ export async function round(
   ctx: ReleaseContext,
   options: Pick<WorkerOptions, "pass" | "onError" | "beforeRound" | "onSealed">,
   polling: boolean,
+  audit: AuditWatch = { lastVerified: Date.now(), stalledSince: null },
 ): Promise<void> {
   const steps: readonly [name: string, run: (() => Promise<unknown>) | undefined][] = [
     ["before_round", options.beforeRound],
@@ -67,11 +68,12 @@ export async function round(
     ["disputes", polling ? () => moveDueDisputes(ctx, options.pass.limit, (error) => options.onError("disputes", error)) : undefined],
     ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
     [
-      "audit_seal",
-      async () => {
-        const done = await sealAudit(ctx.pool, 1_000);
-        if (done.sealed > 0) options.onSealed?.(done.head);
-      },
+      "audit",
+      () =>
+        watchAudit(ctx.pool, audit, Date.now(), {
+          sealed: (head) => options.onSealed?.(head),
+          problem: (error) => options.onError("audit", error),
+        }),
     ],
     [
       "forget_codes",
@@ -99,8 +101,10 @@ export async function round(
 export async function runWorker(ctx: ReleaseContext, options: WorkerOptions): Promise<number> {
   const wait = options.sleep ?? sleep;
   let rounds = 0;
+  // The whole audit log is checked on the first round, then every hour.
+  const audit: AuditWatch = { lastVerified: 0, stalledSince: null };
   while (!options.signal.aborted) {
-    await round(ctx, options, rounds % options.pollEveryRounds === 0);
+    await round(ctx, options, rounds % options.pollEveryRounds === 0, audit);
     rounds += 1;
     await wait(options.intervalMs, options.signal);
   }
