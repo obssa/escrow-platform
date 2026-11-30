@@ -703,20 +703,27 @@ export type Sent =
 /**
  * Until when no payout may be sent to this person: the hours of the rule set in force after the last time a device was
  * trusted on their account or a passkey added to it (docs/04, threat 3). A device or passkey taken away still counts:
- * removing it is no way to shorten the wait. Zero when there is none, and for anyone who is not an account (test mode's
- * named people). With no usable rule set, it holds: never sent on a guess.
+ * removing it is no way to shorten the wait. With no usable rule set it holds, and says so (`rulesMissing`): never sent
+ * on a guess.
+ *
+ * Test mode's named people, who are not accounts, are not held. In live mode every payee must be an account in its
+ * plain form; anyone else is held (review of #81), so the exemption is never decided by how an id happens to be written.
  */
-export async function payeeHeldUntil(ctx: ReleaseContext, payeeId: string): Promise<number> {
-  if (!UUID.test(payeeId)) return 0;
-  const rules = ruleSetAt(ctx.ruleSets, ctx.now(), ctx.mode);
-  const found = await ctx.pool.query(
+export async function payeeHeldUntil(
+  ctx: ReleaseContext,
+  payeeId: string,
+  db: Queryable = ctx.pool,
+): Promise<{ readonly until: number; readonly rulesMissing: boolean }> {
+  if (!UUID.test(payeeId)) return { until: ctx.mode === "live" ? Number.MAX_SAFE_INTEGER : 0, rulesMissing: false };
+  const found = await db.query(
     `SELECT ${MS("greatest((SELECT max(trusted_at) FROM app.devices WHERE account_id = $1), (SELECT max(created_at) FROM app.passkeys WHERE account_id = $1))")} AS at`,
     [payeeId],
   );
   const at = (found.rows[0] as { at: string | null }).at;
-  if (at === null) return 0;
-  if (!rules.ok) return Number.MAX_SAFE_INTEGER;
-  return Number(at) + rules.value.review.newDeviceHoldHours * HOUR_MS;
+  if (at === null) return { until: 0, rulesMissing: false };
+  const rules = ruleSetAt(ctx.ruleSets, ctx.now(), ctx.mode);
+  if (!rules.ok) return { until: Number.MAX_SAFE_INTEGER, rulesMissing: true };
+  return { until: Number(at) + rules.value.review.newDeviceHoldHours * HOUR_MS, rulesMissing: false };
 }
 
 /**
@@ -733,9 +740,15 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   // Held: the provider said an earlier attempt was made. Nothing is done with it until a person lifts the hold.
   if (payout.hold !== null) return "held";
   if (ctx.now() < Number(payout.not_before)) return "wait";
-  // Not sent yet: nothing goes to someone who trusted a new device or added a passkey lately (docs/04, threat 3).
-  // Asked at the moment of sending, so a takeover after the money was released is caught too.
-  if ((payout.state === "QUEUED" || payout.state === "APPROVED") && (await payeeHeldUntil(ctx, payout.seller_id)) > ctx.now()) return "new_device";
+  // Nothing goes to someone who trusted a new device or added a passkey lately (docs/04, threat 3), whether it is sent
+  // for the first time or again (review of #81). Asked at the moment of sending, so a takeover after the money was
+  // released is caught too; asked again under the payout's lock below.
+  const held = await payeeHeldUntil(ctx, payout.seller_id);
+  if (held.until > ctx.now()) {
+    // No usable rule set: a person is told once, rather than every payout waiting in silence.
+    if (held.rulesMissing) await flagPayout(ctx, payout, "RULES_UNAVAILABLE");
+    return "new_device";
+  }
 
   const destination = await ctx.destinations.payoutDestinationOf(payout.seller_id);
   if (destination === null) {
@@ -765,8 +778,10 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   const sender = crypto.randomUUID();
   // The payout as it is under the lock: a person may have requeued it, with a new reference, since it was read.
   let locked = payout;
+  // Where it goes: the account it was first sent to under this reference, or the seller's account read just now.
+  let sentTo: Destination = destination;
   const go = unwrap(
-    await transact(ctx.pool, async (tx): Promise<Result<Started | "paused" | "busy" | "held" | "changed" | "nothing_to_do", never>> => {
+    await transact(ctx.pool, async (tx): Promise<Result<Started | "paused" | "busy" | "held" | "changed" | "nothing_to_do" | "new_device", never>> => {
       const current = await lockPayout(tx, ctx, payout);
       locked = current;
       const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused' FOR SHARE");
@@ -776,7 +791,21 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
       if (current.hold !== null) return ok("held");
       // Requeued since it was read (perhaps with its account changed): try again with what is true now.
       if (current.attempt !== payout.attempt || current.reference !== payout.reference) return ok("changed");
+      // Asked again under the payee's account lock, which trusting a device or adding a passkey also takes: one trusted
+      // since the first look is seen (review of #81).
+      if (UUID.test(payout.seller_id)) await tx.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR SHARE", [payout.seller_id]);
+      if ((await payeeHeldUntil(ctx, payout.seller_id, tx)).until > ctx.now()) return ok("new_device");
       if (!(await claimSend(tx, "payouts", current.id, sender))) return ok("busy");
+      // Sent again under the same reference: only to the account it was first sent to (review of #81).
+      const kept = await tx.query("SELECT sent_destination, sent_destination_reference FROM app.payouts WHERE id = $1", [current.id]);
+      const keptRow = kept.rows[0] as { sent_destination: Destination | null; sent_destination_reference: string | null };
+      if (keptRow.sent_destination_reference === current.reference && keptRow.sent_destination !== null) sentTo = keptRow.sent_destination;
+      else
+        await tx.query("UPDATE app.payouts SET sent_destination = $2, sent_destination_reference = $3 WHERE id = $1", [
+          current.id,
+          JSON.stringify(destination),
+          current.reference,
+        ]);
       if (current.state !== "SUBMITTED") {
         const attempt = current.attempt + 1;
         await movePayout(tx, ctx, current, "system", "", "submit");
@@ -792,7 +821,7 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
 
   // 2. Ask the provider to make the transfer. Not in a transaction. The claim is given up however this ends.
   try {
-    return await handOver(ctx, locked, destination, sender, go);
+    return await handOver(ctx, locked, sentTo, sender, go);
   } finally {
     await releaseSend(ctx.pool, "payouts", payout.id, sender);
   }

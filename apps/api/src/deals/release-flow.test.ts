@@ -557,7 +557,7 @@ describe("a payout waits after the person to be paid trusts a new device (docs/0
   it("holds the payout until the rule's hours after the device, then sends it", async () => {
     const { payoutId, accountId } = await releasedToAccount(HOUR);
     const hold = PLACEHOLDER_RULE_SET.review.newDeviceHoldHours;
-    expect(await payeeHeldUntil(context(), accountId)).toBe(clock.now - HOUR + hold * HOUR);
+    expect(await payeeHeldUntil(context(), accountId)).toEqual({ until: clock.now - HOUR + hold * HOUR, rulesMissing: false });
     expect(await sendPayout(context(), payoutId)).toBe("new_device");
     expect(await payoutRow(payoutId)).toMatchObject({ state: "QUEUED" });
     clock.now += (hold - 1) * HOUR + 1;
@@ -578,12 +578,12 @@ describe("a payout waits after the person to be paid trusts a new device (docs/0
     await db.owner.query("UPDATE app.devices SET revoked_at = now() WHERE account_id = $1", [accountId]);
     expect(await sendPayout(context(), payoutId)).toBe("new_device");
     const none = context({ ruleSets: [] });
-    expect(await payeeHeldUntil(none, accountId)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(await payeeHeldUntil(none, accountId)).toEqual({ until: Number.MAX_SAFE_INTEGER, rulesMissing: true });
   });
 
   it("does not touch people who are not accounts, nor payouts already sent", async () => {
     const { payoutId, seller } = await released();
-    expect(await payeeHeldUntil(context(), seller)).toBe(0);
+    expect(await payeeHeldUntil(context(), seller)).toEqual({ until: 0, rulesMissing: false });
     expect(await sendPayout(context(), payoutId)).toBe("submitted");
   });
 
@@ -593,5 +593,84 @@ describe("a payout waits after the person to be paid trusts a new device (docs/0
     const message = await one("SELECT failures, last_error FROM app.outbox WHERE topic = 'payout.send' AND payload ->> 'payoutId' = $1", [payoutId]);
     expect(message).toMatchObject({ failures: 0 });
     expect(await payoutRow(payoutId)).toMatchObject({ state: "QUEUED" });
+  });
+});
+
+describe("review of #81: the hold on every send, to the account first sent to", () => {
+  async function accountSeller(deal: Awaited<ReturnType<typeof released>>, trustedAt: number | null) {
+    const account = await one(
+      `INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', '+2519' || lpad((floor(random() * 1e8))::int::text, 8, '0'), now()) RETURNING id`,
+      [],
+    );
+    const accountId = account.id as string;
+    kit.destinations.set(accountId, { kind: "bank", institution: "cbe", accountNumber: "1000888", accountName: "First Account" });
+    await db.owner.query(
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.deals SET seller_id = '${accountId}' WHERE id = '${deal.deal.id}'; COMMIT;`,
+    );
+    if (trustedAt !== null) await trust(accountId, trustedAt);
+    return accountId;
+  }
+  const trust = (accountId: string, at: number) =>
+    db.owner.query(
+      "INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, md5(random()::text) || md5(random()::text), to_timestamp($2 / 1000.0), to_timestamp($2 / 1000.0) + interval '180 days', now())",
+      [accountId, at],
+    );
+
+  it("holds a payout already sent once from being sent again, and sends it again only to the account first sent to", async () => {
+    const deal = await released();
+    const accountId = await accountSeller(deal, clock.now - 1000 * HOUR);
+    const sentTo: unknown[] = [];
+    const watching = provider({
+      createTransfer: (request) => {
+        sentTo.push(request.destination);
+        return sim.createTransfer(request);
+      },
+    });
+    sim.faults.outages = 1;
+    expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("retry");
+    expect(await payoutRow(deal.payoutId)).toMatchObject({ state: "SUBMITTED" });
+    // A new device, and the account changed: the retry waits, then goes to the account it was first sent to.
+    await trust(accountId, clock.now);
+    kit.destinations.set(accountId, { kind: "bank", institution: "cbe", accountNumber: "6666666", accountName: "Someone Else" });
+    expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("new_device");
+    expect(sentTo).toHaveLength(1);
+    clock.now += PLACEHOLDER_RULE_SET.review.newDeviceHoldHours * HOUR + 1;
+    expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("submitted");
+    expect(sentTo).toHaveLength(2);
+    expect(sentTo[1]).toEqual(sentTo[0]);
+    expect(sentTo[1]).toMatchObject({ accountNumber: "1000888" });
+  });
+
+  it("sees a device trusted between the first look and the send", async () => {
+    const deal = await released();
+    const accountId = await accountSeller(deal, null);
+    // The device is trusted while the payout is on its way to being sent: after the first look, before the lock.
+    const racing = context({
+      destinations: {
+        payoutDestinationOf: async (id) => {
+          await trust(accountId, clock.now);
+          return kit.destinations.get(id) ?? null;
+        },
+      },
+    });
+    expect(await sendPayout(racing, deal.payoutId)).toBe("new_device");
+    expect(await payoutRow(deal.payoutId)).toMatchObject({ state: "QUEUED" });
+  });
+
+  it("in live mode holds anyone who is not an account in its plain form", async () => {
+    const live = context({ mode: "live" });
+    expect((await payeeHeldUntil(live, "user_1")).until).toBe(Number.MAX_SAFE_INTEGER);
+    expect((await payeeHeldUntil(live, "0198A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B")).until).toBe(Number.MAX_SAFE_INTEGER);
+    expect((await payeeHeldUntil(context(), "user_1")).until).toBe(0);
+  });
+
+  it("tells a person once when no rule set can be used, rather than waiting in silence", async () => {
+    const deal = await released();
+    await accountSeller(deal, clock.now - 1000 * HOUR);
+    const none = context({ ruleSets: [] });
+    expect(await sendPayout(none, deal.payoutId)).toBe("new_device");
+    expect(await sendPayout(none, deal.payoutId)).toBe("new_device");
+    expect(await payoutRow(deal.payoutId)).toMatchObject({ state: "QUEUED", attention: "RULES_UNAVAILABLE" });
+    expect(await messages("payout.attention", deal.deal.id)).toBe(1);
   });
 });

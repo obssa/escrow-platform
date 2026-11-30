@@ -113,6 +113,8 @@ export async function addPasskey(
     }
     const { credential, credentialBackedUp } = checked.registrationInfo;
     const now = ctx.now();
+    // The account's lock: a payout being sent to this person waits, and then sees this passkey (review of #81).
+    await tx.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR UPDATE", [session.accountId]);
     const added = await tx.query(
       `INSERT INTO app.passkeys (account_id, credential_id, public_key, counter, transports, backed_up, created_at, last_used_at)
        VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)}, ${TS(7)}) ON CONFLICT (credential_id) DO NOTHING RETURNING id`,
