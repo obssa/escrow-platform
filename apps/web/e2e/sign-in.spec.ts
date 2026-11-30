@@ -84,6 +84,8 @@ test("releasing the money asks for the PIN of someone signed in for real", async
 
   await seller.goto(deal);
   await confirmAndAccept(seller);
+  // The click returns before the acceptance has landed: wait for it before the buyer looks again.
+  await expect(chip(seller)).toHaveText("Agreed, waiting for payment");
   await buyer.reload();
   await buyer.getByRole("button", { name: /^Pay ETB/ }).click();
   await buyer.getByRole("button", { name: "Pay now (test)" }).click();
