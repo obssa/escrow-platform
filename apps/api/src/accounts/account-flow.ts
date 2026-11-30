@@ -31,6 +31,8 @@ export interface AccountContext {
   };
   /** Passkeys: the web app's own address, and the site name (its host) they belong to. */
   readonly passkeys: { readonly origin: string; readonly rpID: string; readonly rpName: string };
+  /** Staff passkeys: the back office's own address and its host. Never the web app's, so neither passkey works on the other. */
+  readonly staffPasskeys: { readonly origin: string; readonly rpID: string; readonly rpName: string };
 }
 
 const MINUTE = 60_000;

@@ -48,7 +48,7 @@ export function Layout({ children }: { readonly children: ReactNode }) {
             ) : null}
             {data?.staff ? (
               <span className="who">
-                {data.staff.staffId} · {ROLE_LABEL[data.staff.role]} ·{" "}
+                {data.staff.name ?? data.staff.staffId} · {ROLE_LABEL[data.staff.role]} ·{" "}
                 <Form method="post" action="/sign-out" reloadDocument className="signout">
                   <button type="submit">Sign out</button>
                 </Form>
@@ -57,7 +57,7 @@ export function Layout({ children }: { readonly children: ReactNode }) {
           </div>
         </header>
         <p className="testmode" role="note">
-          Test mode: no real money. Staff sign in by name and role until real staff sign-in is built.
+          Test mode: no real money. Staff may also sign in by a chosen name and role, which live mode does not allow.
         </p>
         {children}
         <ScrollRestoration />

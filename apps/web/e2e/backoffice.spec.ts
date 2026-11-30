@@ -13,7 +13,7 @@ async function staffIn(browser: Browser, staffId: string, role: string): Promise
   await expect(page).toHaveURL(/\/sign-in/);
   await page.getByLabel("Your name").fill(staffId);
   await page.getByLabel("Your role").selectOption({ value: role });
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
   return page;
 }
@@ -47,7 +47,7 @@ test("staff sign in by name and role; a bad name is refused", async ({ browser }
   await page.goto(`${BACKOFFICE_URL}/sign-in`);
   await page.getByLabel("Your name").fill("not a name!");
   await page.getByLabel("Your role").selectOption({ value: "finance" });
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Enter a name");
   const finance = await staffIn(browser, name("finance"), "finance");
   await expect(finance.getByText("Finance ·")).toBeVisible();
@@ -244,4 +244,45 @@ test("finance pauses every payout and allows them again; support sees the switch
     });
     expect(allowed.status()).toBe(200);
   }
+});
+
+test("a staff member makes their passkey on a one-time invitation, then signs in with it alone", async ({ browser, request }) => {
+  // The sandbox's stand-in for the command run on the server.
+  const invited = await request.post(`${API_URL}/v1/test/staff-invites`, { data: { name: "Hana Tesfaye", role: "finance" } });
+  expect(invited.status()).toBe(201);
+  const { invite } = (await invited.json()) as { invite: string };
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  // The browser's own virtual authenticator stands in for the fingerprint or face.
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+
+  await page.goto(`${BACKOFFICE_URL}/enrol?invite=${invite}`);
+  await expect(page.getByRole("heading", { name: "Hana Tesfaye · Finance" })).toBeVisible();
+  await page.getByRole("button", { name: "Make my passkey" }).click();
+  await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
+  await expect(page.getByText("Hana Tesfaye · Finance")).toBeVisible();
+  // Finance sees payouts, as its role allows.
+  await expect(page.getByRole("link", { name: "Payouts" })).toBeVisible();
+
+  // The invitation works once.
+  await page.goto(`${BACKOFFICE_URL}/enrol?invite=${invite}`);
+  await expect(page.getByRole("alert")).toContainText("That invitation was used");
+
+  await page.goto(`${BACKOFFICE_URL}/`);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/sign-in/);
+  await page.getByRole("button", { name: "Sign in with your passkey" }).click();
+  await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
+  await expect(page.getByText("Hana Tesfaye · Finance")).toBeVisible();
 });

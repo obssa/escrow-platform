@@ -106,5 +106,12 @@ export const passkeySignInBody = z
   .object({ challengeId: z.string().min(1).max(40), response: z.record(z.string(), z.unknown()), device: z.string().min(20).max(100).optional() })
   .strict();
 
+/** A staff invitation, as its link carries it. */
+export const staffInviteBody = z.object({ invite: z.string().min(20).max(100) }).strict();
+/** The staff member's new passkey, made on their invitation. */
+export const staffEnrolBody = z
+  .object({ invite: z.string().min(20).max(100), challengeId: z.string().min(1).max(40), response: z.record(z.string(), z.unknown()) })
+  .strict();
+
 /** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
 export const seenVersionBody = z.object({ version: z.number().int().min(1) }).strict();

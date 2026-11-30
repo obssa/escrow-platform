@@ -1,6 +1,13 @@
-import { data, Form, useActionData, useSearchParams } from "react-router";
-import { requireSameOrigin, safeBack, signIn } from "../lib/session.server.js";
+import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
+import { useEffect, useState } from "react";
+import { data, Form, useActionData, useFetcher, useSearchParams } from "react-router";
+import { requireSameOrigin, safeBack, signInForTest } from "../lib/session.server.js";
 import { isRole, isStaffId, ROLE_LABEL, ROLES } from "../lib/staff.js";
+
+/**
+ * Staff sign in with their passkey (docs/adr/0005-sign-in.md, section 4): no PIN, no SMS, no other way. In test mode a
+ * second card signs in by a chosen name and role, for trying the back office out; it does not exist in live mode.
+ */
 
 export function meta() {
   return [{ title: "Sign in to the back office" }];
@@ -12,7 +19,54 @@ export async function action({ request }: { request: Request }) {
   const staffId = String(form.get("staffId") ?? "").trim();
   const role = String(form.get("role") ?? "");
   if (!isStaffId(staffId) || !isRole(role)) return data({ error: "Enter a name of letters, digits, - or _, and choose a role." }, { status: 400 });
-  return signIn(request, { staffId, role }, safeBack(new URL(request.url).searchParams.get("back")));
+  return signInForTest(request, { staffId, role }, safeBack(new URL(request.url).searchParams.get("back")));
+}
+
+type Options = { readonly error?: string; readonly challengeId?: string; readonly options?: Parameters<typeof startAuthentication>[0]["optionsJSON"] };
+
+/** The passkey card: the challenge comes from this server, the device signs it, and this server's answer signs them in. */
+function PasskeySignIn({ back }: { readonly back: string | null }) {
+  const options = useFetcher<Options>();
+  const verify = useFetcher<{ readonly error?: string }>();
+  const [supported, setSupported] = useState<boolean | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const action = `/sign-in/passkey${back === null ? "" : `?back=${encodeURIComponent(back)}`}`;
+  useEffect(() => setSupported(browserSupportsWebAuthn()), []);
+  useEffect(() => {
+    const answer = options.data;
+    if (answer?.options === undefined || answer.challengeId === undefined) return;
+    const challengeId = answer.challengeId;
+    setProblem(null);
+    startAuthentication({ optionsJSON: answer.options })
+      .then((response) => verify.submit({ intent: "verify", challengeId, response: JSON.stringify(response) }, { method: "post", action }))
+      .catch(() => setProblem("The passkey was not used. Try again."));
+    // Only when new options arrive.
+  }, [options.data]);
+  const message = problem ?? verify.data?.error ?? options.data?.error ?? null;
+  return (
+    <section className="card" aria-labelledby="passkey-heading">
+      <h2 id="passkey-heading">With your passkey</h2>
+      <p className="muted">Your fingerprint, face or screen lock, on the device where you made it.</p>
+      {supported === false ? (
+        <div className="banner danger" role="alert">
+          <span>This browser cannot use passkeys. Use the device where you made yours, in an up-to-date browser.</span>
+        </div>
+      ) : null}
+      {message ? (
+        <div className="banner danger" role="alert">
+          <span>{message}</span>
+        </div>
+      ) : null}
+      <button
+        type="button"
+        className="btn btn-primary btn-block"
+        disabled={supported !== true || options.state !== "idle" || verify.state !== "idle"}
+        onClick={() => options.submit({ intent: "options" }, { method: "post", action })}
+      >
+        Sign in with your passkey
+      </button>
+    </section>
+  );
 }
 
 export default function SignIn() {
@@ -21,7 +75,9 @@ export default function SignIn() {
   return (
     <main>
       <h1>Sign in to the back office</h1>
-      <p className="muted">Test mode only. Real staff sign-in with a passkey replaces this before live mode.</p>
+      <PasskeySignIn back={params.get("back")} />
+      <h2>Test mode only</h2>
+      <p className="muted">Sign in by a name and role you choose, to try the back office out. This does not exist in live mode.</p>
       {result?.error ? (
         <div className="banner danger" role="alert">
           <span>{result.error}</span>
@@ -45,7 +101,7 @@ export default function SignIn() {
             ))}
           </select>
         </label>
-        <button type="submit" className="btn btn-primary btn-block">
+        <button type="submit" className="btn btn-block">
           Sign in
         </button>
       </Form>

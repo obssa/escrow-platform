@@ -14,7 +14,7 @@ export const API_URL = `http://127.0.0.1:${API_PORT}`;
 // A host name, not an IP address: browsers make passkeys only for a name.
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
 export const BACKOFFICE_PORT = 13_100;
-export const BACKOFFICE_URL = `http://127.0.0.1:${BACKOFFICE_PORT}`;
+export const BACKOFFICE_URL = `http://localhost:${BACKOFFICE_PORT}`;
 
 const root = (path: string): string => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 
@@ -63,6 +63,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     MIGRATION_DATABASE_URL: owner,
     PORT: String(API_PORT),
     PASSKEY_ORIGIN: WEB_URL,
+    STAFF_PASSKEY_ORIGIN: BACKOFFICE_URL,
     MODE: "test",
     WORKER_INTERVAL_MS: "100",
   });

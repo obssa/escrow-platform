@@ -15,10 +15,15 @@ export type StaffRole = (typeof STAFF_ROLES)[number];
 export interface Staff {
   readonly staffId: string;
   readonly role: StaffRole;
+  /** Set when signed in for real, with a passkey: their name and the session. The test header has neither. */
+  readonly name?: string;
+  readonly session?: { readonly sessionId: string };
 }
 
 /** What a staff member may do through the API. From the table in docs/04; this is where it is enforced. */
 export const STAFF_PERMISSIONS = {
+  /** Who they are signed in as, and signing out: every role. */
+  "staff.self": ["administrator", "support", "identity_reviewer", "dispute_handler", "finance", "compliance"],
   /** Read how a deal was agreed, when handling a case. */
   "agreement.read": ["administrator", "support", "dispute_handler", "compliance"],
   /** Read a dispute case: the agreement first, then what each side said and did (docs/04: dispute cases). */
@@ -82,7 +87,10 @@ export function testAuthenticator(): Authenticator {
     staff: (headers) => {
       const [staffId, role, extra] = (headers["x-test-staff"] ?? "").split(":");
       const known = STAFF_ROLES.find((r) => r === role);
-      return Promise.resolve(staffId !== undefined && ID.test(staffId) && known !== undefined && extra === undefined ? { staffId, role: known } : null);
+      // Never the id of a real staff member (a UUID): the test header cannot act as someone invited for real.
+      return Promise.resolve(
+        staffId !== undefined && ID.test(staffId) && !ACCOUNT_ID.test(staffId) && known !== undefined && extra === undefined ? { staffId, role: known } : null,
+      );
     },
   };
 }

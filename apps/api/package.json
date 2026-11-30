@@ -9,7 +9,8 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "start": "tsx --env-file-if-exists=../../.env src/main.ts",
-    "load-run": "tsx --env-file-if-exists=../../.env scripts/load-run.ts"
+    "load-run": "tsx --env-file-if-exists=../../.env scripts/load-run.ts",
+    "staff:invite": "tsx --env-file-if-exists=../../.env scripts/staff-invite.ts"
   },
   "dependencies": {
     "@simplewebauthn/server": "catalog:",

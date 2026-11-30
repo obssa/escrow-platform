@@ -3,12 +3,14 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { SIGNATURE_HEADER } from "@escrow/payments";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { SoftAuthenticator } from "../../test/authenticator.js";
 import { createKit, START, terms } from "../../test/kit.js";
 import { ADDRESS_LIMITS, resetAddressLimits } from "../accounts/address-limits.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { setPayoutsPaused } from "../deals/release-flow.js";
 import { processInbox, processOutbox } from "../deals/worker.js";
 import { allMigrations } from "../platform/migrations.js";
+import { inviteStaff } from "../staff/staff-flow.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
 import { buildServer, openApi, routes } from "./server.js";
@@ -507,8 +509,9 @@ describe("who may do what", () => {
     expect(allowed({ staffId: "s", role: "dispute_handler" }, "agreement.read")).toBe(true);
     expect(allowed({ staffId: "s", role: "identity_reviewer" }, "agreement.read")).toBe(false);
     for (const route of routes) expect(route.access === "staff").toBe(route.permission !== undefined);
-    // Every staff action that changes something takes an idempotency key.
-    for (const route of routes) if (route.access === "staff" && route.method !== "GET") expect(route.idempotent).toBe(true);
+    // Every staff action that changes something takes an idempotency key; signing out changes nothing but the session.
+    for (const route of routes)
+      if (route.access === "staff" && route.method !== "GET" && route.permission !== "staff.self") expect(route.idempotent, route.path).toBe(true);
   });
 
   it("the test sign-in can never be used with real money", () => {
@@ -957,5 +960,58 @@ describe("the service itself", () => {
     expect(confirm.parameters.map((p: { name: string }) => p.name)).toEqual(["id", "point", "Idempotency-Key"]);
     expect(served.body.paths["/v1/staff/payouts/{id}/approve"].post["x-staff-permission"]).toBe("payout.approve");
     expect(served.body.paths["/v1/deals/{id}"].get.requestBody).toBeUndefined();
+  });
+});
+
+describe("staff sign-in over HTTP (docs/adr/0005-sign-in.md, section 4)", () => {
+  it("enrols on an invitation, then uses the staff session on staff routes until signing out", async () => {
+    const made = await inviteStaff(context(), { name: "Meron Alemu", role: "finance", by: "server" });
+    if (!made.ok) throw new Error("not invited");
+    const device = new SoftAuthenticator("http://localhost:5174", "localhost");
+
+    const options = await call("POST", "/v1/staff-auth/invites/options", { body: { invite: made.value.invite } });
+    expect(options.status).toBe(200);
+    expect(options.body).toMatchObject({ name: "Meron Alemu", role: "finance" });
+    const enrolled = await call("POST", "/v1/staff-auth/invites/passkey", {
+      body: { invite: made.value.invite, challengeId: options.body.challengeId, response: device.register(options.body.options) },
+    });
+    expect(enrolled.status).toBe(201);
+    // Used up.
+    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite: made.value.invite } })).body.code).toBe("INVITE_INVALID");
+
+    const challenge = await call("POST", "/v1/staff-auth/options");
+    const signedIn = await call("POST", "/v1/staff-auth/sign-in", {
+      body: { challengeId: challenge.body.challengeId, response: device.authenticate(challenge.body.options) },
+    });
+    expect(signedIn.status).toBe(200);
+    const bearer = { authorization: `Bearer ${signedIn.body.session as string}` };
+    expect((await call("GET", "/v1/staff-auth/me", { headers: bearer })).body).toEqual({ staffId: made.value.staffId, name: "Meron Alemu", role: "finance" });
+    expect((await call("GET", "/v1/staff/work", { headers: bearer })).status).toBe(200);
+    // The real session is believed over a test header beside it.
+    expect((await call("GET", "/v1/staff-auth/me", { headers: bearer, staff: "someone:administrator" })).body.role).toBe("finance");
+    // Finance may not decide disputes, whatever the header says.
+    expect((await call("GET", "/v1/staff/disputes/00000000-0000-7000-8000-000000000000", { headers: bearer })).status).toBe(403);
+    // A staff session is no customer's.
+    expect((await call("GET", "/v1/auth/sessions", { headers: bearer })).status).toBe(401);
+
+    expect((await call("POST", "/v1/staff-auth/sign-out", { headers: bearer })).status).toBe(200);
+    expect((await call("GET", "/v1/staff-auth/me", { headers: bearer })).status).toBe(401);
+  });
+
+  it("refuses the test header as a real staff member, and signing out without a real session", async () => {
+    expect((await call("GET", "/v1/staff-auth/me", { staff: "0198a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b:administrator" })).status).toBe(401);
+    expect((await call("GET", "/v1/staff-auth/me", { staff: "staff_1:support" })).body).toEqual({ staffId: "staff_1", name: null, role: "support" });
+    expect((await call("POST", "/v1/staff-auth/sign-out", { staff: "staff_1:support" })).body.code).toBe("NO_SESSION");
+  });
+
+  it("refuses a bad invitation and a wrong passkey with their own problems", async () => {
+    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite: "x".repeat(43) } })).status).toBe(410);
+    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite: "short" } })).status).toBe(400);
+    const challenge = await call("POST", "/v1/staff-auth/options");
+    const stranger = new SoftAuthenticator("http://localhost:5174", "localhost");
+    const refused = await call("POST", "/v1/staff-auth/sign-in", {
+      body: { challengeId: challenge.body.challengeId, response: stranger.authenticate(challenge.body.options) },
+    });
+    expect(refused.body.code).toBe("PASSKEY_REFUSED");
   });
 });

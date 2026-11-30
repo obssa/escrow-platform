@@ -112,7 +112,7 @@ describe("amounts and dates for staff", () => {
 });
 
 const SECRET = "s".repeat(32);
-const staff = { staffId: "finance_1", role: "finance" } as const;
+const staff = { staffId: "finance_1", role: "finance", name: null } as const;
 
 describe("the back office's settings", () => {
   it("needs a session secret and refuses live mode until real staff sign-in", () => {
@@ -120,7 +120,7 @@ describe("the back office's settings", () => {
       apiUrl: "http://127.0.0.1:8080",
       sessionSecret: SECRET,
       mode: "test",
-      publicUrl: "http://127.0.0.1:5174",
+      publicUrl: "http://localhost:5174",
       secureCookies: false,
     });
     // Cookies are HTTPS-only when the back office itself is served over HTTPS, whatever address the API has.
@@ -188,8 +188,8 @@ describe("signing in (test mode)", () => {
   });
 
   it("keeps the staff member and role in a signed cookie that cannot be edited", async () => {
-    const { currentStaff, requireStaff, signIn, signOut } = await import("./session.server.js");
-    const signedIn = await signIn(new Request("http://bo/sign-in"), staff, "/");
+    const { currentStaff, requireStaff, signInForTest, signOut } = await import("./session.server.js");
+    const signedIn = await signInForTest(new Request("http://bo/sign-in"), staff, "/");
     expect([signedIn.status, signedIn.headers.get("location")]).toEqual([302, "/"]);
     expect(signedIn.headers.get("set-cookie")).toMatch(/HttpOnly/i);
     expect(signedIn.headers.get("set-cookie")).toMatch(/SameSite=Strict/i);
@@ -218,8 +218,8 @@ describe("signing in (test mode)", () => {
   it("accepts a form only from the back office's own pages", async () => {
     const { requireSameOrigin } = await import("./session.server.js");
     const from = (origin?: string) => new Request("http://bo/work", { method: "POST", headers: origin === undefined ? {} : { origin } });
-    expect(requireSameOrigin(from("http://127.0.0.1:5174"))).toBeUndefined();
-    for (const origin of [undefined, "null", "http://evil.example", "http://127.0.0.1:5173", "http://127.0.0.1:5174/"]) {
+    expect(requireSameOrigin(from("http://localhost:5174"))).toBeUndefined();
+    for (const origin of [undefined, "null", "http://evil.example", "http://localhost:5173", "http://localhost:5174/", "http://127.0.0.1:5174"]) {
       const thrown = (() => {
         try {
           requireSameOrigin(from(origin));
@@ -261,5 +261,71 @@ describe("calling the API as staff", () => {
     expect(await api("GET", "/v1/staff/work", staff)).toMatchObject({ ok: false, problem: { status: 502, code: "UNEXPECTED" } });
     vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
     expect(await api("GET", "/v1/staff/work", staff)).toMatchObject({ ok: false, problem: { status: 503, code: "API_UNAVAILABLE" } });
+  });
+});
+
+describe("signing in with a passkey", () => {
+  const TOKEN = "t".repeat(43);
+  beforeEach(() => {
+    vi.stubEnv("SESSION_SECRET", SECRET);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  /** The API, as far as these pages use it: who a session is, and signing out. */
+  function apiAnswering(me: Response) {
+    const calls: { url: string; headers: Record<string, string> }[] = [];
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      calls.push({ url, headers: init.headers as Record<string, string> });
+      return Promise.resolve(url.endsWith("/me") ? me.clone() : new Response(JSON.stringify({ signedOut: true }), { status: 200 }));
+    });
+    return calls;
+  }
+
+  async function cookieFor(token: string): Promise<string> {
+    const { signInWithSession } = await import("./session.server.js");
+    const signedIn = await signInWithSession(new Request("http://bo/sign-in"), token, "/deals/1");
+    expect([signedIn.status, signedIn.headers.get("location")]).toEqual([302, "/deals/1"]);
+    return (signedIn.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  }
+
+  it("asks the API who the session is on every request, sends it as a bearer, and never shows the token to the page", async () => {
+    const { currentStaff } = await import("./session.server.js");
+    const calls = apiAnswering(new Response(JSON.stringify({ staffId: "0198", name: "Hana Tesfaye", role: "finance" }), { status: 200 }));
+    const request = new Request("http://bo/", { headers: { cookie: await cookieFor(TOKEN) } });
+    const found = await currentStaff(request);
+    expect(found).toEqual({ staffId: "0198", name: "Hana Tesfaye", role: "finance" });
+    expect(JSON.stringify(found)).not.toContain(TOKEN);
+    // Asked once per request, however many loaders ask.
+    await currentStaff(request);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.headers).toMatchObject({ authorization: `Bearer ${TOKEN}` });
+    expect(calls[0]?.headers["x-test-staff"]).toBeUndefined();
+    // Calls made as them carry the same session, never the test header.
+    await api("GET", "/v1/staff/work", found);
+    expect(calls[1]?.headers).toMatchObject({ authorization: `Bearer ${TOKEN}` });
+    expect(calls[1]?.headers["x-test-staff"]).toBeUndefined();
+  });
+
+  it("sends them to sign in once the API ends the session, and says so when the API cannot be reached", async () => {
+    const { currentStaff } = await import("./session.server.js");
+    const cookie = await cookieFor(TOKEN);
+    apiAnswering(new Response(JSON.stringify({ code: "UNAUTHENTICATED", title: "Sign-in is required" }), { status: 401 }));
+    expect(await currentStaff(new Request("http://bo/", { headers: { cookie } }))).toBeNull();
+    apiAnswering(new Response(JSON.stringify({ staffId: "0198", name: "X", role: "owner" }), { status: 200 }));
+    expect(await currentStaff(new Request("http://bo/", { headers: { cookie } }))).toBeNull();
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
+    const thrown = await currentStaff(new Request("http://bo/", { headers: { cookie } })).catch((error: unknown) => error);
+    expect((thrown as Response).status).toBe(503);
+  });
+
+  it("ends the API session on signing out", async () => {
+    const { signOut } = await import("./session.server.js");
+    const calls = apiAnswering(new Response("{}", { status: 200 }));
+    const out = await signOut(new Request("http://bo/sign-out", { headers: { cookie: await cookieFor(TOKEN) } }));
+    expect(out.headers.get("set-cookie")).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/i);
+    expect(calls.map((call) => [call.url, call.headers["authorization"]])).toEqual([["http://127.0.0.1:8080/v1/staff-auth/sign-out", `Bearer ${TOKEN}`]]);
   });
 });

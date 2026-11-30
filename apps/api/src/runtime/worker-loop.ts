@@ -6,6 +6,7 @@ import { pollOpenPayments } from "../deals/funding-flow.js";
 import { pollSubmittedRefunds } from "../deals/refund-flow.js";
 import { pollSubmittedPayouts, type ReleaseContext, releaseElapsedInspections } from "../deals/release-flow.js";
 import { type PassOptions, processInbox, processOutbox } from "../deals/worker.js";
+import { forgetOldStaffChallenges } from "../staff/staff-flow.js";
 
 /**
  * Runs the background work again and again. See docs/02-architecture.md, section 6.
@@ -57,7 +58,10 @@ export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "p
     ["expire_deals", polling ? () => expireOverdueDeals(ctx, options.pass.limit, (error) => options.onError("expire_deals", error)) : undefined],
     ["disputes", polling ? () => moveDueDisputes(ctx, options.pass.limit, (error) => options.onError("disputes", error)) : undefined],
     ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
-    ["forget_codes", polling ? async () => [await forgetOldCodes(ctx, 1_000), await forgetOldChallenges(ctx, 1_000)] : undefined],
+    [
+      "forget_codes",
+      polling ? async () => [await forgetOldCodes(ctx, 1_000), await forgetOldChallenges(ctx, 1_000), await forgetOldStaffChallenges(ctx, 1_000)] : undefined,
+    ],
   ];
   for (const [name, run] of steps) {
     if (run === undefined) continue;

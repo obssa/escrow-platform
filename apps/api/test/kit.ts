@@ -65,6 +65,7 @@ export function createKit(db: () => TestDatabase) {
     sms,
     secrets: { handoverCode: "h".repeat(32), accounts: "a".repeat(64) },
     passkeys: { origin: "http://localhost:5173", rpID: "localhost", rpName: "Escrow" },
+    staffPasskeys: { origin: "http://localhost:5174", rpID: "localhost", rpName: "Escrow" },
     ...change,
   });
 
