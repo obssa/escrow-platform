@@ -16,13 +16,19 @@ const gregorian = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   timeZone: "Africa/Addis_Ababa",
 });
-const ethiopian = new Intl.DateTimeFormat("en-GB-u-ca-ethiopic", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Addis_Ababa" });
+const ETHIOPIAN: Readonly<Record<Lang, Intl.DateTimeFormat>> = {
+  en: new Intl.DateTimeFormat("en-GB-u-ca-ethiopic", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Addis_Ababa" }),
+  am: new Intl.DateTimeFormat("am-ET-u-ca-ethiopic", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Addis_Ababa" }),
+};
 
-/** A date in both calendars, as every date must be shown (docs/05, principle 10). Addis Ababa time. */
-export function bothCalendars(at: number): { readonly gregorian: string; readonly ethiopian: string } {
+/**
+ * A date in both calendars, as every date must be shown (docs/05, principle 10). Addis Ababa time. In Amharic the
+ * Ethiopian month has its Amharic name; the time stays on the 24-hour international clock (docs/05, section 6).
+ */
+export function bothCalendars(at: number, lang: Lang = "en"): { readonly gregorian: string; readonly ethiopian: string } {
   const date = new Date(at);
   // The era name ("AM", Amete Mihret) is left out: next to a time it reads as "morning".
-  const ethiopianDate = ethiopian
+  const ethiopianDate = ETHIOPIAN[lang]
     .formatToParts(date)
     .filter((part) => part.type !== "era")
     .map((part) => part.value)
@@ -33,35 +39,79 @@ export function bothCalendars(at: number): { readonly gregorian: string; readonl
 
 export type Tone = "held" | "ok" | "danger" | "info" | "muted";
 
-/** One wording per deal state, the same on every screen (docs/05, status chip). */
-export const DEAL_STATUS: Readonly<Record<string, { readonly label: string; readonly tone: Tone }>> = {
-  DRAFT: { label: "Draft", tone: "muted" },
-  PROPOSED: { label: "Waiting for agreement", tone: "info" },
-  AGREED: { label: "Agreed, waiting for payment", tone: "info" },
-  ACTIVE: { label: "Money held", tone: "held" },
-  DELIVERED: { label: "Delivered", tone: "held" },
-  INSPECTING: { label: "Buyer is checking", tone: "held" },
-  RETURNING: { label: "Being returned", tone: "held" },
-  DISPUTED: { label: "Problem reported, money frozen", tone: "danger" },
-  ACCEPTED: { label: "Money released", tone: "ok" },
-  COMPLETED: { label: "Completed", tone: "ok" },
-  CANCELLED: { label: "Cancelled", tone: "muted" },
-  EXPIRED: { label: "Expired", tone: "muted" },
+const TONE: Readonly<Record<string, Tone>> = {
+  DRAFT: "muted",
+  PROPOSED: "info",
+  AGREED: "info",
+  ACTIVE: "held",
+  DELIVERED: "held",
+  INSPECTING: "held",
+  RETURNING: "held",
+  DISPUTED: "danger",
+  ACCEPTED: "ok",
+  COMPLETED: "ok",
+  CANCELLED: "muted",
+  EXPIRED: "muted",
 };
 
-export function status(state: string): { readonly label: string; readonly tone: Tone } {
-  return DEAL_STATUS[state] ?? { label: state, tone: "muted" };
+/** One wording per deal state, the same on every screen (docs/05, status chip), in each language. */
+export const STATUS_LABEL: Readonly<Record<Lang, Readonly<Record<string, string>>>> = {
+  en: {
+    DRAFT: "Draft",
+    PROPOSED: "Waiting for agreement",
+    AGREED: "Agreed, waiting for payment",
+    ACTIVE: "Money held",
+    DELIVERED: "Delivered",
+    INSPECTING: "Buyer is checking",
+    RETURNING: "Being returned",
+    DISPUTED: "Problem reported, money frozen",
+    ACCEPTED: "Money released",
+    COMPLETED: "Completed",
+    CANCELLED: "Cancelled",
+    EXPIRED: "Expired",
+  },
+  am: {
+    DRAFT: "ረቂቅ",
+    PROPOSED: "ስምምነት እየተጠበቀ ነው",
+    AGREED: "ተስማምተዋል፣ ክፍያ እየተጠበቀ ነው",
+    ACTIVE: "ገንዘቡ ተይዟል",
+    DELIVERED: "ደርሷል",
+    INSPECTING: "ገዢው እየፈተሸ ነው",
+    RETURNING: "እየተመለሰ ነው",
+    DISPUTED: "ችግር ተነስቷል፣ ገንዘቡ ታግዷል",
+    ACCEPTED: "ገንዘቡ ተለቋል",
+    COMPLETED: "ተጠናቋል",
+    CANCELLED: "ተሰርዟል",
+    EXPIRED: "ጊዜው አልፏል",
+  },
+};
+
+export function status(state: string, lang: Lang = "en"): { readonly label: string; readonly tone: Tone } {
+  return { label: STATUS_LABEL[lang][state] ?? state, tone: TONE[state] ?? "muted" };
 }
 
-/** The six key points and what confirming each one means (docs/08, section 5). */
-export const KEY_POINT_TEXT: Readonly<Record<string, { readonly title: string; readonly detail: string }>> = {
-  price: { title: "The price", detail: "I know what the buyer pays and what the seller receives after fees." },
-  item: { title: "The item", detail: "I know exactly what must be delivered and that it must pass every point the buyer will check." },
-  deadline: { title: "The deadline", detail: "I know the delivery deadline and what happens if it is missed." },
-  release: { title: "When money is released", detail: "I know when and how the money is released, including when it is released automatically." },
-  problem: { title: "If there is a problem", detail: "I know that reporting a problem freezes the money until it is decided." },
-  safety: { title: "Staying safe", detail: "I will hand over only after the deal shows Money held, and I will never pay outside this service." },
+/** The six key points and what confirming each one means (docs/08, section 5), in each language. */
+export const KEY_POINTS_TEXT: Readonly<Record<Lang, Readonly<Record<string, { readonly title: string; readonly detail: string }>>>> = {
+  en: {
+    price: { title: "The price", detail: "I know what the buyer pays and what the seller receives after fees." },
+    item: { title: "The item", detail: "I know exactly what must be delivered and that it must pass every point the buyer will check." },
+    deadline: { title: "The deadline", detail: "I know the delivery deadline and what happens if it is missed." },
+    release: { title: "When money is released", detail: "I know when and how the money is released, including when it is released automatically." },
+    problem: { title: "If there is a problem", detail: "I know that reporting a problem freezes the money until it is decided." },
+    safety: { title: "Staying safe", detail: "I will hand over only after the deal shows Money held, and I will never pay outside this service." },
+  },
+  am: {
+    price: { title: "ዋጋው", detail: "ገዢው ምን እንደሚከፍልና ሻጩ ከአገልግሎት ክፍያው በኋላ ምን እንደሚቀበል አውቃለሁ።" },
+    item: { title: "ዕቃው", detail: "በትክክል ምን መድረስ እንዳለበትና ገዢው የሚፈትሻቸውን ነጥቦች በሙሉ ማሟላት እንዳለበት አውቃለሁ።" },
+    deadline: { title: "የመጨረሻ ቀኑ", detail: "የማድረሻውን የመጨረሻ ቀን፣ ካለፈም ምን እንደሚሆን አውቃለሁ።" },
+    release: { title: "ገንዘቡ መቼ እንደሚለቀቅ", detail: "ገንዘቡ መቼና እንዴት እንደሚለቀቅ፣ በራሱ የሚለቀቅበትንም ጊዜ ጨምሮ አውቃለሁ።" },
+    problem: { title: "ችግር ቢፈጠር", detail: "ችግር ማሳወቅ ውሳኔ እስኪሰጥ ድረስ ገንዘቡን እንደሚያግድ አውቃለሁ።" },
+    safety: { title: "ደህንነትዎን መጠበቅ", detail: "ዕቃውን የማስረክበው ስምምነቱ «ገንዘቡ ተይዟል» ካሳየ በኋላ ብቻ ነው፤ ከዚህ አገልግሎት ውጭም ፈጽሞ አልከፍልም።" },
+  },
 };
+
+/** The English text, for code not yet given the reader's language. */
+export const KEY_POINT_TEXT = KEY_POINTS_TEXT.en;
 
 /** Plain-language messages for each refusal code the API can give, in each language (a test checks both are complete). */
 export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> = {
@@ -139,7 +189,7 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     OVER_LIMITS: "ይህ ስምምነት ከገደብ በላይ ነው።",
     UNKNOWN_PARTY: "ሌላኛውን ሰው ማግኘት አልቻልንም። ስሙን ያረጋግጡ።",
     SAME_PARTY: "ከራስዎ ጋር ስምምነት ማድረግ አይችሉም።",
-    QUOTE_REFUSED: "ከክፍያው በኋላ ሻጩ ምንም አይቀበልም። ዋጋውን ከፍ ያድርጉ።",
+    QUOTE_REFUSED: "ከአገልግሎት ክፍያው በኋላ ሻጩ ምንም አይቀበልም ነበር። ዋጋውን ከፍ ያድርጉ።",
     WRONG_STATE: "ይህ ስምምነት ወደፊት ተሻግሯል። ገጹ አሁን ያለበትን ያሳያል።",
     PROVIDER_UNAVAILABLE: "የክፍያ አገልግሎቱ አልመለሰም። ትንሽ ቆይተው እንደገና ይሞክሩ።",
     API_UNAVAILABLE: "አገልግሎቱን ማግኘት አልተቻለም። ትንሽ ቆይተው እንደገና ይሞክሩ።",

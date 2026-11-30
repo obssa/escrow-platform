@@ -1,9 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
-import { limitMessage, PROBLEMS, problemMessage } from "./format.js";
+import {
+  aboutText,
+  DECISION_REASONS_LABEL,
+  type DealView,
+  DISPUTE_REASONS_BY_LANG,
+  DISPUTE_TERMS_LABEL,
+  disputeReasonLabel,
+  outcomeText,
+  plainWords,
+  steps,
+} from "./deal.js";
+import { bothCalendars, KEY_POINTS_TEXT, limitMessage, PROBLEMS, problemMessage, STATUS_LABEL, status } from "./format.js";
 import { isLang, LANG_NAME, LANGS, langCookie, pickLang } from "./i18n.js";
 import { metaMessages, useLang, useMessages } from "./lang.js";
 import { langOf } from "./lang.server.js";
-import { MESSAGES, messagesFor } from "./messages.js";
+import { labelOf, MESSAGES, messagesFor } from "./messages.js";
 
 /** What the root loader gave, as a page would read it. */
 let routeData: unknown;
@@ -14,16 +25,77 @@ vi.mock("react-router", () => ({ useRouteLoaderData: () => routeData }));
 /** Every Ethiopic letter is in U+1200 to U+137F. */
 const ETHIOPIC = /[ሀ-፿]/;
 
+/** Sample values for messages that take some: the arguments in each position across all such messages. */
+const SAMPLES: readonly (readonly unknown[])[] = [
+  ["buyer", true],
+  ["seller", false],
+  [1, "2"],
+  [3, "4"],
+];
+
 /** Each message as text, with sample values for those that need one, keyed by its path ("home.heading"). */
 function leaves(value: unknown, path = ""): [string, string][] {
   if (typeof value === "string") return [[path, value]];
-  if (typeof value === "function") return [[path, String((value as (arg: unknown) => unknown)(2))]];
+  // Every way a message can come out: each side, yes and no, one and many. Values are digits or the side's code word.
+  if (typeof value === "function")
+    return SAMPLES.map((args, n) => [
+      `${path}#${n}`,
+      String((value as (...args: unknown[]) => unknown)(...args)).replace(/\b(buyer|seller|true|false)\b/g, ""),
+    ]);
   if (Array.isArray(value)) return value.flatMap((item, index) => leaves(item, `${path}[${index}]`));
   return Object.entries(value as Record<string, unknown>).flatMap(([key, item]) => leaves(item, path === "" ? key : `${path}.${key}`));
 }
 
 /** Words that stay as they are in Amharic: the name, and examples of what people type. */
-const SAME_IN_EVERY_LANGUAGE = new Set(["shell.brand"]);
+const SAME_IN_EVERY_LANGUAGE = new Set(["shell.brand", "newDeal.whatIsSoldExample"]);
+
+/** The {placeholders} in a message, in order. */
+function placeholders(text: string): string[] {
+  return text.match(/\{[a-z]+\}/g) ?? [];
+}
+
+/** How much of a message's lettering is Ethiopic, leaving out the name, placeholders and amounts. */
+function ethiopicShare(text: string): number {
+  const words = text.replace(/\{[a-z]+\}/g, "").replace(/escrow|ETB/gi, "");
+  const ethiopic = words.match(/[ሀ-፿]/g)?.length ?? 0;
+  const latin = words.match(/[A-Za-z]/g)?.length ?? 0;
+  return ethiopic + latin === 0 ? 1 : ethiopic / (ethiopic + latin);
+}
+
+/** A deal as the API gives it to the buyer. */
+function sampleDeal(): DealView {
+  const money = (amount: string) => ({ amount, currency: "ETB" });
+  return {
+    id: "d1",
+    state: "ACTIVE",
+    yourSide: "buyer",
+    buyerId: "almaz",
+    sellerId: "bekele",
+    terms: {
+      version: 1,
+      fingerprint: "f",
+      document: {
+        category: "phone_electronics",
+        item: { title: "Phone", condition: "New", included: "" },
+        price: money("2000000"),
+        feePayer: "seller",
+        delivery: { method: "shipped", deadline: Date.UTC(2026, 11, 7, 20, 59) },
+        inspectionHours: 24,
+        acceptancePoints: ["It switches on"],
+        returnRule: "return_for_refund",
+      },
+      quote: { price: money("2000000"), fee: money("30000"), vat: money("4500"), buyerPays: money("2000000"), sellerReceives: money("1965500") },
+    },
+    agreement: { buyer: { confirmed: [], accepted: true }, seller: { confirmed: [], accepted: true }, yourMissingPoints: [], agreed: true },
+    acceptanceDeadline: 0,
+    fundingDeadline: null,
+    inspectionEndsAt: null,
+    holding: null,
+    cancelRequest: null,
+    moneyBack: null,
+    dispute: null,
+  };
+}
 
 describe("choosing the language", () => {
   it("takes the person's own choice, then their browser's first that we have, then English", () => {
@@ -60,14 +132,60 @@ describe("choosing the language", () => {
 describe("every screen in every language", () => {
   const english = new Map(leaves(MESSAGES.en));
 
-  it("gives every message in Amharic, in Ethiopic script, never left in English", () => {
+  it("gives every message in Amharic, mostly in Ethiopic script, with the same places for dates", () => {
     const amharic = new Map(leaves(MESSAGES.am));
-    expect([...amharic.keys()].filter((key) => !key.includes("["))).toEqual([...english.keys()].filter((key) => !key.includes("[")));
+    // The same messages, and the same number of suggested points for each kind of deal.
+    expect([...amharic.keys()]).toEqual([...english.keys()]);
     for (const [key, text] of amharic) {
       expect(text.trim(), key).not.toBe("");
+      expect(placeholders(text), key).toEqual(placeholders(english.get(key) ?? ""));
       if (SAME_IN_EVERY_LANGUAGE.has(key)) continue;
-      expect(text, key).toMatch(ETHIOPIC);
+      // One Ethiopic letter is not enough: most of the letters must be Ethiopic, leaving out the name and placeholders.
+      expect(ethiopicShare(text), `${key}: ${text}`).toBeGreaterThanOrEqual(0.7);
     }
+  });
+
+  it("says the deal page in Amharic: statuses, key points, steps, disputes and dates", () => {
+    expect(Object.keys(STATUS_LABEL.am)).toEqual(Object.keys(STATUS_LABEL.en));
+    expect(Object.keys(KEY_POINTS_TEXT.am)).toEqual(Object.keys(KEY_POINTS_TEXT.en));
+    expect(Object.keys(DECISION_REASONS_LABEL.am)).toEqual(Object.keys(DECISION_REASONS_LABEL.en));
+    expect(Object.keys(DISPUTE_TERMS_LABEL.am)).toEqual(Object.keys(DISPUTE_TERMS_LABEL.en));
+    for (const side of ["buyer", "seller"] as const)
+      expect(DISPUTE_REASONS_BY_LANG.am[side].map((r) => r.code)).toEqual(DISPUTE_REASONS_BY_LANG.en[side].map((r) => r.code));
+    const texts = [
+      ...Object.values(STATUS_LABEL.am),
+      ...Object.values(KEY_POINTS_TEXT.am).flatMap((point) => [point.title, point.detail]),
+      ...Object.values(DECISION_REASONS_LABEL.am),
+      ...Object.values(DISPUTE_TERMS_LABEL.am),
+      ...[...DISPUTE_REASONS_BY_LANG.am.buyer, ...DISPUTE_REASONS_BY_LANG.am.seller].map((reason) => reason.label),
+      ...steps("am").map((step) => step.label),
+    ];
+    for (const text of texts) expect(ethiopicShare(text), text).toBeGreaterThanOrEqual(0.7);
+    expect(status("ACTIVE", "am")).toEqual({ label: "ገንዘቡ ተይዟል", tone: "held" });
+    expect(status("NEW_STATE", "am")).toEqual({ label: "NEW_STATE", tone: "muted" });
+    expect(disputeReasonLabel("DAMAGED", "am")).toBe("ተበላሽቶ ደረሰ");
+    expect(disputeReasonLabel("NEW", "am")).toBe("NEW");
+    // The Ethiopian month by its Amharic name; the time stays on the international clock.
+    expect(bothCalendars(Date.UTC(2026, 10, 30, 7, 0), "am")).toEqual({ gregorian: "30 Nov 2026, 10:00", ethiopian: "21 ኅዳር 2019" });
+    expect([
+      labelOf(MESSAGES.am.terms.delivery, "shipped"),
+      labelOf(MESSAGES.am.terms.delivery, "drone"),
+      labelOf(MESSAGES.am.terms.delivery, "toString"),
+    ]).toEqual(["በመልዕክተኛ ወይም በፖስታ የሚላክ", "drone", "toString"]);
+  });
+
+  it("puts a deal in plain Amharic: who pays, what is held, and what decides a dispute", () => {
+    const deal = sampleDeal();
+    const words = plainWords(deal, "am");
+    expect(words).toContain("ETB 20,000.00");
+    expect(words).toContain("ሊመለስ ይችላል");
+    expect(plainWords({ ...deal, yourSide: "seller" }, "am")).toContain("ይቀበላሉ");
+    expect(plainWords({ ...deal, terms: { ...deal.terms, document: { ...deal.terms.document, returnRule: "no_returns" } } }, "am")).toContain("መመለስ የለም");
+    expect(outcomeText(deal, "REFUND", "am")).toContain("ወደ ገዢው ይመለሳል");
+    expect(outcomeText(deal, "RELEASE", "am")).toContain("ከአገልግሎት ክፍያው በኋላ");
+    expect(aboutText(deal, { point: 0 }, "am")).toBe("የተስማሙበት ነጥብ 1፦ It switches on");
+    expect(aboutText(deal, { point: 5 }, "am")).toContain("የለም");
+    expect(aboutText(deal, { term: "delivery" }, "am")).toBe("ማድረሱ");
   });
 
   it("says every refusal and limit in Amharic too", () => {

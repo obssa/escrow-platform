@@ -1,4 +1,5 @@
 import { birr, bothCalendars } from "./format.js";
+import type { Lang } from "./i18n.js";
 import { MESSAGES } from "./messages.js";
 
 /** A deal as the API returns it to one of its two sides (docs/02, section 8.1). */
@@ -81,52 +82,93 @@ export interface DisputeView {
   } | null;
 }
 
-/** The reasons each side may give for a dispute (docs/03, section 8.1). */
-export const DISPUTE_REASONS: Readonly<Record<"buyer" | "seller", readonly { readonly code: string; readonly label: string }[]>> = {
-  buyer: [
-    { code: "NOT_DELIVERED", label: "It was not delivered" },
-    { code: "NOT_AS_DESCRIBED", label: "It is not as described" },
-    { code: "DAMAGED", label: "It arrived damaged" },
-    { code: "NOT_WORKING", label: "It does not work" },
-    { code: "OTHER", label: "Something else" },
-  ],
-  seller: [
-    { code: "BUYER_NOT_CONFIRMING", label: "The buyer has the item but will not confirm it" },
-    { code: "OTHER", label: "Something else" },
-  ],
+type Side = "buyer" | "seller";
+
+/** The reasons each side may give for a dispute (docs/03, section 8.1), in each language. */
+export const DISPUTE_REASONS_BY_LANG: Readonly<Record<Lang, Readonly<Record<Side, readonly { readonly code: string; readonly label: string }[]>>>> = {
+  en: {
+    buyer: [
+      { code: "NOT_DELIVERED", label: "It was not delivered" },
+      { code: "NOT_AS_DESCRIBED", label: "It is not as described" },
+      { code: "DAMAGED", label: "It arrived damaged" },
+      { code: "NOT_WORKING", label: "It does not work" },
+      { code: "OTHER", label: "Something else" },
+    ],
+    seller: [
+      { code: "BUYER_NOT_CONFIRMING", label: "The buyer has the item but will not confirm it" },
+      { code: "OTHER", label: "Something else" },
+    ],
+  },
+  am: {
+    buyer: [
+      { code: "NOT_DELIVERED", label: "አልደረሰም" },
+      { code: "NOT_AS_DESCRIBED", label: "እንደተገለጸው አይደለም" },
+      { code: "DAMAGED", label: "ተበላሽቶ ደረሰ" },
+      { code: "NOT_WORKING", label: "አይሰራም" },
+      { code: "OTHER", label: "ሌላ ነገር" },
+    ],
+    seller: [
+      { code: "BUYER_NOT_CONFIRMING", label: "ገዢው ዕቃውን ተቀብሏል፣ ግን አያረጋግጥም" },
+      { code: "OTHER", label: "ሌላ ነገር" },
+    ],
+  },
 };
+
+export const DISPUTE_REASONS = DISPUTE_REASONS_BY_LANG.en;
+
+export function disputeReasonLabel(code: string, lang: Lang = "en"): string {
+  const reasons = DISPUTE_REASONS_BY_LANG[lang];
+  return [...reasons.buyer, ...reasons.seller].find((reason) => reason.code === code)?.label ?? code;
+}
 
 export const DISPUTE_REASON_LABEL: Readonly<Record<string, string>> = Object.fromEntries(
   [...DISPUTE_REASONS.buyer, ...DISPUTE_REASONS.seller].map((reason) => [reason.code, reason.label]),
 );
 
 /** The terms a dispute or a decision can be about, besides the acceptance points. */
-export const DISPUTE_TERM_LABEL: Readonly<Record<string, string>> = {
-  item: "What is sold",
-  condition: "Its condition",
-  included: "What comes with it",
-  delivery: "The delivery",
+export const DISPUTE_TERMS_LABEL: Readonly<Record<Lang, Readonly<Record<string, string>>>> = {
+  en: { item: "What is sold", condition: "Its condition", included: "What comes with it", delivery: "The delivery" },
+  am: { item: "የሚሸጠው", condition: "ሁኔታው", included: "አብሮ የሚመጣው", delivery: "ማድረሱ" },
 };
 
-export const DECISION_REASON_LABEL: Readonly<Record<string, string>> = {
-  NOT_DELIVERED: "It was not delivered as agreed",
-  NOT_AS_AGREED: "It is not as agreed",
-  AS_AGREED: "It is as agreed",
-  NO_EVIDENCE: "There is no evidence for the complaint",
-  OTHER: "Other reasons, in the note",
+export const DISPUTE_TERM_LABEL = DISPUTE_TERMS_LABEL.en;
+
+export const DECISION_REASONS_LABEL: Readonly<Record<Lang, Readonly<Record<string, string>>>> = {
+  en: {
+    NOT_DELIVERED: "It was not delivered as agreed",
+    NOT_AS_AGREED: "It is not as agreed",
+    AS_AGREED: "It is as agreed",
+    NO_EVIDENCE: "There is no evidence for the complaint",
+    OTHER: "Other reasons, in the note",
+  },
+  am: {
+    NOT_DELIVERED: "እንደተስማሙት አልደረሰም",
+    NOT_AS_AGREED: "እንደተስማሙት አይደለም",
+    AS_AGREED: "እንደተስማሙት ነው",
+    NO_EVIDENCE: "ለቅሬታው ማስረጃ የለም",
+    OTHER: "ሌሎች ምክንያቶች፣ በማስታወሻው ውስጥ",
+  },
 };
+
+export const DECISION_REASON_LABEL = DECISION_REASONS_LABEL.en;
 
 /** What a dispute or decision is about, in the words of the agreed terms. */
-export function aboutText(deal: DealView, about: About): string {
-  if ("point" in about) return `Agreed point ${about.point + 1}: ${deal.terms.document.acceptancePoints[about.point] ?? "(not in these terms)"}`;
-  return DISPUTE_TERM_LABEL[about.term] ?? about.term;
+export function aboutText(deal: DealView, about: About, lang: Lang = "en"): string {
+  if ("point" in about) {
+    const text = deal.terms.document.acceptancePoints[about.point];
+    return lang === "am"
+      ? `የተስማሙበት ነጥብ ${about.point + 1}፦ ${text ?? "(በእነዚህ ውሎች ውስጥ የለም)"}`
+      : `Agreed point ${about.point + 1}: ${text ?? "(not in these terms)"}`;
+  }
+  return DISPUTE_TERMS_LABEL[lang][about.term] ?? about.term;
 }
 
 /** An outcome in plain words, with the amount. */
-export function outcomeText(deal: DealView, outcome: string): string {
-  return outcome === "REFUND"
-    ? `Everything held (${birr(deal.terms.quote.buyerPays)}) goes back to the buyer`
-    : `The money is released to the seller (${birr(deal.terms.quote.sellerReceives)} after the fee)`;
+export function outcomeText(deal: DealView, outcome: string, lang: Lang = "en"): string {
+  const back = birr(deal.terms.quote.buyerPays);
+  const released = birr(deal.terms.quote.sellerReceives);
+  if (lang === "am") return outcome === "REFUND" ? `የተያዘው ገንዘብ በሙሉ (${back}) ወደ ገዢው ይመለሳል` : `ገንዘቡ ለሻጩ ይለቀቃል (ከአገልግሎት ክፍያው በኋላ ${released})`;
+  return outcome === "REFUND" ? `Everything held (${back}) goes back to the buyer` : `The money is released to the seller (${released} after the fee)`;
 }
 
 /** The English labels, for code not yet given the reader's language. The words for each language are in messages.ts. */
@@ -138,14 +180,21 @@ export const SUGGESTED_POINTS = MESSAGES.en.terms.suggestedPoints;
 
 /**
  * The deal in plain words, from fixed sentence templates, so the same terms always give the same words
- * (docs/08, section 3). Written for the person reading it.
+ * (docs/08, section 3). Written for the person reading it, in their language.
  */
-export function plainWords(deal: DealView): string {
+export function plainWords(deal: DealView, lang: Lang = "en"): string {
   const d = deal.terms.document;
   const q = deal.terms.quote;
   const you = deal.yourSide;
   const other = you === "buyer" ? deal.sellerId : deal.buyerId;
-  const deadline = bothCalendars(d.delivery.deadline).gregorian;
+  const deadline = bothCalendars(d.delivery.deadline, lang);
+  if (lang === "am") {
+    const who = you === "buyer" ? `${d.item.title} ከ${other} ይገዛሉ` : `${d.item.title} ለ${other} ይሸጣሉ`;
+    const pays = you === "buyer" ? `${birr(q.buyerPays)} ይከፍላሉ` : `ገዢው ${birr(q.buyerPays)} ይከፍላል`;
+    const gets = you === "seller" ? `እርስዎ ${birr(q.sellerReceives)} ይቀበላሉ` : `ሻጩ ${birr(q.sellerReceives)} ይቀበላል`;
+    const returns = d.returnRule === "return_for_refund" ? "ማንኛውም ነጥብ ካልተሟላ ዕቃው ሊመለስና ሙሉ ገንዘቡ ሊመለስ ይችላል።" : "መመለስ የለም፤ ችግር እንደ ክርክር ይወሰናል።";
+    return `${who}። ${pays}፤ ዕቃው እስከ ${deadline.ethiopian} (${deadline.gregorian}) እስኪደርስና ገዢው ለመፈተሽ ${d.inspectionHours} ሰዓት እስኪያገኝ ድረስ ገንዘቡ ተይዞ ይቆያል። ከዚያ ${gets}። ${returns}`;
+  }
   const who = you === "buyer" ? `You buy ${d.item.title} from ${other}` : `You sell ${d.item.title} to ${other}`;
   const pays = you === "buyer" ? `You pay ${birr(q.buyerPays)}` : `The buyer pays ${birr(q.buyerPays)}`;
   const gets = you === "seller" ? `you receive ${birr(q.sellerReceives)}` : `the seller receives ${birr(q.sellerReceives)}`;
@@ -153,18 +202,22 @@ export function plainWords(deal: DealView): string {
     d.returnRule === "return_for_refund"
       ? "If any point fails, the item can go back for a full refund."
       : "There are no returns; a problem is decided as a dispute.";
-  return `${who}. ${pays}, which is held until the item is delivered by ${deadline} and the buyer has had ${d.inspectionHours} hours to check it. Then ${gets}. ${returns}`;
+  return `${who}. ${pays}, which is held until the item is delivered by ${deadline.gregorian} and the buyer has had ${d.inspectionHours} hours to check it. Then ${gets}. ${returns}`;
 }
 
-/** Where the deal is, as steps for the timeline. */
-export const STEPS = [
-  { state: "PROPOSED", label: "Terms agreed by both sides" },
-  { state: "AGREED", label: "Buyer pays; money held" },
-  { state: "ACTIVE", label: "Seller delivers" },
-  { state: "INSPECTING", label: "Buyer checks the item" },
-  { state: "ACCEPTED", label: "Money released to the seller" },
-  { state: "COMPLETED", label: "Seller paid" },
-] as const;
+const STEP_LABEL: Readonly<Record<Lang, readonly string[]>> = {
+  en: ["Terms agreed by both sides", "Buyer pays; money held", "Seller delivers", "Buyer checks the item", "Money released to the seller", "Seller paid"],
+  am: ["ሁለቱም ወገኖች ውሉን ተስማሙ", "ገዢው ይከፍላል፤ ገንዘቡ ይያዛል", "ሻጩ ያደርሳል", "ገዢው ዕቃውን ይፈትሻል", "ገንዘቡ ለሻጩ ይለቀቃል", "ሻጩ ተከፍሏል"],
+};
+
+const STEP_STATES = ["PROPOSED", "AGREED", "ACTIVE", "INSPECTING", "ACCEPTED", "COMPLETED"] as const;
+
+/** Where the deal is, as steps for the timeline, in the reader's language. */
+export function steps(lang: Lang = "en"): readonly { readonly state: (typeof STEP_STATES)[number]; readonly label: string }[] {
+  return STEP_STATES.map((state, index) => ({ state, label: STEP_LABEL[lang][index] ?? state }));
+}
+
+export const STEPS = steps("en");
 
 export function stepOf(state: string, step: string): "done" | "current" | "todo" {
   const order = ["PROPOSED", "AGREED", "ACTIVE", "DELIVERED", "INSPECTING", "ACCEPTED", "COMPLETED"];

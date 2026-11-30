@@ -189,7 +189,7 @@ export function decidingChoice(deciding: { readonly point: number } | { readonly
 
 /** The form value read back, or null for anything else. The API checks that the point exists in the terms. */
 export function readDeciding(value: string): { readonly point: number } | { readonly term: string } | null {
-  const point = /^point:(\d{1,2})$/.exec(value);
+  const point = /^point:(0|[1-9]\d?)$/.exec(value);
   // The API takes points 0 to 49 (twelve at most are ever agreed); anything above is not a point of these terms.
   if (point?.[1] !== undefined) return Number(point[1]) <= 49 ? { point: Number(point[1]) } : null;
   const term = value.startsWith("term:") ? value.slice("term:".length) : "";
@@ -199,7 +199,7 @@ export function readDeciding(value: string): { readonly point: number } | { read
 /** What decided a dispute, as staff read it: "Point 2" for the stored index 1, or the term's name. */
 export function decidingText(point: unknown, term: unknown): string {
   if (typeof point === "number") return `Point ${point + 1}`;
-  if (typeof term === "string") return TERM_LABEL[term] ?? term;
+  if (typeof term === "string") return Object.hasOwn(TERM_LABEL, term) ? (TERM_LABEL[term] ?? term) : term;
   return "—";
 }
 

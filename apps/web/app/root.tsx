@@ -29,6 +29,14 @@ export function links() {
   ];
 }
 
+/**
+ * Every page depends on who is signed in and on the language they chose or their browser asks for, and many show
+ * personal details: no shared cache may keep one, and any cache must tell the languages apart.
+ */
+export function headers() {
+  return { "Cache-Control": "private, no-store", Vary: "Cookie, Accept-Language" };
+}
+
 export async function loader({ request }: { request: Request }) {
   return { userId: await currentUser(request), lang: langOf(request) };
 }
