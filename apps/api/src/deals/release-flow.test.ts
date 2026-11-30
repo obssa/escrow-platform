@@ -635,15 +635,16 @@ describe("review of #81: the hold on every send, to the account first sent to", 
     expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("new_device");
     expect(sentTo).toHaveLength(1);
     clock.now += PLACEHOLDER_RULE_SET.review.newDeviceHoldHours * HOUR + 1;
-    // The account is no longer the one this reference was sent to: nothing more goes out under it; a person looks.
-    expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("held");
+    // The account is no longer the one this reference was sent to: nothing more goes out under it. The provider never
+    // had the first request, so its failure is booked, and a person requeues it under a new reference (review of #84).
+    await db.owner.query("UPDATE app.payouts SET unanswered_at = now() - interval '3 minutes' WHERE id = $1", [deal.payoutId]);
+    expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("refused");
     expect(sentTo).toHaveLength(1);
-    expect(await payoutRow(deal.payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_CHANGED" });
-    // The same account again: sent again under the same reference, to it.
-    kit.destinations.set(accountId, { kind: "bank", institution: "cbe", accountNumber: "1000888", accountName: "First Account" });
+    expect(await payoutRow(deal.payoutId)).toMatchObject({ state: "NEEDS_ATTENTION" });
+    value(await requeuePayout(context(), "finance_1", { idempotencyKey: key(), payoutId: deal.payoutId, reason: "DESTINATION_FIXED" }));
     expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("submitted");
     expect(sentTo).toHaveLength(2);
-    expect(sentTo[1]).toEqual(sentTo[0]);
+    expect(sentTo[1]).toMatchObject({ accountNumber: "6666666" });
   });
 
   it("sees a device trusted between the first look and the send", async () => {
@@ -701,8 +702,13 @@ describe("review of #83: where an attempt went, kept as a fingerprint", () => {
     await db.owner.query(
       `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.transfer_attempts SET destination_hash = NULL WHERE owner_id = '${payoutId}'; COMMIT;`,
     );
+    // While the first request may still arrive, it waits; once it cannot, and the provider never had it, a person takes over.
     expect(await sendPayout(context(), payoutId)).toBe("held");
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_UNKNOWN" });
+    clock.now += HOUR;
+    await db.owner.query("UPDATE app.payouts SET unanswered_at = now() - interval '3 minutes' WHERE id = $1", [payoutId]);
+    expect(await sendPayout(context(), payoutId)).toBe("refused");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION" });
   });
 
   it("never writes a missing rule set over another reason, and names a payee who is not an account in live mode", async () => {
@@ -726,5 +732,39 @@ describe("review of #83: where an attempt went, kept as a fingerprint", () => {
     expect(await payoutRow(deal.payoutId)).toMatchObject({ attention: "AMOUNT_MISMATCH" });
     expect(await messages("payout.attention", deal.deal.id)).toBe(before);
     expect((await payeeHeldUntil(context({ mode: "live" }), deal.seller)).reason).toBe("PAYEE_NOT_ACCOUNT");
+  });
+});
+
+describe("review of #84: a changed account never leaves a payout stuck", () => {
+  it("keeps sending to the same account when only its holder's name is written differently", async () => {
+    const { payoutId, seller } = await released();
+    sim.faults.outages = 1;
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    const first = kit.destinations.get(seller);
+    kit.destinations.set(seller, { ...(first as NonNullable<typeof first>), accountName: "Corrected Name" });
+    clock.now += HOUR;
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+  });
+
+  it("stays sent, and settles, when the provider did get the first request", async () => {
+    const { payoutId, seller } = await released();
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    // As if its answer was lost: sent again, but the account has changed meanwhile.
+    await db.app.query("UPDATE app.payouts SET provider_reference = NULL WHERE id = $1", [payoutId]);
+    kit.destinations.set(seller, { kind: "bank", institution: "cbe", accountNumber: "5555555", accountName: "Changed" });
+    clock.now += HOUR;
+    expect(await sendPayout(context(), payoutId)).toBe("held");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_CHANGED" });
+    expect(["confirmed", "not_yet"]).toContain(await settlePayout(context(), payoutId));
+  });
+
+  it("never writes a changed account over another reason already marked", async () => {
+    const { payoutId, seller } = await released();
+    sim.faults.outages = 1;
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    await db.app.query("UPDATE app.payouts SET attention = 'AMOUNT_MISMATCH' WHERE id = $1", [payoutId]);
+    kit.destinations.set(seller, { kind: "bank", institution: "cbe", accountNumber: "4444444", accountName: "Other" });
+    expect(await sendPayout(context(), payoutId)).toBe("held");
+    expect(await payoutRow(payoutId)).toMatchObject({ attention: "AMOUNT_MISMATCH" });
   });
 });
