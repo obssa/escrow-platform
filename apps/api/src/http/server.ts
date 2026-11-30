@@ -43,6 +43,7 @@ import {
 } from "../deals/release-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut } from "../staff/staff-flow.js";
+import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposeRole, refuseChange } from "../staff/team-flow.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
 import {
@@ -68,6 +69,8 @@ import {
   seenVersionBody,
   staffEnrolBody,
   staffInviteBody,
+  teamInviteBody,
+  teamRoleBody,
 } from "./schemas.js";
 
 /**
@@ -636,6 +639,79 @@ export const routes: readonly Route[] = [
       await staffSignOut(call.ctx, { staffId: call.staff.staffId, sessionId: call.staff.session.sessionId });
       return { status: 200, body: { signedOut: true } };
     },
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/team",
+    summary: "Everyone on the staff: role, whether they made their passkey, when they last signed in, whether disabled.",
+    access: "staff",
+    permission: "staff.manage",
+    handle: async ({ ctx }) => ({ status: 200, body: await listTeam(ctx) }),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/team/invites",
+    summary:
+      "Put forward a new staff member. Their one-time link is returned now, once, and works only after a second person approves; a repeat of the request returns no link.",
+    access: "staff",
+    permission: "staff.manage",
+    idempotent: true,
+    body: teamInviteBody,
+    handle: async ({ ctx, staff, body, idempotencyKey }) =>
+      answer(await proposeInvite(ctx, staff, { idempotencyKey, ...(body as z.infer<typeof teamInviteBody>) }), 201),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/team/:id/role",
+    summary: "Put forward a new role for a staff member. It takes effect when a second person approves it.",
+    access: "staff",
+    permission: "staff.manage",
+    idempotent: true,
+    body: teamRoleBody,
+    handle: async (call) =>
+      answer(
+        await proposeRole(call.ctx, call.staff, {
+          idempotencyKey: call.idempotencyKey,
+          staffId: id(call),
+          role: (call.body as z.infer<typeof teamRoleBody>).role,
+        }),
+        201,
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/team/:id/disable",
+    summary: "Disable a staff member at once: no more sign-in, their sessions end, and changes waiting on them are cancelled.",
+    access: "staff",
+    permission: "staff.manage",
+    idempotent: true,
+    handle: async (call) => answer(await disableStaff(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, staffId: id(call) })),
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/team/changes",
+    summary: "Changes to who has access that wait for a second person, oldest first.",
+    access: "staff",
+    permission: "staff.approve",
+    handle: async ({ ctx }) => ({ status: 200, body: await listChanges(ctx) }),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/team/changes/:id/approve",
+    summary: "Approve a change to who has access. Never one's own, nor one about oneself.",
+    access: "staff",
+    permission: "staff.approve",
+    idempotent: true,
+    handle: async (call) => answer(await approveChange(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, changeId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/team/changes/:id/refuse",
+    summary: "Turn a change down; whoever put it forward withdraws it the same way.",
+    access: "staff",
+    permission: "staff.approve",
+    idempotent: true,
+    handle: async (call) => answer(await refuseChange(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, changeId: id(call) })),
   },
   {
     method: "GET",

@@ -29,11 +29,13 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   PASSKEY_REFUSED: [401, "That passkey could not be checked"],
   CHALLENGE_EXPIRED: [410, "That took too long or was already used. Try again"],
   INVITE_INVALID: [410, "That invitation was used, has expired or is not right. Ask for a new one"],
+  INVITE_PENDING: [409, "This invitation is waiting for a second person to approve it. Try the link again later"],
   TOO_MANY_REQUESTS: [429, "Too many tries from this address. Wait a few minutes"],
   MISCONFIGURED: [503, "This service is set up wrongly and cannot do this now. The operator has been told"],
   CALLBACK_REJECTED: [401, "The callback could not be verified"],
   FORBIDDEN: [403, "You are not allowed to do this"],
   SAME_PERSON: [403, "Someone other than the person who put this forward must approve it"],
+  OWN_CHANGE: [403, "Nobody changes or decides their own access. Another administrator must"],
   ONLY_THE_BUYER_PAYS: [403, "Only the buyer can pay for this deal"],
   ONLY_THE_SELLER_DELIVERS: [403, "Only the seller can mark this deal delivered"],
   ONLY_THE_BUYER_ACCEPTS: [403, "Only the buyer can accept the delivery"],
@@ -49,6 +51,9 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   PAYLOAD_TOO_LARGE: [413, "The request body is too large"],
 
   // The request is well formed but cannot be carried out as things stand
+  CHANGE_OPEN: [409, "A change for this person is already waiting for approval"],
+  CHANGE_CLOSED: [409, "This was already decided, or waited too long. Put it forward again if it is still needed"],
+  CHANGE_STALE: [409, "Things changed since this was put forward. Put it forward again if it is still needed"],
   IDEMPOTENCY_KEY_REUSED: [409, "This Idempotency-Key was already used for a different request"],
   WRONG_STATE: [409, "The deal is not in a state that allows this"],
   WRONG_PAYOUT_STATE: [409, "The payout is not in a state that allows this"],

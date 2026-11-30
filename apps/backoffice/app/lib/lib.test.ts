@@ -51,6 +51,10 @@ describe("what the pages offer matches what the API allows", () => {
     expect(pageFor("finance", { dealId: "d1", disputeId: "x1" })).toBe("/deals/d1");
     expect(pageFor("identity_reviewer", { dealId: "d1" })).toBeNull();
     expect(pageFor("finance", { rowId: "r1" })).toBeNull();
+    // A change to staff access opens the staff page, for the roles that approve.
+    expect([pageFor("compliance", { changeId: "c1" }), pageFor("support", { changeId: "c1" })]).toEqual(["/team", null]);
+    expect(subjects({ changeId: "c1" })).toEqual([{ label: "Staff change", id: "c1" }]);
+    expect(topicOf("staff.change_proposed").title).toBe("Change to staff access");
     expect([may("finance", "payout.approve"), may("support", "payout.approve")]).toEqual([true, false]);
   });
 

@@ -5,6 +5,7 @@ export default [
   route("deals/:id", "routes/deal.tsx"),
   route("disputes/:id", "routes/dispute.tsx"),
   route("payouts", "routes/payouts.tsx"),
+  route("team", "routes/team.tsx"),
   route("sign-in", "routes/sign-in.tsx"),
   route("sign-in/passkey", "routes/sign-in.passkey.tsx"),
   route("enrol", "routes/enrol.tsx"),

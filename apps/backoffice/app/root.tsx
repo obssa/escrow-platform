@@ -44,6 +44,7 @@ export function Layout({ children }: { readonly children: ReactNode }) {
                   Work queue
                 </NavLink>
                 {may(data.staff.role, "payouts.read") ? <NavLink to="/payouts">Payouts</NavLink> : null}
+                {may(data.staff.role, "staff.approve") ? <NavLink to="/team">Staff</NavLink> : null}
               </nav>
             ) : null}
             {data?.staff ? (
