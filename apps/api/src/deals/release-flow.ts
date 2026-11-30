@@ -31,7 +31,7 @@ import { closeWorkFor } from "../backoffice/work.js";
 import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealRow, type DealView, loadDeal, recordEvent, TS, UUID, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealRow, type DealView, loadDeal, MS, recordEvent, TS, UUID, view } from "./agreement-flow.js";
 import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
@@ -658,8 +658,16 @@ async function writePauseSwitch(tx: Queryable, ctx: ReleaseContext, operatorId: 
 }
 
 export async function payoutsPaused(ctx: ReleaseContext): Promise<boolean> {
-  const result = await ctx.pool.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused'");
-  return (result.rows[0] as { is_on: boolean }).is_on;
+  return (await payoutSwitch(ctx)).paused;
+}
+
+/** The pause switch as staff see it: whether payouts are stopped, and who last changed it and when. */
+export async function payoutSwitch(ctx: ReleaseContext): Promise<{ readonly paused: boolean; readonly changedById: string; readonly changedAt: number }> {
+  const result = await ctx.pool.query(
+    `SELECT is_on AS paused, changed_by AS "changedById", ${MS("changed_at")} AS "changedAt" FROM app.switches WHERE name = 'payouts_paused'`,
+  );
+  const row = result.rows[0] as { paused: boolean; changedById: string; changedAt: string };
+  return { paused: row.paused, changedById: row.changedById, changedAt: Number(row.changedAt) };
 }
 
 export type Sent =

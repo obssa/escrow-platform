@@ -43,6 +43,8 @@ export default async function setup(): Promise<() => Promise<void>> {
 
   const container: StartedPostgreSqlContainer = await new PostgreSqlContainer("postgres:18.7-alpine").start();
   const owner = container.getConnectionUri();
+  // Only for tests that must move a deadline into the past (the API's own tests move their clock instead).
+  process.env["E2E_DATABASE_URL"] = owner;
   const admin = new pg.Client({ connectionString: owner });
   await admin.connect();
   await admin.query("DO $$ BEGIN CREATE ROLE escrow_app NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$");

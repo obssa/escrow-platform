@@ -13,6 +13,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@escrow/domain": "workspace:*",
     "@react-router/node": "catalog:",
     "@react-router/serve": "catalog:",
     "isbot": "5.2.3",

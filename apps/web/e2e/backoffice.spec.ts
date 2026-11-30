@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { type Browser, expect, type Page, test } from "@playwright/test";
-import { chip, confirmAndAccept, name, personIn, proposeAsSeller } from "./helpers.js";
+import pg from "pg";
+import { chip, confirmAndAccept, name, paidDeal, personIn, proposeAsSeller } from "./helpers.js";
 import { API_URL, BACKOFFICE_URL, WEB_URL } from "./stack.js";
 
-/** The back office in a real browser: staff sign in by role and work through the queue (R2 step 8). */
+/** The back office in a real browser: staff sign in by role, work through the queue, and use the case tools (R2 step 8). */
 
 async function staffIn(browser: Browser, staffId: string, role: string): Promise<Page> {
   const context = await browser.newContext();
@@ -14,6 +16,30 @@ async function staffIn(browser: Browser, staffId: string, role: string): Promise
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
   return page;
+}
+
+/**
+ * Wide tables scroll inside their card; the page itself is never wider than the screen, even on a phone. Measured
+ * against the screen's own width: a phone widens its layout to fit an overflowing page, so innerWidth would grow too.
+ */
+async function fitsScreen(page: Page): Promise<void> {
+  const screen = page.viewportSize()?.width ?? 0;
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(screen);
+}
+
+/** A full-page screenshot when SHOTS=1, for checking the screens by eye. */
+async function shot(page: Page, file: string): Promise<void> {
+  if (process.env["SHOTS"] === "1") await page.screenshot({ path: `test-results/shots/${test.info().project.name}/${file}.png`, fullPage: true });
+}
+
+/** The work item of this topic about this deal, once the worker has put it in the queue. */
+async function waitForItem(page: Page, topic: string, dealId: string) {
+  const item = page.locator(`[data-topic='${topic}']`).filter({ hasText: dealId });
+  await expect(async () => {
+    await page.reload();
+    await expect(item).toHaveCount(1, { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+  return item;
 }
 
 test("staff sign in by name and role; a bad name is refused", async ({ browser }) => {
@@ -46,11 +72,7 @@ test("money that could not be used reaches finance's queue, and is marked handle
   expect(paid.status()).toBe(200);
 
   const finance = await staffIn(browser, name("finance"), "finance");
-  const item = finance.locator("[data-topic='payment.unmatched']").filter({ hasText: dealId });
-  await expect(async () => {
-    await finance.reload();
-    await expect(item).toHaveCount(1, { timeout: 1_000 });
-  }).toPass({ timeout: 20_000 });
+  const item = await waitForItem(finance, "payment.unmatched", dealId);
   await expect(item.getByRole("heading", { name: "Money that could not be used" })).toBeVisible();
 
   // Support does not handle money: the item is not in its queue. Read from the API, with the whole queue in view, so
@@ -86,4 +108,135 @@ test("a form sent from another site is refused, and signing out takes a form", a
   await expect(staff.getByRole("heading", { name: "Work queue" })).toBeVisible();
   await staff.getByRole("button", { name: "Sign out" }).click();
   await expect(staff).toHaveURL(/\/sign-in/);
+});
+
+test("a large payout waits for finance, who approves it from the deal page; other roles see what docs/04 allows", async ({ browser }) => {
+  // Over the approval threshold (100,000.00), the seller's payout waits for a person.
+  const buyerName = name("buyer");
+  const seller = await personIn(browser, name("seller"));
+  const deal = await proposeAsSeller(seller, buyerName, "150,000", "Sent by courier or post");
+  const dealId = deal.split("/").pop() ?? "";
+  const buyer = await personIn(browser, buyerName);
+  await buyer.goto(deal);
+  await confirmAndAccept(buyer);
+  await buyer.getByRole("button", { name: /^Pay ETB/ }).click();
+  await buyer.getByRole("button", { name: "Pay now (test)" }).click();
+  await expect(chip(buyer)).toHaveText("Money held", { timeout: 20_000 });
+  await seller.reload();
+  await seller.getByRole("button", { name: "I have delivered it" }).click();
+  await expect(chip(seller)).toHaveText("Buyer is checking");
+  await buyer.reload();
+  await buyer.getByRole("button", { name: "Everything is as agreed: release the money" }).click();
+  await expect(chip(buyer)).toHaveText(/Money released|Completed/);
+
+  const finance = await staffIn(browser, name("finance"), "finance");
+  const item = await waitForItem(finance, "payout.approval_needed", dealId);
+  await item.getByRole("link", { name: "Open the deal" }).click();
+  await expect(finance).toHaveURL(new RegExp(`/deals/${dealId}$`));
+  const payouts = finance.getByRole("region", { name: "Payouts" });
+  await expect(payouts.locator(".chip")).toHaveText("AWAITING_APPROVAL");
+  // Finance has ledger rights: the entries are there.
+  await expect(finance.getByRole("region", { name: "Ledger" }).getByText("release_decided")).toBeVisible();
+  await fitsScreen(finance);
+  await payouts.getByRole("button", { name: "Approve this payout" }).click();
+  await expect(finance.getByRole("status")).toHaveText("Approved. It is sent once any waiting time has passed.");
+  await expect(payouts.locator(".chip")).toHaveText("APPROVED");
+  await expect(payouts.getByRole("button", { name: "Approve this payout" })).toHaveCount(0);
+  await shot(finance, "bo-deal");
+  // Approving closed the queue item.
+  await finance.goto(`${BACKOFFICE_URL}/`);
+  await expect(finance.locator("[data-topic='payout.approval_needed']").filter({ hasText: dealId })).toHaveCount(0);
+
+  // Support sees payouts but has no tools and no ledger; a dispute handler sees neither.
+  const support = await staffIn(browser, name("support"), "support");
+  await support.goto(`${BACKOFFICE_URL}${deal}`);
+  await expect(support.getByRole("region", { name: "Payouts" }).locator(".chip")).toHaveText("APPROVED");
+  await expect(support.getByRole("region", { name: "Ledger" })).toContainText("Not shown for your role.");
+  await expect(support.getByRole("button", { name: /Approve|Send it again|Lift|Book/ })).toHaveCount(0);
+  const handler = await staffIn(browser, name("handler"), "dispute_handler");
+  await handler.goto(`${BACKOFFICE_URL}${deal}`);
+  await expect(handler.getByRole("region", { name: "Payouts and refunds" })).toContainText("Not shown for your role.");
+  // A deal that does not exist is not found.
+  await handler.goto(`${BACKOFFICE_URL}/deals/${randomUUID()}`);
+  await expect(handler.getByRole("heading", { name: "Not found" })).toBeVisible();
+});
+
+test("a dispute nobody settled is decided from its case, agreed terms first; support reads it without the words", async ({ browser, request }) => {
+  const { deal, buyerName } = await paidDeal(browser, "Sent by courier or post");
+  const dealId = deal.split("/").pop() ?? "";
+  const opened = await request.post(`${API_URL}/v1/deals/${dealId}/disputes`, {
+    headers: { "x-test-user": buyerName, "idempotency-key": `dispute-${dealId}`, "content-type": "application/json" },
+    data: { reason: "NOT_DELIVERED", term: "delivery", statement: "Nothing arrived by the agreed date." },
+  });
+  expect(opened.status()).toBe(200);
+  // The time to agree (72 hours) runs out now, as the API's own tests move their clock: the worker sends it to review.
+  const db = new pg.Client({ connectionString: process.env["E2E_DATABASE_URL"] });
+  await db.connect();
+  try {
+    await db.query("UPDATE app.disputes SET negotiation_ends_at = now() - interval '1 minute' WHERE deal_id = $1", [dealId]);
+  } finally {
+    await db.end();
+  }
+
+  const handler = await staffIn(browser, name("handler"), "dispute_handler");
+  const item = await waitForItem(handler, "dispute.review_needed", dealId);
+  await item.getByRole("link", { name: "Open the case" }).click();
+  await expect(handler.getByRole("heading", { name: "Dispute case" })).toBeVisible();
+  await expect(handler.locator(".page-head .chip")).toHaveText("IN_REVIEW");
+  // The agreed terms come first, with the part the dispute is about marked.
+  await expect(handler.locator("main section").first()).toHaveAttribute("aria-label", "What was agreed");
+  await expect(handler.locator(".kv .disputed dt")).toHaveText("The delivery");
+  await expect(handler.getByRole("region", { name: "What was raised" }).locator(".statement")).toHaveText("Nothing arrived by the agreed date.");
+
+  // Support reads the case, but not what the buyer wrote, and cannot decide.
+  const support = await staffIn(browser, name("support"), "support");
+  await support.goto(handler.url());
+  await expect(support.getByRole("region", { name: "What was raised" }).locator(".statement")).toHaveText("(hidden for your role)");
+  await expect(support.getByRole("region", { name: "Decide" })).toHaveCount(0);
+
+  await fitsScreen(handler);
+  await shot(handler, "bo-case");
+  const decide = handler.getByRole("region", { name: "Decide" });
+  await decide.getByLabel("Refund the buyer").check();
+  await expect(decide.getByLabel("What decides it")).toHaveValue("term:delivery");
+  await decide.getByLabel("Why").selectOption({ label: "It was not delivered" });
+  await decide.getByLabel("Note: what in the evidence decided it").fill("The seller showed no proof of sending.");
+  await decide.getByRole("button", { name: "Decide the dispute" }).click();
+  await expect(handler.getByRole("status")).toHaveText("Decided. The money moves once the appeal time has passed with no appeal.");
+  await expect(handler.locator(".page-head .chip")).toHaveText("DECIDED");
+  await expect(handler.getByRole("region", { name: "The decision" })).toContainText("Refund the buyer");
+  await expect(handler.getByRole("region", { name: "Decide" })).toHaveCount(0);
+  await handler.goto(`${BACKOFFICE_URL}/`);
+  await expect(handler.locator("[data-topic='dispute.review_needed']").filter({ hasText: dealId })).toHaveCount(0);
+});
+
+test("finance pauses every payout and allows them again; support sees the switch but cannot touch it", async ({ browser, request }) => {
+  const finance = await staffIn(browser, name("finance"), "finance");
+  try {
+    await finance.getByRole("link", { name: "Payouts" }).click();
+    const switchNote = finance.locator("[data-paused]");
+    await expect(switchNote).toHaveAttribute("data-paused", "false");
+    await finance.getByRole("button", { name: "Pause all payouts" }).click();
+    await expect(finance.getByRole("status")).toHaveText("Payouts are paused. Nothing more is sent until they are allowed again.");
+    await expect(switchNote).toHaveAttribute("data-paused", "true");
+
+    const support = await staffIn(browser, name("support"), "support");
+    await support.getByRole("link", { name: "Payouts" }).click();
+    await expect(support.locator("[data-paused]")).toHaveAttribute("data-paused", "true");
+    await expect(support.getByRole("button", { name: /Pause|Allow/ })).toHaveCount(0);
+    // A dispute handler does not see payouts at all.
+    const handler = await staffIn(browser, name("handler"), "dispute_handler");
+    await expect(handler.getByRole("link", { name: "Payouts" })).toHaveCount(0);
+
+    await finance.getByRole("button", { name: "Allow payouts again" }).click();
+    await expect(finance.getByRole("status")).toHaveText("Payouts are allowed again.");
+    await expect(switchNote).toHaveAttribute("data-paused", "false");
+  } finally {
+    // Never leave the shared stack paused for the tests after this one.
+    const allowed = await request.put(`${API_URL}/v1/staff/switches/payouts-paused`, {
+      headers: { "x-test-staff": "e2e_cleanup:finance", "idempotency-key": randomUUID(), "content-type": "application/json" },
+      data: { paused: false },
+    });
+    expect(allowed.status()).toBe(200);
+  }
 });

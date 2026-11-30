@@ -62,3 +62,135 @@ export function queueLine(open: number | null, shown: number): string {
   if (open === 0) return "nothing waiting.";
   return `${open} waiting, oldest first.${open > shown ? ` Showing the first ${shown}.` : ""}`;
 }
+
+/**
+ * What each role may do, for the permissions the pages use: the same lists as the API's table (apps/api/src/http/auth.ts,
+ * from docs/04), kept equal by a test. The pages use it only to show the right tools; the API enforces it on every call.
+ */
+export const MAY = {
+  "deal.inspect": ["administrator", "support", "dispute_handler", "finance", "compliance"],
+  "dispute.read": ["administrator", "support", "dispute_handler", "compliance"],
+  "payouts.read": ["administrator", "support", "finance", "compliance"],
+  "ledger.read": ["administrator", "finance", "compliance"],
+  "dispute.decide": ["administrator", "dispute_handler"],
+  "payout.approve": ["administrator", "finance"],
+  "payouts.pause": ["administrator", "finance"],
+  "payout.requeue": ["administrator", "finance"],
+  "refund.requeue": ["administrator", "finance"],
+  "transfer.lift_hold": ["administrator", "finance"],
+} as const satisfies Readonly<Record<string, readonly Role[]>>;
+
+export type Permission = keyof typeof MAY;
+
+export function may(role: Role, permission: Permission): boolean {
+  return (MAY[permission] as readonly Role[]).includes(role);
+}
+
+/** The page about a work item's subject, if this role may open it: the dispute case first, else the deal. */
+export function pageFor(role: Role, payload: Readonly<Record<string, unknown>>): string | null {
+  const { disputeId, dealId } = payload;
+  if (typeof disputeId === "string" && may(role, "dispute.read")) return `/disputes/${encodeURIComponent(disputeId)}`;
+  if (typeof dealId === "string" && may(role, "deal.inspect")) return `/deals/${encodeURIComponent(dealId)}`;
+  return null;
+}
+
+export type Tone = "held" | "ok" | "danger" | "info" | "muted";
+
+const TONES: Readonly<Record<string, Tone>> = {
+  // Money sitting with us, waiting on someone.
+  ACTIVE: "held",
+  DELIVERED: "held",
+  INSPECTING: "held",
+  RETURNING: "held",
+  FUNDED: "held",
+  PART_FUNDED: "held",
+  RELEASE_PENDING: "held",
+  REFUND_PENDING: "held",
+  AWAITING_APPROVAL: "held",
+  // Something wrong, or a person must act.
+  DISPUTED: "danger",
+  FROZEN: "danger",
+  NEEDS_ATTENTION: "danger",
+  FAILED: "danger",
+  IN_REVIEW: "danger",
+  APPEALED: "danger",
+  // Settled.
+  ACCEPTED: "ok",
+  COMPLETED: "ok",
+  RELEASED: "ok",
+  REFUNDED: "ok",
+  SETTLED: "ok",
+  CONFIRMED: "ok",
+  FINAL: "ok",
+  CLOSED: "ok",
+  // Ended without money moving.
+  CANCELLED: "muted",
+  EXPIRED: "muted",
+  WITHDRAWN: "muted",
+};
+
+/** The colour of a state's chip. Staff see the state's own name, so the chip only adds how it stands. */
+export function toneOf(state: string): Tone {
+  return TONES[state] ?? "info";
+}
+
+export const OUTCOME_LABEL: Readonly<Record<string, string>> = {
+  RELEASE: "Release the money to the seller",
+  REFUND: "Refund the buyer",
+};
+
+/** Why a case handler decided as they did (apps/api/src/deals/case-flow.ts, DECISION_REASONS). */
+export const DECISION_REASONS = [
+  { value: "NOT_DELIVERED", label: "It was not delivered" },
+  { value: "NOT_AS_AGREED", label: "It is not as agreed" },
+  { value: "AS_AGREED", label: "It is as agreed" },
+  { value: "NO_EVIDENCE", label: "No evidence for the complaint" },
+  { value: "OTHER", label: "Something else (say what in the note)" },
+] as const;
+
+/** The parts of the terms a dispute can be about besides an acceptance point (dispute-flow.ts, DISPUTE_TERMS). */
+export const TERM_LABEL: Readonly<Record<string, string>> = {
+  item: "What is sold",
+  condition: "Its condition",
+  included: "What comes with it",
+  delivery: "The delivery",
+};
+
+/** Why a payout or refund is sent again (apps/api/src/deals/sending.ts, REQUEUE_REASONS). */
+export const REQUEUE_REASONS = [
+  { value: "DESTINATION_FIXED", label: "The account to pay into was added or corrected" },
+  { value: "BALANCE_TOPPED_UP", label: "Our balance at the provider was topped up" },
+  { value: "PROVIDER_ISSUE_RESOLVED", label: "The provider fixed a fault on its side" },
+  { value: "APPROVAL_RECONSIDERED", label: "Put forward again for approval" },
+] as const;
+
+export interface Transfer {
+  readonly state: string;
+  readonly hold: unknown;
+}
+
+export type Tool = "approve" | "requeue" | "lift" | "resolve";
+
+/**
+ * The tools that fit a payout or refund as it stands, and that this role may use. A held transfer is reconciled first
+ * (lift the hold, or resolve it as made); only then can it be sent again. Refunds need no approval.
+ */
+export function toolsFor(role: Role, kind: "payout" | "refund", transfer: Transfer): Tool[] {
+  if (transfer.hold !== null && transfer.hold !== undefined) return may(role, "transfer.lift_hold") ? ["lift", "resolve"] : [];
+  if (kind === "payout" && transfer.state === "AWAITING_APPROVAL") return may(role, "payout.approve") ? ["approve"] : [];
+  if (transfer.state === "NEEDS_ATTENTION") return may(role, kind === "payout" ? "payout.requeue" : "refund.requeue") ? ["requeue"] : [];
+  return [];
+}
+
+/** The agreed point or term that decides a dispute, as one form value: "point:0" for the first point, "term:delivery". */
+export function decidingChoice(deciding: { readonly point: number } | { readonly term: string }): string {
+  return "point" in deciding ? `point:${deciding.point}` : `term:${deciding.term}`;
+}
+
+/** The form value read back, or null for anything else. The API checks that the point exists in the terms. */
+export function readDeciding(value: string): { readonly point: number } | { readonly term: string } | null {
+  const point = /^point:(\d{1,2})$/.exec(value);
+  if (point?.[1] !== undefined) return { point: Number(point[1]) };
+  const term = value.startsWith("term:") ? value.slice("term:".length) : "";
+  return Object.hasOwn(TERM_LABEL, term) ? { term } : null;
+}

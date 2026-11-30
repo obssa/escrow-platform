@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { Form, useActionData, useLoaderData, useNavigation } from "react-router";
+import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-router";
 import { api } from "../lib/api.server.js";
 import { requireSameOrigin, requireStaff } from "../lib/session.server.js";
-import { queueLine, ROLE_LABEL, subjects, topicOf } from "../lib/staff.js";
+import { pageFor, queueLine, ROLE_LABEL, subjects, topicOf } from "../lib/staff.js";
 
 /**
  * The work queue: what the system has asked a person to look at, for this staff member's role, oldest first
@@ -83,6 +83,7 @@ export default function WorkQueue() {
       <ol className="queue">
         {items.map((item) => {
           const topic = topicOf(item.topic);
+          const page = pageFor(staff.role, item.payload);
           return (
             <li key={item.id} className="card" data-topic={item.topic}>
               <div className="queue-head">
@@ -104,6 +105,11 @@ export default function WorkQueue() {
                   </div>
                 ) : null}
               </dl>
+              {page === null ? null : (
+                <Link to={page} className="btn btn-block btn-primary">
+                  {page.startsWith("/disputes/") ? "Open the case" : "Open the deal"}
+                </Link>
+              )}
               {item.topic === "worker.set_aside" ? (
                 <Form method="post" replace>
                   <input type="hidden" name="intent" value="retry" />

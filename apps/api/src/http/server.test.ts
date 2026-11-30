@@ -384,6 +384,10 @@ describe("who may do what", () => {
     expect((await pause("staff_5:finance", false, once)).status).toBe(200);
     const repeat = await pause("staff_5:finance", false, once);
     expect([repeat.status, repeat.headers["idempotent-replayed"], await events()]).toEqual([200, "true", 1]);
+    // Roles that see payouts read the switch and who changed it last; others may not.
+    const seen = await call("GET", "/v1/staff/switches/payouts-paused", { staff: "staff_2:support" });
+    expect([seen.status, seen.body.paused, seen.body.changedById, typeof seen.body.changedAt]).toEqual([200, false, "staff_5", "number"]);
+    expect((await call("GET", "/v1/staff/switches/payouts-paused", { staff: "staff_6:dispute_handler" })).status).toBe(403);
 
     // A payout over the approval threshold waits for a person.
     const { dealId, buyer, seller } = await agreedOverHttp({ price: { amount: "15000000", currency: "ETB" } });
