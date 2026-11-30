@@ -18,7 +18,8 @@
     "sandbox:db": "docker compose -f infra/local/compose.yaml up -d --wait",
     "sandbox": "pnpm --filter @escrow/api start",
     "sandbox:demo": "node scripts/sandbox-deal.mjs",
-    "sandbox:web": "pnpm --filter @escrow/web dev"
+    "sandbox:web": "pnpm --filter @escrow/web dev",
+    "sandbox:backoffice": "pnpm --filter @escrow/backoffice dev"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",

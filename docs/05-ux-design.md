@@ -108,7 +108,14 @@ How they follow the principles above:
 - Every date is shown in both calendars, in Addis Ababa time.
 - Measured on the first build: about 121 KB of compressed script on the first page, inside the 150 KB budget.
 
-Not built yet in the real app: Amharic, the "how escrow works" introduction, changing terms from the screen, the QR form of the handover code, evidence files, the business and back-office screens.
+The back office (`apps/backoffice`, a separate server for staff, reached only through a private network in live mode) has its first screens:
+
+| Screen     | What it does                                                                                                                                                                                                                                                                                                         |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sign in    | Test mode only: a name and a role. Real staff sign-in with a passkey replaces it before live mode                                                                                                                                                                                                                    |
+| Work queue | What the system asked a person to look at, for this role, oldest first, with how many are waiting: what each item is, what to do, the deal, payout or dispute it names, its age. Mark handled with a note; retry work the system set aside. An item about something still open cannot be marked handled, and says so |
+
+Not built yet in the real app: Amharic, the "how escrow works" introduction, changing terms from the screen, the QR form of the handover code, evidence files, the business screens, and the back office's deal inspector, dispute case and payout tools (the API for them is built).
 
 ## 6. Language
 
