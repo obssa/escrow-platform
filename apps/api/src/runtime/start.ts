@@ -6,6 +6,7 @@ import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
 import { allMigrations } from "../platform/migrations.js";
+import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import type { Config } from "./config.js";
 import { createSandbox } from "./sandbox.js";
 import { runWorker } from "./worker-loop.js";
@@ -103,6 +104,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   if (config.accountsSecretPrevious !== null)
     try {
       report.info("pins_on_previous_key", { count: await pinsOnOtherKeys(ctx) });
+      report.info("staff_links_on_previous_key", { count: await linksOnOtherKeys(ctx) });
     } catch (error) {
       // Only a report: the service is already running, and stays so.
       report.error("pins_on_previous_key", error);

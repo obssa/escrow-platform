@@ -11,7 +11,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
-import { type AccountContext, matchesSecretHash, secretHash, settled, sha256, shortLocks, token } from "../accounts/account-flow.js";
+import { type AccountContext, keyFingerprint, matchesSecretHash, secretHash, settled, sha256, shortLocks, token } from "../accounts/account-flow.js";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { STAFF_ROLES, type StaffRole } from "../http/auth.js";
 import { transact } from "../platform/db.js";
@@ -36,8 +36,22 @@ export const CODE_TRIES = 5;
  * How a confirmation code is kept: hashed with the accounts' key, which is not in the database, so a copy of the
  * database is no way to try all the codes offline (review of #78).
  */
-export function codeHash(ctx: Pick<AccountContext, "secrets">, code: string): string {
-  return secretHash(ctx, "staff-code", plainCode(code));
+export function codeHash(ctx: Pick<AccountContext, "secrets">, inviteHash: string, code: string): string {
+  return secretHash(ctx, "staff-code", codeValue(inviteHash, code));
+}
+
+/** What is hashed: the code bound to its own link, so a stored hash means nothing for any other link (review of #79). */
+function codeValue(inviteHash: string, code: string): string {
+  return `${inviteHash}:${plainCode(code)}`;
+}
+
+/** How many open links still need the previous accounts key for their code: it may be dropped only at zero. */
+export async function linksOnOtherKeys(ctx: Pick<AccountContext, "pool" | "secrets">): Promise<number> {
+  const found = await ctx.pool.query(
+    "SELECT count(*)::int AS n FROM app.staff_invites WHERE code_hash IS NOT NULL AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now() AND code_key IS DISTINCT FROM $1",
+    [keyFingerprint(ctx.secrets.accounts)],
+  );
+  return (found.rows[0] as { n: number }).n;
 }
 
 /** A confirmation code as people type it: case, spaces and dashes do not matter. */
@@ -118,13 +132,22 @@ export async function inviteStaff(
   });
 }
 
-type InviteRow = { id: string; staff_id: string; name: string; role: StaffRole; code_hash: string | null; wrong_codes: number };
+type InviteRow = {
+  id: string;
+  staff_id: string;
+  name: string;
+  role: StaffRole;
+  token_hash: string;
+  code_hash: string | null;
+  code_key: string | null;
+  wrong_codes: number;
+};
 
 /** The invitation a token names, if it is unused, unexpired, of this mode, for someone not disabled. */
 async function openInvite(db: Queryable, ctx: AccountContext, inviteToken: string, lock: boolean): Promise<InviteRow | null> {
   if (inviteToken.length < 20 || inviteToken.length > 100) return null;
   const found = await db.query(
-    `SELECT i.id, i.staff_id, s.name, s.role, i.code_hash, i.wrong_codes FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
+    `SELECT i.id, i.staff_id, s.name, s.role, i.token_hash, i.code_hash, i.code_key, i.wrong_codes FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
       WHERE i.token_hash = $1 AND s.mode = $2 AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${TS(3)} AND s.disabled_at IS NULL${lock ? " FOR UPDATE OF i" : ""}`,
     [sha256(inviteToken), ctx.mode, ctx.now()],
   );
@@ -204,8 +227,12 @@ export type CodeError = { readonly code: "CODE_NEEDED" } | { readonly code: "COD
  */
 async function checkCode(tx: Queryable, ctx: AccountContext, invite: InviteRow, code: string | undefined): Promise<CodeError | null> {
   if (invite.code_hash === null) return null;
+  // A code made with a key no longer configured can be checked by none: the link is no longer valid, and nothing is
+  // counted as a wrong try (review of #79).
+  const configured = [ctx.secrets.accounts, ...(ctx.secrets.accountsPrevious === undefined ? [] : [ctx.secrets.accountsPrevious])].map(keyFingerprint);
+  if (invite.code_key !== null && !configured.includes(invite.code_key)) return { code: "INVITE_INVALID" };
   if (code === undefined || plainCode(code) === "") return { code: "CODE_NEEDED" };
-  if (matchesSecretHash(ctx, "staff-code", plainCode(code), invite.code_hash)) return null;
+  if (matchesSecretHash(ctx, "staff-code", codeValue(invite.token_hash, code), invite.code_hash)) return null;
   const wrong = invite.wrong_codes + 1;
   await tx.query("UPDATE app.staff_invites SET wrong_codes = $2 WHERE id = $1", [invite.id, wrong]);
   await record(tx, ctx, invite.staff_id, "code_wrong");
