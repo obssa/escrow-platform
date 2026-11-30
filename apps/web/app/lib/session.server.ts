@@ -1,19 +1,45 @@
-import { createCookieSessionStorage, redirect } from "react-router";
+import { createCookie, createCookieSessionStorage, redirect } from "react-router";
 import { webConfig } from "./config.server.js";
 
 /**
- * Who is using the web app. In test mode a person signs in by choosing a name; the session cookie
- * is signed, so it cannot be edited in the browser. Real sign-in (passkeys and PIN, docs/04)
- * replaces this before live mode.
+ * Who is using the web app (docs/adr/0005-sign-in.md). A person signs in with their phone number, an SMS code and a
+ * PIN; the API gives a session token, which this server keeps in its own signed, HttpOnly cookie and sends back to the
+ * API as a bearer token. The browser's script never sees it. A trusted device's token is kept in a second cookie for
+ * 180 days, so next time the PIN alone is enough. In test mode a person may also sign in by choosing a name.
  */
 
 const NAME = /^[A-Za-z0-9_-]{1,100}$/;
+const TOKEN = /^[A-Za-z0-9_-]{20,100}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-let storage: ReturnType<typeof createCookieSessionStorage<{ userId: string }>> | undefined;
+/** The person calling the API: by a test-mode name, or by a real session. */
+export type Caller = { readonly kind: "test"; readonly userId: string } | { readonly kind: "account"; readonly userId: string; readonly token: string };
+
+/** A sign-in on its way: the code was sent (and perhaps entered). */
+export interface Pending {
+  readonly challengeId: string;
+  /** The number, as the person can recognise it (09•• ••• 567). */
+  readonly label: string;
+  /** The number itself, to send a new code. It is the person's own, in their own cookie. */
+  readonly phone: string;
+  readonly proof?: string;
+  readonly hasAccount?: boolean;
+}
+
+type Data = {
+  userId: string;
+  accountId: string;
+  token: string;
+  label: string;
+  pending: Pending;
+};
+
+let storage: ReturnType<typeof createCookieSessionStorage<Data>> | undefined;
+let device: ReturnType<typeof createCookie> | undefined;
 
 function sessions() {
   const config = webConfig();
-  storage ??= createCookieSessionStorage<{ userId: string }>({
+  storage ??= createCookieSessionStorage<Data>({
     cookie: {
       name: "escrow_session",
       httpOnly: true,
@@ -27,36 +53,118 @@ function sessions() {
   return storage;
 }
 
+function deviceCookie() {
+  const config = webConfig();
+  device ??= createCookie("escrow_device", {
+    httpOnly: true,
+    sameSite: "lax",
+    path: "/",
+    secure: config.secureCookies,
+    secrets: [config.sessionSecret],
+    maxAge: 60 * 60 * 24 * 180,
+  });
+  return device;
+}
+
 export function isValidName(name: string): boolean {
   return NAME.test(name);
 }
 
-/** The signed-in person, or null. */
-export async function currentUser(request: Request): Promise<string | null> {
+/** The person calling, or null. */
+export async function currentCaller(request: Request): Promise<Caller | null> {
   const session = await sessions().getSession(request.headers.get("cookie"));
+  const accountId = session.get("accountId");
+  const token = session.get("token");
+  if (typeof accountId === "string" && UUID.test(accountId) && typeof token === "string" && TOKEN.test(token))
+    return { kind: "account", userId: accountId, token };
   const userId = session.get("userId");
-  return typeof userId === "string" && isValidName(userId) ? userId : null;
+  return typeof userId === "string" && isValidName(userId) ? { kind: "test", userId } : null;
 }
 
-/** The signed-in person, or a redirect to the sign-in page that comes back here afterwards. */
-export async function requireUser(request: Request): Promise<string> {
-  const userId = await currentUser(request);
-  if (userId !== null) return userId;
+/** How the signed-in person is shown: their test name, or their number as they can recognise it. */
+export async function currentUser(request: Request): Promise<string | null> {
+  const session = await sessions().getSession(request.headers.get("cookie"));
+  const caller = await currentCaller(request);
+  if (caller === null) return null;
+  return caller.kind === "test" ? caller.userId : String(session.get("label") ?? "");
+}
+
+/** The person calling, or a redirect to the sign-in page that comes back here afterwards. */
+export async function requireUser(request: Request): Promise<Caller> {
+  const caller = await currentCaller(request);
+  if (caller !== null) return caller;
   const back = new URL(request.url).pathname;
   throw redirect(`/sign-in?back=${encodeURIComponent(back)}`);
 }
 
+/** Test mode: signs in by a name. */
 export async function signIn(request: Request, userId: string, to: string): Promise<Response> {
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));
+  for (const key of ["accountId", "token", "label", "pending"] as const) session.unset(key);
   session.set("userId", userId);
   return redirect(to, { headers: { "Set-Cookie": await store.commitSession(session) } });
 }
 
+/** Signed in for real: keeps the session, forgets the sign-in on its way, and trusts the device if the API did. */
+export async function signInAccount(
+  request: Request,
+  signedIn: { readonly accountId: string; readonly session: string; readonly device: string | null },
+  label: string,
+  to: string,
+): Promise<Response> {
+  const store = sessions();
+  const session = await store.getSession(request.headers.get("cookie"));
+  for (const key of ["userId", "pending"] as const) session.unset(key);
+  session.set("accountId", signedIn.accountId);
+  session.set("token", signedIn.session);
+  session.set("label", label);
+  const headers = new Headers();
+  headers.append("Set-Cookie", await store.commitSession(session));
+  if (signedIn.device !== null) headers.append("Set-Cookie", await deviceCookie().serialize({ token: signedIn.device, label }));
+  return redirect(to, { headers });
+}
+
+/** The trusted device's token and the number it was trusted for, if this browser has one. */
+export async function trustedDevice(request: Request): Promise<{ readonly token: string; readonly label: string } | null> {
+  const value = (await deviceCookie().parse(request.headers.get("cookie"))) as { token?: unknown; label?: unknown } | null;
+  return value !== null && typeof value.token === "string" && TOKEN.test(value.token) && typeof value.label === "string"
+    ? { token: value.token, label: value.label }
+    : null;
+}
+
+/** Forgets the trusted device, when the API no longer knows it. */
+export async function forgetDevice(): Promise<string> {
+  return deviceCookie().serialize("", { maxAge: 0 });
+}
+
+/** The sign-in on its way, if any. */
+export async function pendingSignIn(request: Request): Promise<Pending | null> {
+  const session = await sessions().getSession(request.headers.get("cookie"));
+  const pending = session.get("pending");
+  return pending !== undefined && typeof pending === "object" && typeof pending.challengeId === "string" ? pending : null;
+}
+
+/** Keeps the sign-in on its way, and returns the Set-Cookie value. Null forgets it. */
+export async function keepPending(request: Request, pending: Pending | null): Promise<string> {
+  const store = sessions();
+  const session = await store.getSession(request.headers.get("cookie"));
+  if (pending === null) session.unset("pending");
+  else session.set("pending", pending);
+  return store.commitSession(session);
+}
+
+/** Ends the session here; the caller ends it at the API first. The trusted device stays trusted. */
 export async function signOut(request: Request): Promise<Response> {
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));
   return redirect("/", { headers: { "Set-Cookie": await store.destroySession(session) } });
+}
+
+/** A number as its owner recognises it, without showing all of it: 09•• ••• 567. */
+export function phoneLabel(phone: string): string {
+  const local = `0${phone.replace(/^\+251/, "")}`;
+  return `${local.slice(0, 2)}•• ••• ${local.slice(-3)}`;
 }
 
 /**
@@ -85,4 +193,29 @@ export function safeBack(value: string | null): string {
  */
 export function requireSameOrigin(request: Request): void {
   if (request.headers.get("origin") !== webConfig().publicUrl) throw new Response("This form can only be sent from this app's own pages.", { status: 403 });
+}
+
+/* ---- Limits by address (docs/adr/0005-sign-in.md): the API cannot see the person's address; this server can. ---- */
+
+const seen = new Map<string, number[]>();
+
+/** The person's address: the first in X-Forwarded-For behind a proxy that sets it, else one shared bucket. */
+export function addressOf(request: Request, trust = webConfig().trustForwardedFor): string {
+  if (!trust) return "direct";
+  return (request.headers.get("x-forwarded-for") ?? "").split(",")[0]?.trim() || "direct";
+}
+
+/** True, and counted, while fewer than `limit` such requests came from this address in the last `windowMs`. */
+export function withinLimit(kind: string, address: string, limit: number, windowMs: number, now = Date.now()): boolean {
+  const key = `${kind}:${address}`;
+  const recent = (seen.get(key) ?? []).filter((at) => now - at < windowMs);
+  if (recent.length >= limit) {
+    seen.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  seen.set(key, recent);
+  // Keep the map small: forget addresses not seen for a day.
+  if (seen.size > 10_000) for (const [other, times] of seen) if (times.every((at) => now - at > 86_400_000)) seen.delete(other);
+  return true;
 }

@@ -7,6 +7,7 @@ import { birr, bothCalendars, limitMessage, problemMessage, status } from "./for
 
 // Obviously not a real secret: long enough for the rule, nothing else.
 const SECRET = "s".repeat(32);
+const ALMAZ = { kind: "test", userId: "almaz" } as const;
 
 describe("money and dates on screen", () => {
   it("shows amounts in birr, and a dash rather than a wrong number for anything unreadable", () => {
@@ -170,7 +171,9 @@ describe("the web server's settings", () => {
       mode: "test",
       publicUrl: "http://127.0.0.1:5173",
       secureCookies: false,
+      trustForwardedFor: false,
     });
+    expect(readWebConfig({ SESSION_SECRET: SECRET, TRUST_FORWARDED_FOR: "1" }).trustForwardedFor).toBe(true);
     // Cookies are HTTPS-only when the web app itself is served over HTTPS, whatever address the API has.
     expect(readWebConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://app.example.et", API_URL: "http://api:8080" }).secureCookies).toBe(true);
     expect(readWebConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(false);
@@ -202,7 +205,7 @@ describe("signing in (test mode)", () => {
 
     const withCookie = new Request("http://web/", { headers: { cookie } });
     expect(await currentUser(withCookie)).toBe("almaz");
-    expect(await requireUser(withCookie)).toBe("almaz");
+    expect(await requireUser(withCookie)).toEqual({ kind: "test", userId: "almaz" });
 
     const [name = "", value = ""] = cookie.split("=");
     const edited = `${name}=${value.slice(0, -3)}abc`;
@@ -217,6 +220,60 @@ describe("signing in (test mode)", () => {
     const thrown = await requireUser(new Request("http://web/deals/abc")).catch((response: unknown) => response);
     expect(thrown).toBeInstanceOf(Response);
     expect((thrown as Response).headers.get("location")).toBe("/sign-in?back=%2Fdeals%2Fabc");
+  });
+
+  it("keeps a real session and the trusted device in their own cookies, and shows the number partly hidden", async () => {
+    const { currentCaller, currentUser, signInAccount, trustedDevice, forgetDevice, keepPending, pendingSignIn, phoneLabel } = await import(
+      "./session.server.js"
+    );
+    const accountId = "01900000-0000-7000-8000-000000000000";
+    const signedIn = await signInAccount(
+      new Request("http://web/sign-in/pin"),
+      { accountId, session: "s".repeat(43), device: "d".repeat(43) },
+      "09•• ••• 567",
+      "/deals/new",
+    );
+    expect([signedIn.status, signedIn.headers.get("location")]).toEqual([302, "/deals/new"]);
+    const cookies = signedIn.headers.getSetCookie();
+    expect(cookies).toHaveLength(2);
+    expect(cookies.every((cookie) => /HttpOnly/i.test(cookie))).toBe(true);
+    expect(cookies[1]).toMatch(/^escrow_device=.*Max-Age=15552000/);
+    const cookie = cookies.map((c) => c.split(";")[0]).join("; ");
+    const withCookie = new Request("http://web/", { headers: { cookie } });
+    expect(await currentCaller(withCookie)).toEqual({ kind: "account", userId: accountId, token: "s".repeat(43) });
+    expect(await currentUser(withCookie)).toBe("09•• ••• 567");
+    expect(await trustedDevice(withCookie)).toEqual({ token: "d".repeat(43), label: "09•• ••• 567" });
+    expect(await trustedDevice(new Request("http://web/"))).toBeNull();
+    expect(await forgetDevice()).toMatch(/^escrow_device=; Max-Age=0/);
+    // A sign-in on its way is kept, then forgotten.
+    const kept = (await keepPending(new Request("http://web/"), { challengeId: "c1", label: "09•• ••• 567", phone: "+251911234567" })).split(";")[0] ?? "";
+    expect(await pendingSignIn(new Request("http://web/", { headers: { cookie: kept } }))).toEqual({
+      challengeId: "c1",
+      label: "09•• ••• 567",
+      phone: "+251911234567",
+    });
+    const forgotten = (await keepPending(new Request("http://web/", { headers: { cookie: kept } }), null)).split(";")[0] ?? "";
+    expect(await pendingSignIn(new Request("http://web/", { headers: { cookie: forgotten } }))).toBeNull();
+    expect([phoneLabel("+251911234567"), phoneLabel("+251712345678")]).toEqual(["09•• ••• 567", "07•• ••• 678"]);
+    // Signing in on a device already trusted sets no device cookie; nobody signed in is nobody.
+    const again = await signInAccount(new Request("http://web/"), { accountId, session: "s".repeat(43), device: null }, "09•• ••• 567", "/");
+    expect(again.headers.getSetCookie()).toHaveLength(1);
+    expect([await currentCaller(new Request("http://web/")), await currentUser(new Request("http://web/"))]).toEqual([null, null]);
+    expect(await trustedDevice(new Request("http://web/", { headers: { cookie: "escrow_device=not-signed" } }))).toBeNull();
+    expect(await pendingSignIn(new Request("http://web/"))).toBeNull();
+  });
+
+  it("limits sign-in tries by address, behind a proxy only when told to trust it", async () => {
+    const { addressOf, withinLimit } = await import("./session.server.js");
+    const kind = `test-${Math.random()}`;
+    const from = (forwarded?: string) => new Request("http://web/", { headers: forwarded === undefined ? {} : { "x-forwarded-for": forwarded } });
+    expect(addressOf(from("203.0.113.9, 10.0.0.1"))).toBe("direct");
+    expect([addressOf(from("203.0.113.9, 10.0.0.1"), true), addressOf(from(), true), addressOf(from(" "), true)]).toEqual(["203.0.113.9", "direct", "direct"]);
+    // Addresses not seen for a day are forgotten once many are kept.
+    for (let n = 0; n <= 10_000; n += 1) withinLimit(`many-${kind}`, `a${n}`, 1, 1_000, 0);
+    expect(withinLimit(`many-${kind}`, "a0", 1, 1_000, 2 * 86_400_000)).toBe(true);
+    expect([withinLimit(kind, "a", 2, 1_000, 0), withinLimit(kind, "a", 2, 1_000, 10), withinLimit(kind, "a", 2, 1_000, 20)]).toEqual([true, true, false]);
+    expect([withinLimit(kind, "b", 2, 1_000, 20), withinLimit(kind, "a", 2, 1_000, 1_001)]).toEqual([true, true]);
   });
 
   it("accepts only plain names and follows only same-site paths", async () => {
@@ -287,21 +344,26 @@ describe("calls to the API", () => {
       seen.push({ url, init });
       return Promise.resolve(new Response(JSON.stringify({ id: "d1" }), { status: 201 }));
     });
-    expect(await api("POST", "/v1/deals", { user: "almaz", body: { a: 1 }, idempotencyKey: "k1" })).toEqual({ ok: true, value: { id: "d1" } });
+    expect(await api("POST", "/v1/deals", { user: ALMAZ, body: { a: 1 }, idempotencyKey: "k1" })).toEqual({ ok: true, value: { id: "d1" } });
     expect(seen[0]?.url).toBe("http://127.0.0.1:8080/v1/deals");
     expect(seen[0]?.init.headers).toMatchObject({ "x-test-user": "almaz", "idempotency-key": "k1", "content-type": "application/json" });
     expect(seen[0]?.init.body).toBe('{"a":1}');
+    // A real session goes as a bearer token, never as the test header; signing in sends neither.
+    await api("GET", "/v1/auth/sessions", { user: { kind: "account", userId: "01900000-0000-7000-8000-000000000000", token: "t".repeat(43) } });
+    expect(seen[1]?.init.headers).toEqual({ accept: "application/json", authorization: `Bearer ${"t".repeat(43)}` });
+    await api("POST", "/v1/auth/codes", { body: { phone: "0911" } });
+    expect(seen[2]?.init.headers).toEqual({ accept: "application/json", "content-type": "application/json" });
   });
 
   it("passes on a refusal with its code, and copes with an answer it cannot read or no answer at all", async () => {
     vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify({ code: "OVER_LIMITS", title: "x", reasons: [] }), { status: 422 })));
-    expect(await api("GET", "/v1/deals/x", { user: "almaz" })).toEqual({ ok: false, problem: { code: "OVER_LIMITS", title: "x", reasons: [], status: 422 } });
+    expect(await api("GET", "/v1/deals/x", { user: ALMAZ })).toEqual({ ok: false, problem: { code: "OVER_LIMITS", title: "x", reasons: [], status: 422 } });
     vi.stubGlobal("fetch", () => Promise.resolve(new Response("<html>", { status: 502 })));
-    expect(await api("GET", "/v1/deals/x", { user: "almaz" })).toEqual({
+    expect(await api("GET", "/v1/deals/x", { user: ALMAZ })).toEqual({
       ok: false,
       problem: { status: 502, code: "UNEXPECTED", title: "Something went wrong. Try again." },
     });
     vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
-    expect(await api("GET", "/v1/deals/x", { user: "almaz" })).toMatchObject({ ok: false, problem: { code: "API_UNAVAILABLE", status: 503 } });
+    expect(await api("GET", "/v1/deals/x", { user: ALMAZ })).toMatchObject({ ok: false, problem: { code: "API_UNAVAILABLE", status: 503 } });
   });
 });

@@ -35,8 +35,8 @@ Staff accounts are separate from people's accounts. Sign-in is a passkey, with n
 
 ## 5. Order of work
 
-1. The API: accounts, SMS codes through the simulator, PIN and trusted devices, sessions, and an authenticator that accepts them beside the test one.
-2. Passkeys for people.
-3. The sign-in screens in the web app, step-up on money actions, and staff passkeys in the back office.
+1. The API: accounts, SMS codes through the simulator, PIN and trusted devices, sessions, and an authenticator that accepts them beside the test one (#64, hardened in #65).
+2. The sign-in screens in the web app and step-up on money actions (#66). The web app keeps the session token and the device token in its own HttpOnly cookies and limits sign-in tries by address (ten codes an hour, thirty code or PIN tries in ten minutes): behind a proxy that sets `X-Forwarded-For` itself, `TRUST_FORWARDED_FOR=1` makes the limit per person's address; otherwise all requests share it. Step-up is asked by the API on releasing money (accepting the delivery), getting a handover code and accepting a dispute offer; the web app puts a PIN field in those forms for someone signed in for real.
+3. Passkeys for people, then staff passkeys in the back office. Moved after the screens: passkeys need a browser to test, and the screens make sign-in usable first.
 
 Before live mode, besides the owner items: money routes must ask for step-up (they do not yet), a new device must start a payout waiting period (not yet built), and the web app must keep its limits by address. Live mode stays impossible to configure until then and until gate 3 has passed (ADR 0004).

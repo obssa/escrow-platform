@@ -15,6 +15,7 @@ import { isLang, LANG_NAME, LANGS, langCookie, pickLang } from "./i18n.js";
 import { metaMessages, useLang, useMessages } from "./lang.js";
 import { langOf } from "./lang.server.js";
 import { labelOf, MESSAGES, messagesFor } from "./messages.js";
+import { normalizePhone } from "./phone.js";
 
 /** What the root loader gave, as a page would read it. */
 let routeData: unknown;
@@ -99,6 +100,18 @@ function sampleDeal(): DealView {
     dispute: null,
   };
 }
+
+describe("phone numbers, as the API reads them", () => {
+  it("reads Ethiopian mobile numbers however they are written, and nothing else", () => {
+    expect(["0911 23 45 67", "+251-911-234567", "911234567", "0712345678"].map(normalizePhone)).toEqual([
+      "+251911234567",
+      "+251911234567",
+      "+251911234567",
+      "+251712345678",
+    ]);
+    expect(["0811234567", "abc", ""].map(normalizePhone)).toEqual([null, null, null]);
+  });
+});
 
 describe("choosing the language", () => {
   it("takes the person's own choice, then their browser's first that we have, then English", () => {
