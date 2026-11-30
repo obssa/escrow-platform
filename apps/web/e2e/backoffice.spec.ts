@@ -1,5 +1,5 @@
 import { type Browser, expect, type Page, test } from "@playwright/test";
-import { confirmAndAccept, name, personIn, proposeAsSeller } from "./helpers.js";
+import { chip, confirmAndAccept, name, personIn, proposeAsSeller } from "./helpers.js";
 import { API_URL, BACKOFFICE_URL } from "./stack.js";
 
 /** The back office in a real browser: staff sign in by role and work through the queue (R2 step 8). */
@@ -35,6 +35,8 @@ test("money that could not be used reaches finance's queue, and is marked handle
   const buyer = await personIn(browser, buyerName);
   await buyer.goto(deal);
   await confirmAndAccept(buyer);
+  // Wait until the acceptance has landed before paying through the API.
+  await expect(chip(buyer)).toHaveText("Agreed, waiting for payment");
   const dealId = deal.split("/").pop() ?? "";
   const payment = await (await request.post(`${API_URL}/v1/deals/${dealId}/payments`, { headers: { "x-test-user": buyerName } })).json();
   const paid = await request.post(`${API_URL}/v1/test/payments/${payment.paymentId}/pay-amount`, {
