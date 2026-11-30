@@ -97,6 +97,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     pollEveryRounds: 10,
     signal: stopping.signal,
     onError: (step, error) => report.error(`worker.${step}`, error),
+    // The audit log's newest hash, into the service's own log: kept outside the database, it shows a rewritten chain.
+    onSealed: (head) => report.info("audit_head", { hash: head.hash, seals: head.seals }),
     beforeRound: () => sandbox.pump(ctx),
   });
   report.info("listening", { url, mode: config.mode });

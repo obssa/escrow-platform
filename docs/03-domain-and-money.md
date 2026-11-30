@@ -539,7 +539,7 @@ Two-person approval is impossible while one person runs the platform. Until staf
 - Platform-wide hard caps per deal and per day, set low.
 - Payouts over a threshold wait for a set delay and need your approval with passkey.
 - A "pause all payouts" switch, and automatic pause on any failed ledger check.
-- Every back-office action is in the hash-chained audit log, including your own.
+- Every back-office action is in the hash-chained audit log, including your own. How it is built (#89): the records of who did what (deal, payout, refund, dispute, staff, sign-in and switch events, decisions, handled work) are rows only added; the worker seals each one, once committed, into one chain of hashes in the order it committed (`audit.seal`), and `audit.verify` recomputes the chain against the records as stored, reporting any record changed, deleted, or added behind the seal. A record is sealed only once no older transaction on the database server can still be running, so none is ever passed over; a long transaction elsewhere delays sealing, never breaks it. The application can only ask the database to seal and to check. The chain's newest hash goes into the service's own log after every sealing (`audit_head`): kept outside the database, it shows even a rewrite of the whole chain by the database's owner.
 
 When a second approver exists, two-person approval turns on for large payouts, manual ledger entries, rule set changes and limit overrides. The person who creates an action cannot approve it.
 
