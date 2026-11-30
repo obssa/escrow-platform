@@ -443,7 +443,8 @@ export async function approveChange(
       await record(tx, ctx, member.id, "role_changed", staff.staffId, change.id);
       // No longer an administrator: what they put forward goes with the role (review of #75); no longer an approver: the
       // links they approved go too (review of #78).
-      if (change.from_role === "administrator") await withdrawTheirs(tx, ctx, member.id, staff.staffId);
+      // Still an approver (an administrator moved to finance or compliance): the links they approved stand (review of #80).
+      if (change.from_role === "administrator") await withdrawTheirs(tx, ctx, member.id, staff.staffId, APPROVERS.includes(change.role));
       else if (APPROVERS.includes(change.from_role as StaffRole) && !APPROVERS.includes(change.role)) await revokeApprovedBy(tx, ctx, member.id, staff.staffId);
       return ok({ changeId: change.id, staffId: member.id, role: change.role, linked: false });
     }),
@@ -484,7 +485,7 @@ async function openLink(tx: Queryable, ctx: TeamContext, staffId: string, change
  * already approved but not yet used are revoked; someone invited who never made their passkey is disabled, since they
  * never had access. Returns the people they invited who did make one, for a person to look at (review of #75).
  */
-async function withdrawTheirs(tx: Queryable, ctx: BaseContext, personId: string, by: string): Promise<string[]> {
+async function withdrawTheirs(tx: Queryable, ctx: BaseContext, personId: string, by: string, stillApprover = false): Promise<string[]> {
   const waiting = await tx.query(
     `SELECT ${CHANGE_COLUMNS} FROM app.staff_changes WHERE mode = $1 AND outcome IS NULL AND proposed_by = $2 ORDER BY id FOR UPDATE`,
     [ctx.mode, personId],
@@ -499,11 +500,13 @@ async function withdrawTheirs(tx: Queryable, ctx: BaseContext, personId: string,
   for (const link of links.rows as { staff_id: string; change_id: string }[]) await record(tx, ctx, link.staff_id, "invite_revoked", by, link.change_id);
   const unused = await tx.query(
     `UPDATE app.staff s SET disabled_at = ${TS(3)} WHERE s.created_by = $1 AND s.mode = $2 AND s.disabled_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM app.staff_passkeys p WHERE p.staff_id = s.id) RETURNING s.id`,
+        AND NOT EXISTS (SELECT 1 FROM app.staff_passkeys p WHERE p.staff_id = s.id)
+        AND NOT EXISTS (SELECT 1 FROM app.staff_changes later WHERE later.staff_id = s.id AND later.kind = 'passkey'
+                          AND later.outcome = 'approved' AND later.proposed_by <> $1) RETURNING s.id`,
     [personId, ctx.mode, now],
   );
-  for (const row of unused.rows as { id: string }[]) await record(tx, ctx, row.id, "disabled", by);
-  await revokeApprovedBy(tx, ctx, personId, by);
+  for (const row of unused.rows as { id: string }[]) await disabledAlong(tx, ctx, row.id, by);
+  if (!stillApprover) await revokeApprovedBy(tx, ctx, personId, by);
   const enrolled = await tx.query(
     "SELECT s.id FROM app.staff s WHERE s.created_by = $1 AND s.mode = $2 AND s.disabled_at IS NULL ORDER BY s.created_at, s.id",
     [personId, ctx.mode],
@@ -522,14 +525,30 @@ async function revokeApprovedBy(tx: Queryable, ctx: BaseContext, personId: strin
     [personId, ctx.mode, ctx.now()],
   );
   for (const link of links.rows as { staff_id: string; change_id: string }[]) await record(tx, ctx, link.staff_id, "invite_revoked", by, link.change_id);
-  // Someone they let in who never made a passkey is disabled too: nobody else vetted them (review of #79).
+  // Someone they let in who never made a passkey is disabled too: nobody else vetted them (review of #79). Not when a
+  // later approval by someone else vouches for them now (review of #80).
   const unvetted = await tx.query(
     `UPDATE app.staff s SET disabled_at = ${TS(3)} FROM app.staff_changes c
       WHERE c.staff_id = s.id AND c.kind = 'invite' AND c.decided_by = $1 AND c.mode = $2 AND s.disabled_at IS NULL
-        AND NOT EXISTS (SELECT 1 FROM app.staff_passkeys p WHERE p.staff_id = s.id) RETURNING s.id`,
+        AND NOT EXISTS (SELECT 1 FROM app.staff_passkeys p WHERE p.staff_id = s.id)
+        AND NOT EXISTS (SELECT 1 FROM app.staff_changes later WHERE later.staff_id = s.id AND later.outcome = 'approved'
+                          AND later.decided_by <> $1 AND later.id <> c.id AND later.decided_at >= c.decided_at) RETURNING s.id`,
     [personId, ctx.mode, ctx.now()],
   );
-  for (const row of unvetted.rows as { id: string }[]) await record(tx, ctx, row.id, "disabled", by);
+  for (const row of unvetted.rows as { id: string }[]) await disabledAlong(tx, ctx, row.id, by);
+}
+
+/**
+ * Someone disabled along with whoever let them in: recorded, and every change waiting about them cancelled, as a
+ * disable from the Staff page does (review of #80).
+ */
+async function disabledAlong(tx: Queryable, ctx: BaseContext, staffId: string, by: string): Promise<void> {
+  await record(tx, ctx, staffId, "disabled", by);
+  const about = await tx.query(`SELECT ${CHANGE_COLUMNS} FROM app.staff_changes WHERE mode = $1 AND outcome IS NULL AND staff_id = $2 FOR UPDATE`, [
+    ctx.mode,
+    staffId,
+  ]);
+  for (const change of about.rows as ChangeRow[]) await decide(tx, ctx, change, "cancelled", by, change.staff_id);
 }
 
 /**

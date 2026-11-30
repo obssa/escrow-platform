@@ -685,3 +685,68 @@ describe("review of #79: keys rotate without false alarms, codes bound to their 
     expect((await listTeam(context())).members.find((m) => m.staffId === staffId)?.disabledAt).not.toBeNull();
   });
 });
+
+describe("review of #80: refusing no more than needed", () => {
+  async function approvedInvite(name: string, approver?: Staff) {
+    const admin = await member("administrator");
+    const { changeId, invite } = value(await proposeInvite(context(), admin, { idempotencyKey: key(), name, role: "support" })).response;
+    const by = approver ?? (await member("finance"));
+    const done = value(await approveChange(context(), by, { idempotencyKey: key(), changeId })).response;
+    return { admin, changeId, invite: invite as string, code: done.code as string, staffId: done.staffId };
+  }
+
+  it("refuses plainly a link whose code was made before codes were bound to their link, counting no wrong code", async () => {
+    clock.now += HOUR;
+    const { invite, code, staffId } = await approvedInvite("Old Style Code");
+    await bypass(`UPDATE app.staff_invites SET code_key = NULL WHERE staff_id = '${staffId}'`);
+    expect(failure(await enrolOptions(context(), { invite, code }))).toEqual({ code: "INVITE_INVALID" });
+    const wrong = await db.app.query("SELECT count(*)::int AS n FROM app.staff_events WHERE staff_id = $1 AND event = 'code_wrong'", [staffId]);
+    expect(wrong.rows[0]?.n).toBe(0);
+  });
+
+  it("records wrong codes and the revocation with the change they belong to", async () => {
+    const { invite, staffId, changeId } = await approvedInvite("Traced Codes");
+    for (let n = 0; n < CODE_TRIES; n += 1) await enrolOptions(context(), { invite, code: "AAAAA-AAAAA" });
+    const kept = await db.app.query("SELECT DISTINCT change_id FROM app.staff_events WHERE staff_id = $1 AND event IN ('code_wrong', 'invite_revoked')", [
+      staffId,
+    ]);
+    expect(kept.rows).toEqual([{ change_id: changeId }]);
+  });
+
+  it("keeps someone vetted again by another approver when the first is removed", async () => {
+    const first = await member("finance", "First Approver");
+    const { admin, staffId } = await approvedInvite("Vetted Twice", first);
+    const again = value(await proposePasskey(context(), admin, { idempotencyKey: key(), staffId })).response;
+    const code = value(await approveChange(context(), await member("compliance"), { idempotencyKey: key(), changeId: again.changeId })).response.code as string;
+    value(await disableStaff(context(), await member("administrator"), { idempotencyKey: key(), staffId: first.staffId }));
+    expect((await listTeam(context())).members.find((m) => m.staffId === staffId)?.disabledAt).toBeNull();
+    value(await enrolOptions(context(), { invite: again.invite as string, code }));
+  });
+
+  it("keeps the links an administrator approved when they move to another role that approves", async () => {
+    const approver = await member("administrator", "Moving Admin");
+    const { invite, code, staffId } = await approvedInvite("Kept Link", approver);
+    const move = value(await proposeRole(context(), await member("administrator"), { idempotencyKey: key(), staffId: approver.staffId, role: "finance" }))
+      .response.changeId;
+    value(await approveChange(context(), await member("compliance"), { idempotencyKey: key(), changeId: move }));
+    value(await enrolOptions(context(), { invite, code }));
+    expect((await listTeam(context())).members.find((m) => m.staffId === staffId)?.disabledAt).toBeNull();
+  });
+
+  it("cancels what waits about someone disabled along with whoever let them in", async () => {
+    const approver = await member("finance", "Removed With Them");
+    const { admin, staffId } = await approvedInvite("Disabled Along", approver);
+    const waiting = value(await proposeRole(context(), admin, { idempotencyKey: key(), staffId, role: "compliance" })).response.changeId;
+    value(await disableStaff(context(), await member("administrator"), { idempotencyKey: key(), staffId: approver.staffId }));
+    expect(await events(waiting)).toEqual(["change_proposed", "change_cancelled"]);
+  });
+
+  it("counts only this mode's links for people still on the staff", async () => {
+    const { staffId } = await approvedInvite("Live Elsewhere");
+    await bypass(`UPDATE app.staff_invites SET code_key = 'ffffffffffffffff' WHERE staff_id = '${staffId}'`);
+    const before = await linksOnOtherKeys(context());
+    expect(await linksOnOtherKeys({ ...context(), mode: "live" })).toBe(0);
+    await db.owner.query("UPDATE app.staff SET disabled_at = now() WHERE id = $1", [staffId]);
+    expect(await linksOnOtherKeys(context())).toBe(before - 1);
+  });
+});
