@@ -178,7 +178,11 @@ describe("the web server's settings", () => {
     expect(readWebConfig({ SESSION_SECRET: SECRET, API_CLIENT_SECRET: "c".repeat(32) }).apiClientSecret).toBe("c".repeat(32));
     expect(() => readWebConfig({ SESSION_SECRET: SECRET, API_CLIENT_SECRET: "short" })).toThrow("API_CLIENT_SECRET");
     // Cookies are HTTPS-only when the web app itself is served over HTTPS, whatever address the API has.
-    expect(readWebConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://app.example.et", API_URL: "http://api:8080" }).secureCookies).toBe(true);
+    const deployed = { SESSION_SECRET: SECRET, PUBLIC_URL: "https://app.example.et", TRUST_FORWARDED_FOR: "1", API_CLIENT_SECRET: "c".repeat(32) };
+    expect(readWebConfig({ ...deployed, API_URL: "http://api:8080" }).secureCookies).toBe(true);
+    // Deployed (HTTPS) without both limit settings, one person could stop everyone signing in: it does not start.
+    expect(() => readWebConfig({ ...deployed, TRUST_FORWARDED_FOR: "0" })).toThrow("TRUST_FORWARDED_FOR");
+    expect(() => readWebConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://app.example.et", TRUST_FORWARDED_FOR: "1" })).toThrow("API_CLIENT_SECRET");
     expect(readWebConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(false);
     for (const bad of ["app.example.et", "https://app.example.et/", "https://app.example.et/x", "ftp://app.example.et", "https://exa mple"])
       expect(() => readWebConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: bad })).toThrow("PUBLIC_URL");

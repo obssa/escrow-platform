@@ -852,6 +852,25 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
     for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1)
       expect((await fromWeb({ "x-escrow-client": "x".repeat(32), "x-client-address": `203.0.113.${100 + n}` })).statusCode).toBe(202);
     expect((await fromWeb({ "x-client-address": "203.0.113.120" })).statusCode).toBe(429);
+    // A secret of another length, or with bytes outside ASCII, is only wrong: never an error, never a hint.
+    for (const wrong of ["short", "w".repeat(31) + "é", "w".repeat(64)]) expect((await fromWeb({ "x-escrow-client": wrong })).statusCode).toBe(429);
+    // With the secret, an address that is not one names nobody: the web app limits that request itself.
+    resetAddressLimits();
+    for (let n = 0; n <= ADDRESS_LIMITS.codesPerHour; n += 1)
+      expect((await fromWeb({ "x-escrow-client": secret, "x-client-address": "nonsense" })).statusCode).toBe(202);
+
+    // Behind a load balancer that adds the port, a new connection is not a new person.
+    resetAddressLimits();
+    const balanced = buildServer({ ctx: context(), auth: testAuthenticator(), trustProxy: ["127.0.0.1"] });
+    const withPort = (port: number) =>
+      balanced.inject({
+        method: "POST",
+        url: "/v1/auth/codes",
+        headers: { "content-type": "application/json", "x-forwarded-for": `203.0.113.77:${port}` },
+        payload: JSON.stringify({ phone: number() }),
+      });
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1) expect((await withPort(40_000 + n)).statusCode).toBe(202);
+    expect((await withPort(50_000)).statusCode).toBe(429);
 
     resetAddressLimits();
     for (let n = 0; n < ADDRESS_LIMITS.triesPerTenMinutes; n += 1) await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } });

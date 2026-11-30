@@ -28,6 +28,8 @@ export async function api<T>(
       method,
       headers,
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      // Never followed: the headers (a secret, a session) must go to the API and nowhere else.
+      redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
