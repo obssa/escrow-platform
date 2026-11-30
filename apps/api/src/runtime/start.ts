@@ -84,6 +84,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     onError: (error) => report.error("request", error),
     trustProxy: config.trustProxy,
     ...(config.apiClientSecret === null ? {} : { webClientSecret: config.apiClientSecret }),
+    ...(config.staffClientSecret === null ? {} : { officeClientSecret: config.staffClientSecret }),
   });
   const url = await app.listen({ host: config.host, port: config.port });
 

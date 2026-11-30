@@ -1048,3 +1048,58 @@ describe("managing staff over HTTP (docs/04: staff roles and second-person appro
     expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite } })).body.code).toBe("INVITE_INVALID");
   });
 });
+
+describe("review of #74: staff routes answer only the back office, which names each person's address", () => {
+  it("refuses staff routes to anyone not showing the back office's secret, once it is set", async () => {
+    const office = "o".repeat(32);
+    const reported: unknown[] = [];
+    const guarded = buildServer({ ctx: context(), auth: testAuthenticator(), officeClientSecret: office, onError: (error) => reported.push(error) });
+    const send = (method: "GET" | "POST", url: string, headers: Record<string, string>, body?: unknown) =>
+      guarded.inject({
+        method,
+        url,
+        headers: { ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers },
+        ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+      });
+    const code = (response: { body: string }) => JSON.parse(response.body).code as string;
+    // Without the secret, nothing staff answers: not the work queue, not sign-in, not an invitation.
+    expect(code(await send("GET", "/v1/staff/work", { "x-test-staff": "f_1:finance" }))).toBe("BACK_OFFICE_ONLY");
+    expect(code(await send("POST", "/v1/staff-auth/options", {}))).toBe("BACK_OFFICE_ONLY");
+    expect(code(await send("POST", "/v1/staff-auth/invites/options", {}, { invite: "x".repeat(43) }))).toBe("BACK_OFFICE_ONLY");
+    // The wrong secret is a set-up mistake, said loudly.
+    const wrong = await send("GET", "/v1/staff/work", { "x-test-staff": "f_1:finance", "x-escrow-office": "x".repeat(32) });
+    expect([wrong.statusCode, code(wrong)]).toEqual([503, "MISCONFIGURED"]);
+    expect(reported.length).toBeLessThanOrEqual(1);
+    // With it, staff routes work; customer routes never needed it.
+    expect((await send("GET", "/v1/staff/work", { "x-test-staff": "f_1:finance", "x-escrow-office": office })).statusCode).toBe(200);
+    expect((await send("GET", "/healthz", {})).statusCode).toBe(200);
+    expect((await send("POST", "/v1/auth/codes", {}, { phone: "0911000000" })).statusCode).not.toBe(403);
+    // An API without the secret answers staff routes as before (test mode only; live mode will require it).
+    const open = buildServer({ ctx: context(), auth: testAuthenticator() });
+    expect((await open.inject({ method: "GET", url: "/v1/staff/work", headers: { "x-test-staff": "f_1:finance" } })).statusCode).toBe(200);
+  });
+
+  it("counts each staff member's address, and opening an invitation never uses up the tries at signing in", async () => {
+    const office = "o".repeat(32);
+    const guarded = buildServer({ ctx: context(), auth: testAuthenticator(), officeClientSecret: office });
+    const from = (address: string | null, url: string, body?: unknown) =>
+      guarded.inject({
+        method: "POST",
+        url,
+        headers: { "content-type": "application/json", "x-escrow-office": office, ...(address === null ? {} : { "x-client-address": address }) },
+        payload: JSON.stringify(body ?? {}),
+      });
+    resetAddressLimits();
+    // Link previews and page loads: many, from one address, and refused only after twice the allowance of tries.
+    for (let n = 0; n < ADDRESS_LIMITS.triesPerTenMinutes + 5; n += 1)
+      expect((await from("198.51.100.7", "/v1/staff-auth/invites/options", { invite: "x".repeat(43) })).statusCode).toBe(410);
+    const signIn = await from("198.51.100.7", "/v1/staff-auth/sign-in", { challengeId: "019a0000-0000-7000-8000-000000000000", response: { id: "x" } });
+    expect(signIn.statusCode).not.toBe(429);
+    for (let n = ADDRESS_LIMITS.triesPerTenMinutes + 5; n < ADDRESS_LIMITS.triesPerTenMinutes * 2; n += 1)
+      await from("198.51.100.7", "/v1/staff-auth/invites/options", { invite: "x".repeat(43) });
+    expect((await from("198.51.100.7", "/v1/staff-auth/invites/options", { invite: "x".repeat(43) })).statusCode).toBe(429);
+    // Someone else, behind the same back office, is counted apart.
+    expect((await from("198.51.100.8", "/v1/staff-auth/invites/options", { invite: "x".repeat(43) })).statusCode).toBe(410);
+    resetAddressLimits();
+  });
+});

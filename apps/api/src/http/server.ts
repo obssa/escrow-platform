@@ -578,7 +578,9 @@ export const routes: readonly Route[] = [
     access: "public",
     body: staffInviteBody,
     handle: async (call) => {
-      tryFrom(call);
+      // Opening the page is not a try at signing in: it counts with challenges, so link previews and page loads never
+      // lock staff out of signing in (review of #74). Guessing an invitation is hopeless: 32 random bytes.
+      optionsFrom(call);
       return plain((await enrolOptions(call.ctx, call.body as z.infer<typeof staffInviteBody>)) as unknown as Result<Json, Failure>);
     },
   },
@@ -603,8 +605,7 @@ export const routes: readonly Route[] = [
     summary: "A challenge for a staff member to sign in with their passkey.",
     access: "public",
     handle: async (call) => {
-      if (call.address !== null && !withinLimit("options", call.address, ADDRESS_LIMITS.triesPerTenMinutes * 2, 10 * 60_000))
-        throw new Refusal("TOO_MANY_REQUESTS");
+      optionsFrom(call);
       return { status: 200, body: (await staffSignInOptions(call.ctx)) as unknown as Json };
     },
   },
@@ -952,27 +953,71 @@ const HOUR_MS = 3_600_000;
  */
 let mismatchReportedAt = Number.NEGATIVE_INFINITY;
 
-function callerAddress(request: FastifyRequest, headers: RequestHeaders, webClient: string | undefined, report: (error: unknown) => void): string | null {
-  const presented = headers["x-escrow-client"];
-  if (presented !== undefined) {
-    // Compared as digests: always 32 bytes, so nothing about the secret's length shows and no input can throw.
-    const digest = (value: string) => createHash("sha256").update(value).digest();
-    if (webClient !== undefined && timingSafeEqual(digest(presented), digest(webClient))) return plainAddress(headers["x-client-address"] ?? "");
-    // A secret that does not match (or none set here) is a set-up mistake, never quietly one shared limit: the request is
-    // refused, and the first such refusal is reported, so the mistake shows at the first sign-in.
-    if (Date.now() - mismatchReportedAt > 3_600_000) {
-      mismatchReportedAt = Date.now();
-      report(new Error("API_CLIENT_SECRET: a caller sent a client secret this API does not accept; set the same value in the web app and the API"));
-    }
-    throw new Refusal("MISCONFIGURED");
+/** The secrets the API's own clients show (API_CLIENT_SECRET for the web app, STAFF_CLIENT_SECRET for the back office). */
+export interface Clients {
+  readonly web?: string | undefined;
+  readonly office?: string | undefined;
+}
+
+/** Compared as digests: always 32 bytes, so nothing about the secret's length shows and no input can throw. */
+function sameSecret(presented: string | undefined, secret: string | undefined): boolean {
+  if (presented === undefined || secret === undefined) return false;
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(digest(presented), digest(secret));
+}
+
+/**
+ * A secret shown that does not match (or none set here) is a set-up mistake, never quietly one shared limit: the request
+ * is refused, and the first such refusal in an hour is reported, so the mistake shows at the first sign-in.
+ */
+function misconfigured(setting: string, report: (error: unknown) => void): never {
+  if (Date.now() - mismatchReportedAt > 3_600_000) {
+    mismatchReportedAt = Date.now();
+    report(new Error(`${setting}: a caller sent a client secret this API does not accept; set the same value in that app and the API`));
   }
+  throw new Refusal("MISCONFIGURED");
+}
+
+function callerAddress(request: FastifyRequest, headers: RequestHeaders, clients: Clients, report: (error: unknown) => void): string | null {
   // A proxy's entry may carry a port ("203.0.113.9:51234"): without the port, or else the socket's own address.
-  return plainAddress(request.ip) ?? plainAddress(request.socket.remoteAddress ?? "") ?? "unknown";
+  const own = plainAddress(request.ip) ?? plainAddress(request.socket.remoteAddress ?? "") ?? "unknown";
+  const web = headers["x-escrow-client"];
+  if (web !== undefined) {
+    if (sameSecret(web, clients.web)) return plainAddress(headers["x-client-address"] ?? "");
+    misconfigured("API_CLIENT_SECRET", report);
+  }
+  // The back office names the staff member's address when it knows it; it keeps no limits of its own, so when it does
+  // not, its own address is counted (review of #74).
+  const office = headers["x-escrow-office"];
+  if (office !== undefined) {
+    if (sameSecret(office, clients.office)) return plainAddress(headers["x-client-address"] ?? "") ?? own;
+    misconfigured("STAFF_CLIENT_SECRET", report);
+  }
+  return own;
+}
+
+/**
+ * Staff sign-in and every staff route answer only the back office (review of #74; docs/04: the back office is reached
+ * only through the private network). It proves itself with STAFF_CLIENT_SECRET, so a staff token or an invitation
+ * taken elsewhere is worth nothing from the internet. Required in live mode; in test mode, once the secret is set.
+ */
+function backOfficeOnly(route: Route, mode: string, clients: Clients, headers: RequestHeaders, report: (error: unknown) => void): void {
+  const forStaff = route.access === "staff" || route.path.startsWith("/v1/staff-auth/");
+  if (!forStaff || (clients.office === undefined && mode !== "live") || sameSecret(headers["x-escrow-office"], clients.office)) return;
+  // A secret shown that does not match is the back office set up wrongly; none at all is someone else.
+  if (headers["x-escrow-office"] !== undefined) misconfigured("STAFF_CLIENT_SECRET", report);
+  throw new Refusal("BACK_OFFICE_ONLY");
 }
 
 /** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */
 function tryFrom(call: Call): void {
   if (call.address !== null && !withinLimit("try", call.address, ADDRESS_LIMITS.triesPerTenMinutes, 10 * 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
+}
+
+/** Counts a challenge or a page asked for, apart from tries, with twice their allowance. */
+function optionsFrom(call: Call): void {
+  if (call.address !== null && !withinLimit("options", call.address, ADDRESS_LIMITS.triesPerTenMinutes * 2, 10 * 60_000))
+    throw new Refusal("TOO_MANY_REQUESTS");
 }
 
 /** The session of a person signed in for real. The test-mode header has none, so session routes refuse it. */
@@ -987,10 +1032,11 @@ async function callFor(
   ctx: ServerContext,
   auth: Authenticator,
   request: FastifyRequest,
-  webClient: string | undefined,
+  clients: Clients,
   report: (error: unknown) => void,
 ): Promise<Call> {
   const headers = headersOf(request);
+  backOfficeOnly(route, ctx.mode, clients, headers, report);
   let actor = NOBODY;
   let staff = NO_STAFF;
   if (route.access === "user") {
@@ -1026,7 +1072,7 @@ async function callFor(
     idempotencyKey,
     actor,
     staff,
-    address: callerAddress(request, headers, webClient, report),
+    address: callerAddress(request, headers, clients, report),
   };
 }
 
@@ -1097,6 +1143,8 @@ export interface ServerOptions {
   readonly trustProxy?: readonly string[];
   /** The secret the web app shows to name the person's address (API_CLIENT_SECRET). Unset: nobody can. */
   readonly webClientSecret?: string;
+  /** The secret the back office shows (STAFF_CLIENT_SECRET). Set: staff routes answer nothing else. Live mode needs it. */
+  readonly officeClientSecret?: string;
 }
 
 const BODY_LIMIT = 64 * 1024;
@@ -1155,7 +1203,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       method: route.method,
       url: route.path,
       handler: async (request, reply) => {
-        const response = await route.handle(await callFor(route, ctx, auth, request, options.webClientSecret, (error) => options.onError?.(error)));
+        const response = await route.handle(
+          await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) => options.onError?.(error)),
+        );
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
         return reply.code(response.status).send(response.body);
       },

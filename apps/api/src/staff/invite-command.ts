@@ -44,7 +44,8 @@ export async function inviteCommand(
       return 2;
     }
     print(`Invited ${args.name.trim()} as ${role}. This link works once, for ${STAFF_LIMITS.inviteHours} hours:`);
-    print(`${config.value.staffPasskeyOrigin}/enrol?invite=${made.value.invite}`);
+    // In the fragment, which browsers never send to a server: the invitation is in no request line and no access log.
+    print(`${config.value.staffPasskeyOrigin}/enrol#invite=${made.value.invite}`);
     return 0;
   } finally {
     await pool.end();

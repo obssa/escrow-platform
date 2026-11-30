@@ -7,6 +7,8 @@ import {
   DECISION_REASONS,
   decidingChoice,
   decidingText,
+  inviteFromHash,
+  inviteLink,
   isRole,
   isStaffId,
   MAY,
@@ -51,6 +53,15 @@ describe("what the pages offer matches what the API allows", () => {
     expect(pageFor("finance", { dealId: "d1", disputeId: "x1" })).toBe("/deals/d1");
     expect(pageFor("identity_reviewer", { dealId: "d1" })).toBeNull();
     expect(pageFor("finance", { rowId: "r1" })).toBeNull();
+    // The invitation rides in the fragment, never in a request line.
+    expect(inviteLink("https://office.example", "abc_DEF-123")).toBe("https://office.example/enrol#invite=abc_DEF-123");
+    const token = "a".repeat(43);
+    expect([inviteFromHash(`#invite=${token}`), inviteFromHash(`invite=${token}`), inviteFromHash("#invite=short"), inviteFromHash("")]).toEqual([
+      token,
+      token,
+      null,
+      null,
+    ]);
     // A change to staff access opens the staff page, for the roles that approve.
     expect([pageFor("compliance", { changeId: "c1" }), pageFor("support", { changeId: "c1" })]).toEqual(["/team", null]);
     expect(subjects({ changeId: "c1" })).toEqual([{ label: "Staff change", id: "c1" }]);
@@ -126,6 +137,8 @@ describe("the back office's settings", () => {
       mode: "test",
       publicUrl: "http://localhost:5174",
       secureCookies: false,
+      staffClientSecret: null,
+      trustForwardedFor: false,
     });
     // Cookies are HTTPS-only when the back office itself is served over HTTPS, whatever address the API has.
     expect(readConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://office.example.et", API_URL: "http://api:8080" }).secureCookies).toBe(true);
@@ -331,5 +344,64 @@ describe("signing in with a passkey", () => {
     const out = await signOut(new Request("http://bo/sign-out", { headers: { cookie: await cookieFor(TOKEN) } }));
     expect(out.headers.get("set-cookie")).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/i);
     expect(calls.map((call) => [call.url, call.headers["authorization"]])).toEqual([["http://127.0.0.1:8080/v1/staff-auth/sign-out", `Bearer ${TOKEN}`]]);
+  });
+
+  it("does not pretend to sign out when the API did not end the session, and ends an old session on signing in again", async () => {
+    const { signOut, signInWithSession } = await import("./session.server.js");
+    const cookie = await cookieFor(TOKEN);
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
+    const thrown = await signOut(new Request("http://bo/sign-out", { headers: { cookie } })).catch((error: unknown) => error);
+    expect((thrown as Response).status).toBe(503);
+    // The API had ended it already: signed out here too.
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify({ code: "UNAUTHENTICATED", title: "Sign-in is required" }), { status: 401 })));
+    expect((await signOut(new Request("http://bo/sign-out", { headers: { cookie } }))).headers.get("location")).toBe("/sign-in");
+    // Signing in again in the same browser ends the session before.
+    const calls = apiAnswering(new Response("{}", { status: 200 }));
+    const NEXT = "n".repeat(43);
+    await signInWithSession(new Request("http://bo/sign-in", { headers: { cookie } }), NEXT, "/");
+    expect(calls.map((call) => [call.url, call.headers["authorization"]])).toEqual([["http://127.0.0.1:8080/v1/staff-auth/sign-out", `Bearer ${TOKEN}`]]);
+  });
+});
+
+describe("review of #74: the back office proves itself to the API and names the staff member's address", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it("reads its secret and whether to believe the proxy's address", () => {
+    expect(readConfig({ SESSION_SECRET: SECRET, STAFF_CLIENT_SECRET: "o".repeat(32), TRUST_FORWARDED_FOR: "1" })).toMatchObject({
+      staffClientSecret: "o".repeat(32),
+      trustForwardedFor: true,
+    });
+    expect(() => readConfig({ SESSION_SECRET: SECRET, STAFF_CLIENT_SECRET: "short" })).toThrow("STAFF_CLIENT_SECRET");
+    expect(() => readConfig({ SESSION_SECRET: SECRET, TRUST_FORWARDED_FOR: "yes" })).toThrow("TRUST_FORWARDED_FOR");
+  });
+
+  it("takes the address the proxy added, last, and only when told to", async () => {
+    const { addressOf } = await import("./api.server.js");
+    const behind = new Request("http://bo/", { headers: { "x-forwarded-for": "6.6.6.6, 198.51.100.9" } });
+    expect([addressOf(behind, true), addressOf(behind, false)]).toEqual(["198.51.100.9", null]);
+    expect(addressOf(new Request("http://bo/", { headers: { "x-forwarded-for": "not-an-address" } }), true)).toBeNull();
+    expect(addressOf(new Request("http://bo/"), true)).toBeNull();
+  });
+
+  it("shows its secret on every call, and the address where signing in is counted", async () => {
+    vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("STAFF_CLIENT_SECRET", "o".repeat(32));
+    vi.stubEnv("TRUST_FORWARDED_FOR", "1");
+    vi.resetModules();
+    const { api: fresh } = await import("./api.server.js");
+    const calls: Record<string, string>[] = [];
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      calls.push(init.headers as Record<string, string>);
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+    await fresh("POST", "/v1/staff-auth/options", null, { from: new Request("http://bo/", { headers: { "x-forwarded-for": "198.51.100.9" } }) });
+    await fresh("GET", "/v1/staff/work", { staffId: "f_1", role: "finance", name: null });
+    expect(calls[0]).toMatchObject({ "x-escrow-office": "o".repeat(32), "x-client-address": "198.51.100.9" });
+    expect(calls[1]).toMatchObject({ "x-escrow-office": "o".repeat(32) });
+    expect(calls[1]?.["x-client-address"]).toBeUndefined();
   });
 });

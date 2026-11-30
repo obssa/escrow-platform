@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import pg from "pg";
 import { chip, confirmAndAccept, name, paidDeal, personIn, proposeAsSeller } from "./helpers.js";
-import { API_URL, BACKOFFICE_URL, WEB_URL } from "./stack.js";
+import { API_URL, BACKOFFICE_URL, OFFICE_SECRET, WEB_URL } from "./stack.js";
 
 /** The back office in a real browser: staff sign in by role, work through the queue, and use the case tools (R2 step 8). */
 
@@ -77,7 +77,12 @@ test("money that could not be used reaches finance's queue, and is marked handle
 
   // Support does not handle money: the item is not in its queue. Read from the API, with the whole queue in view, so
   // an item beyond the first page cannot make this pass.
-  const supportQueue = await (await request.get(`${API_URL}/v1/staff/work`, { headers: { "x-test-staff": `${name("support")}:support` } })).json();
+  // Straight to the API, staff routes answer only the back office's secret.
+  const outside = await request.get(`${API_URL}/v1/staff/work`, { headers: { "x-test-staff": `${name("support")}:support` } });
+  expect([outside.status(), (await outside.json()).code]).toEqual([403, "BACK_OFFICE_ONLY"]);
+  const supportQueue = await (
+    await request.get(`${API_URL}/v1/staff/work`, { headers: { "x-test-staff": `${name("support")}:support`, "x-escrow-office": OFFICE_SECRET } })
+  ).json();
   expect(supportQueue.open).toBe(supportQueue.items.length);
   expect(supportQueue.items.filter((item: { topic: string }) => item.topic === "payment.unmatched")).toEqual([]);
 
@@ -239,7 +244,7 @@ test("finance pauses every payout and allows them again; support sees the switch
   } finally {
     // Never leave the shared stack paused for the tests after this one.
     const allowed = await request.put(`${API_URL}/v1/staff/switches/payouts-paused`, {
-      headers: { "x-test-staff": "e2e_cleanup:finance", "idempotency-key": randomUUID(), "content-type": "application/json" },
+      headers: { "x-test-staff": "e2e_cleanup:finance", "x-escrow-office": OFFICE_SECRET, "idempotency-key": randomUUID(), "content-type": "application/json" },
       data: { paused: false },
     });
     expect(allowed.status()).toBe(200);
@@ -267,8 +272,13 @@ test("a staff member makes their passkey on a one-time invitation, then signs in
     },
   });
 
-  await page.goto(`${BACKOFFICE_URL}/enrol?invite=${invite}`);
+  // No request the browser makes ever carries the invitation in its address, so no access log can hold it.
+  const urls: string[] = [];
+  page.on("request", (sent) => urls.push(sent.url()));
+  await page.goto(`${BACKOFFICE_URL}/enrol#invite=${invite}`);
   await expect(page.getByRole("heading", { name: "Hana Tesfaye · Finance" })).toBeVisible();
+  // It is dropped from the address bar once read.
+  expect(page.url()).toBe(`${BACKOFFICE_URL}/enrol`);
   await page.getByRole("button", { name: "Make my passkey" }).click();
   await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
   await expect(page.getByText("Hana Tesfaye · Finance")).toBeVisible();
@@ -276,8 +286,13 @@ test("a staff member makes their passkey on a one-time invitation, then signs in
   await expect(page.getByRole("link", { name: "Payouts" })).toBeVisible();
 
   // The invitation works once.
-  await page.goto(`${BACKOFFICE_URL}/enrol?invite=${invite}`);
+  await page.goto(`${BACKOFFICE_URL}/enrol#invite=${invite}`);
   await expect(page.getByRole("alert")).toContainText("That invitation was used");
+  expect(urls.length).toBeGreaterThan(3);
+  expect(urls.filter((url) => url.includes(invite))).toEqual([]);
+  // A link cut short says so.
+  await page.goto(`${BACKOFFICE_URL}/enrol`);
+  await expect(page.getByRole("alert")).toContainText("This link is not complete");
 
   await page.goto(`${BACKOFFICE_URL}/`);
   await page.getByRole("button", { name: "Sign out" }).click();
@@ -295,7 +310,7 @@ test("an administrator invites someone, a second person approves, and they are d
   await admin.getByLabel("Their role").selectOption({ value: "support" });
   await admin.getByRole("button", { name: "Put forward" }).click();
   const link = await admin.getByLabel("Give it to them yourself, in person or by a private message").inputValue();
-  expect(link).toContain(`${BACKOFFICE_URL}/enrol`);
+  expect(link).toMatch(new RegExp(`^${BACKOFFICE_URL}/enrol#invite=[A-Za-z0-9_-]{43}$`));
   // Whoever put it forward cannot approve it: only withdraw it.
   const mine = admin.locator("tr", { hasText: `Invite ${who}` });
   await expect(mine.getByRole("button", { name: "Withdraw" })).toBeVisible();

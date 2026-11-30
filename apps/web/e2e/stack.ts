@@ -15,6 +15,8 @@ export const API_URL = `http://127.0.0.1:${API_PORT}`;
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
 export const BACKOFFICE_PORT = 13_100;
 export const BACKOFFICE_URL = `http://localhost:${BACKOFFICE_PORT}`;
+/** The back office's secret: with it set, the API's staff routes answer only the back office (review of #74). */
+export const OFFICE_SECRET = "o".repeat(32);
 
 const root = (path: string): string => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 
@@ -64,6 +66,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     PORT: String(API_PORT),
     PASSKEY_ORIGIN: WEB_URL,
     STAFF_PASSKEY_ORIGIN: BACKOFFICE_URL,
+    STAFF_CLIENT_SECRET: OFFICE_SECRET,
     MODE: "test",
     WORKER_INTERVAL_MS: "100",
   });
@@ -90,6 +93,7 @@ export default async function setup(): Promise<() => Promise<void>> {
       API_URL,
       PUBLIC_URL: BACKOFFICE_URL,
       SESSION_SECRET: "s".repeat(32),
+      STAFF_CLIENT_SECRET: OFFICE_SECRET,
       NODE_ENV: "production",
     },
   );
