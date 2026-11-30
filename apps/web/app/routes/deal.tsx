@@ -10,6 +10,8 @@ import {
   DISPUTE_TERMS_LABEL,
   disputeReasonLabel,
   outcomeText,
+  type PayoutView,
+  payoutNote,
   plainWords,
   stepOf,
   steps,
@@ -343,6 +345,9 @@ export default function DealPage() {
           <Next deal={deal} now={now} />
         </div>
       </section>
+
+      {/* The seller's own payout: paid, on its way, or why it waits (docs/04, threat 3). */}
+      {deal.payout !== null ? <PayoutStatus payout={deal.payout} now={now} /> : null}
 
       {/* Money this deal could not use (a second or wrong payment) is going back, even while the deal goes on. */}
       {deal.moneyBack !== null && !ended ? (
@@ -941,6 +946,18 @@ function DisputeCard({
           </button>
         </Form>
       ) : null}
+    </section>
+  );
+}
+
+function PayoutStatus({ payout, now }: { readonly payout: PayoutView; readonly now: number }) {
+  const t = useMessages().deal.payout;
+  const note = payoutNote(payout, now);
+  return (
+    <section className="card" aria-labelledby="payout-heading" data-payout={note.key}>
+      <h2 id="payout-heading">{t.heading}</h2>
+      <p className="amount">{birr(payout.amount)}</p>
+      <p>{"at" in note ? <Fill text={t[note.key]} at={note.at} /> : t[note.key]}</p>
     </section>
   );
 }

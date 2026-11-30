@@ -40,6 +40,7 @@ import {
 import type { Queryable } from "@escrow/ledger";
 import { type Pool, transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, type Json } from "../platform/idempotency.js";
+import { payeeHeldUntil } from "./payee-hold.js";
 import { canonicalTerms, fingerprint, price as priceOf, type Terms, termsProblems } from "./terms.js";
 
 /**
@@ -138,6 +139,17 @@ export type DealView = {
    * use it), in total, and whether all of it has been returned. Null when there is none.
    */
   readonly moneyBack: { readonly amount: MoneyView; readonly returned: boolean } | null;
+  /**
+   * For the seller only: their payout for this deal, if the money was released. `notBefore` is when it may go at the
+   * earliest; `newDeviceUntil`, when read with getDeal, is until when nothing goes out because a device was trusted or a
+   * passkey added on their account lately (docs/04, threat 3). Null for the buyer, and before any release.
+   */
+  readonly payout: {
+    readonly state: string;
+    readonly amount: MoneyView;
+    readonly notBefore: number;
+    readonly newDeviceUntil: number | null;
+  } | null;
   /** The deal's latest dispute, if it has one: what it is about, under which version of the terms, and in whose words. */
   readonly dispute: {
     readonly id: string;
@@ -269,6 +281,14 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     [deal.id],
   );
   const moneyBack = back.rows[0] as { amount: string; refunds: number; returned: boolean | null };
+  // The seller's own payout: what they are owed is theirs to see; the buyer is told only that the money was released.
+  const payouts =
+    yourSide === "seller"
+      ? await tx.query(`SELECT state, amount::text AS amount, ${MS("not_before")} AS not_before FROM app.payouts WHERE deal_id = $1 ORDER BY id DESC LIMIT 1`, [
+          deal.id,
+        ])
+      : { rows: [] };
+  const payout = payouts.rows[0] as { state: string; amount: string; not_before: string } | undefined;
   const offers =
     dispute === undefined
       ? { rows: [] }
@@ -318,6 +338,10 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     holding: holding === undefined ? null : { id: holding.id, state: holding.state, amount: { amount: holding.amount, currency: holding.currency } },
     cancelRequest: request === undefined ? null : { id: request.id, askedBy: request.asked_by, askedAt: Number(request.asked_at) },
     moneyBack: moneyBack.refunds === 0 ? null : { amount: { amount: moneyBack.amount, currency: "ETB" }, returned: moneyBack.returned === true },
+    payout:
+      payout === undefined
+        ? null
+        : { state: payout.state, amount: { amount: payout.amount, currency: "ETB" }, notBefore: Number(payout.not_before), newDeviceUntil: null },
     dispute:
       dispute === undefined
         ? null
@@ -789,7 +813,12 @@ export async function getDeal(ctx: Context, actor: Actor, dealId: string): Promi
   const deal = await loadDeal(ctx.pool, ctx, dealId, false);
   const side = deal === null ? null : sideOf(deal, actor);
   if (deal === null || side === null) return err({ code: "NOT_FOUND" });
-  return ok(await view(ctx.pool, deal, side));
+  const seen = await view(ctx.pool, deal, side);
+  // A payout not yet sent: whether, and until when, it waits after a new device on the seller's own account.
+  if (seen.payout === null || seen.payout.state === "CONFIRMED") return ok(seen);
+  const held = await payeeHeldUntil(ctx, deal.seller_id);
+  const until = held.until > ctx.now() && held.reason === null ? held.until : null;
+  return ok({ ...seen, payout: { ...seen.payout, newDeviceUntil: until } });
 }
 
 export type AgreementRecord = {

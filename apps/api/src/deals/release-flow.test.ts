@@ -768,3 +768,32 @@ describe("review of #84: a changed account never leaves a payout stuck", () => {
     expect(await payoutRow(payoutId)).toMatchObject({ attention: "AMOUNT_MISMATCH" });
   });
 });
+
+describe("the seller sees their payout on the deal, and why it waits", () => {
+  it("shows the seller their payout, and the buyer only that the money was released", async () => {
+    const { deal, buyer, seller, payoutId } = await released();
+    const theirs = value(await getDeal(context(), { userId: seller }, deal.id)).payout;
+    expect(theirs).toMatchObject({ state: "QUEUED", newDeviceUntil: null });
+    expect(value(await getDeal(context(), { userId: buyer }, deal.id)).payout).toBeNull();
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    expect(value(await getDeal(context(), { userId: seller }, deal.id)).payout).toMatchObject({ state: "SUBMITTED" });
+  });
+
+  it("says until when it waits after a new device on the seller's account", async () => {
+    const deal = await released();
+    const account = await one(
+      `INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', '+2519' || lpad((floor(random() * 1e8))::int::text, 8, '0'), now()) RETURNING id`,
+      [],
+    );
+    const accountId = account.id as string;
+    await db.owner.query(
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.deals SET seller_id = '${accountId}' WHERE id = '${deal.deal.id}'; COMMIT;`,
+    );
+    await db.owner.query(
+      "INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, md5(random()::text) || md5(random()::text), to_timestamp($2 / 1000.0), now() + interval '1 day', now())",
+      [accountId, clock.now],
+    );
+    const seen = value(await getDeal(context(), { userId: accountId }, deal.deal.id)).payout;
+    expect(seen?.newDeviceUntil).toBe(clock.now + PLACEHOLDER_RULE_SET.review.newDeviceHoldHours * HOUR);
+  });
+});

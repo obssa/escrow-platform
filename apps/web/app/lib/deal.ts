@@ -51,6 +51,8 @@ export interface DealView {
   readonly cancelRequest: { readonly id: string; readonly askedBy: "buyer" | "seller"; readonly askedAt: number } | null;
   /** Money going back to the buyer for this deal, and whether all of it has been returned. */
   readonly moneyBack: { readonly amount: MoneyView; readonly returned: boolean } | null;
+  /** For the seller only: their payout, if the money was released. */
+  readonly payout: PayoutView | null;
   /** The deal's latest dispute, if any. */
   readonly dispute: DisputeView | null;
 }
@@ -226,4 +228,31 @@ export function stepOf(state: string, step: string): "done" | "current" | "todo"
   if (at < 0) return "todo";
   if (here < at) return "done";
   return here === at ? (state === "COMPLETED" ? "done" : "current") : "todo";
+}
+
+export interface PayoutView {
+  readonly state: string;
+  readonly amount: MoneyView;
+  /** When it may go at the earliest (large payouts wait a while). */
+  readonly notBefore: number;
+  /** Until when nothing goes out because a device was trusted or a passkey added on the seller's account lately. */
+  readonly newDeviceUntil: number | null;
+}
+
+export type PayoutNote =
+  | { readonly key: "paid" | "onItsWay" | "checking" | "withStaff" | "sending" }
+  | { readonly key: "newDevice" | "later"; readonly at: number };
+
+/**
+ * What the seller is told about their payout, most important first: paid; a wait after a new device on their account
+ * (docs/04, threat 3), so a takeover cannot cash out at once; a wait every large payout has; a check by staff.
+ */
+export function payoutNote(payout: PayoutView, now: number): PayoutNote {
+  if (payout.state === "CONFIRMED") return { key: "paid" };
+  if (payout.state === "NEEDS_ATTENTION") return { key: "withStaff" };
+  if (payout.newDeviceUntil !== null && payout.newDeviceUntil > now) return { key: "newDevice", at: payout.newDeviceUntil };
+  if (payout.state === "SUBMITTED") return { key: "onItsWay" };
+  if (payout.state === "AWAITING_APPROVAL") return { key: "checking" };
+  if (payout.notBefore > now) return { key: "later", at: payout.notBefore };
+  return { key: "sending" };
 }
