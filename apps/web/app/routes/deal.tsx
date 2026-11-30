@@ -60,7 +60,8 @@ export async function loader({ request, params }: { request: Request; params: { 
   }
   const keys = Object.fromEntries(FORMS.map((name) => [name, randomUUID()])) as Record<(typeof FORMS)[number], string>;
   // The server's time, so deadlines on the page do not depend on the clock of the device that shows it.
-  return { deal: deal.value, keys, userId, now: Date.now() };
+  // Never the caller itself: its session token stays on this server.
+  return { deal: deal.value, keys, usesPin: userId.kind === "account", now: Date.now() };
 }
 
 interface Payment {
@@ -84,6 +85,17 @@ export async function action({ request, params }: { request: Request; params: { 
   const lang = langOf(request);
   const t = messagesFor(lang).deal;
   const form = await request.formData();
+  // A money action asks for the PIN again (docs/04: step-up): for a real session the form carries it, and it is given
+  // to the API first. The test-mode name has no PIN.
+  const pin = form.get("pin");
+  if (typeof pin === "string" && userId.kind === "account") {
+    const stepped = await api("POST", "/v1/auth/step-up", { user: userId, body: { pin } });
+    if (!stepped.ok)
+      return {
+        error:
+          stepped.problem.code === "PIN_WRONG" ? messagesFor(lang).signIn.pinWrong(stepped.problem.triesLeft ?? 0) : problemMessage(stepped.problem.code, lang),
+      };
+  }
   const intent = String(form.get("intent") ?? "");
   const key = String(form.get("idempotencyKey") ?? "");
   const version = Number(form.get("version"));
@@ -280,7 +292,7 @@ function useWaitForPayment(waiting: boolean) {
 }
 
 export default function DealPage() {
-  const { deal, keys, now } = useLoaderData<typeof loader>();
+  const { deal, keys, now, usesPin } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const navigation = useNavigation();
   const lang = useLang();
@@ -343,7 +355,7 @@ export default function DealPage() {
       ) : null}
 
       {deal.dispute !== null && (deal.state === "DISPUTED" || deal.dispute.state === "CLOSED") ? (
-        <DisputeCard deal={deal} keys={keys} busy={busy} now={now} />
+        <DisputeCard deal={deal} keys={keys} busy={busy} now={now} usesPin={usesPin} />
       ) : null}
 
       {/* The other side asked to cancel: a decision for this person, so it comes first. */}
@@ -444,6 +456,7 @@ export default function DealPage() {
           <Form method="post" replace>
             <input type="hidden" name="intent" value="handoverCode" />
             <input type="hidden" name="idempotencyKey" value={keys.handoverCode} />
+            {usesPin ? <ConfirmPin /> : null}
             {/* Once a code is shown, asking again cancels it: a plain button, not the main action. */}
             <button type="submit" className={result?.handoverCode ? "btn btn-block" : "btn btn-primary btn-block"} disabled={busy}>
               {result?.handoverCode ? t.code.newCode : t.code.show}
@@ -492,6 +505,7 @@ export default function DealPage() {
           <p>{t.acceptDelivery.text}</p>
           <input type="hidden" name="intent" value="acceptDelivery" />
           <input type="hidden" name="idempotencyKey" value={keys.acceptDelivery} />
+          {usesPin ? <ConfirmPin /> : null}
           <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
             {t.acceptDelivery.button}
           </button>
@@ -717,16 +731,38 @@ function ReportProblem({ deal, keyValue, busy }: { readonly deal: DealView; read
   );
 }
 
+/** The PIN, given again to confirm a money action (docs/04: step-up). Only for a real session. */
+function ConfirmPin() {
+  const t = useMessages().signIn;
+  return (
+    <label className="field">
+      <span>{t.confirmPin}</span>
+      <input
+        className="input code-input"
+        name="pin"
+        type="password"
+        inputMode="numeric"
+        pattern="[0-9]{6}"
+        maxLength={6}
+        autoComplete="current-password"
+        required
+      />
+    </label>
+  );
+}
+
 function DisputeCard({
   deal,
   keys,
   busy,
   now,
+  usesPin,
 }: {
   readonly deal: DealView;
   readonly keys: Record<string, string>;
   readonly busy: boolean;
   readonly now: number;
+  readonly usesPin: boolean;
 }) {
   const lang = useLang();
   const all = useMessages().deal;
@@ -779,6 +815,7 @@ function DisputeCard({
                 <input type="hidden" name="offerId" value={offer.id} />
                 <input type="hidden" name="accept" value="yes" />
                 <input type="hidden" name="idempotencyKey" value={`${keys.answerOffer}-yes`} />
+                {usesPin ? <ConfirmPin /> : null}
                 <button type="submit" className="btn btn-block" disabled={busy}>
                   {t.acceptOffer}
                 </button>

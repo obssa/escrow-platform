@@ -16,6 +16,11 @@ export interface WebConfig {
   readonly publicUrl: string;
   /** True when cookies must only travel over HTTPS: when the app itself is served over HTTPS. */
   readonly secureCookies: boolean;
+  /**
+   * True only behind a proxy that sets X-Forwarded-For itself, overwriting what the client sent. Then the first
+   * address in it is the person's, for the sign-in limits by address; otherwise every request shares one limit.
+   */
+  readonly trustForwardedFor: boolean;
 }
 
 export function readWebConfig(env: Readonly<Record<string, string | undefined>>): WebConfig {
@@ -27,7 +32,7 @@ export function readWebConfig(env: Readonly<Record<string, string | undefined>>)
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET: must be at least 32 characters");
   const publicUrl = env["PUBLIC_URL"] ?? "http://127.0.0.1:5173";
   if (!isOrigin(publicUrl)) throw new Error("PUBLIC_URL: must be the http(s) origin this app is opened at, with no path, for example http://127.0.0.1:5173");
-  return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://") };
+  return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://"), trustForwardedFor: env["TRUST_FORWARDED_FOR"] === "1" };
 }
 
 function isOrigin(value: string): boolean {

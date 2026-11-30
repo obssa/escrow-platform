@@ -25,6 +25,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   PIN_LOCKED: [423, "Too many wrong PINs. Wait, then try again"],
   PIN_BLOCKED: [423, "Your PIN is blocked after too many wrong tries"],
   NO_SESSION: [409, "This needs a real sign-in, not the test one"],
+  STEP_UP_NEEDED: [403, "Give your PIN again to do this"],
   CALLBACK_REJECTED: [401, "The callback could not be verified"],
   FORBIDDEN: [403, "You are not allowed to do this"],
   SAME_PERSON: [403, "Someone other than the person who put this forward must approve it"],

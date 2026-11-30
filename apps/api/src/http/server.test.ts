@@ -713,6 +713,16 @@ describe("signing in over HTTP (docs/adr/0005-sign-in.md)", () => {
     expect((await call("GET", "/v1/auth/sessions", { headers: other })).status).toBe(401);
     expect((await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } })).status).toBe(401);
 
+    // A money action asks for the PIN again once five minutes have passed since it was last given.
+    const nowhere = "/v1/deals/01900000-0000-7000-8000-000000000000/accept-delivery";
+    clock.now += 6 * 60_000;
+    const stale = await call("POST", nowhere, { headers: bearer, key: key() });
+    expect([stale.status, stale.body.code]).toEqual([403, "STEP_UP_NEEDED"]);
+    expect((await call("POST", "/v1/auth/step-up", { headers: bearer, body: { pin: "583920" } })).status).toBe(200);
+    expect((await call("POST", nowhere, { headers: bearer, key: key() })).body.code).toBe("NOT_FOUND");
+    // The test header, which exists only in test mode, is not asked.
+    expect((await call("POST", nowhere, { user: "user_1", key: key() })).body.code).toBe("NOT_FOUND");
+
     expect((await call("POST", "/v1/auth/sign-out", { headers: bearer })).body).toEqual({ signedOut: true });
     expect((await call("GET", "/v1/auth/sessions", { headers: bearer })).status).toBe(401);
   });

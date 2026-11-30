@@ -10,6 +10,7 @@ import {
   signInOnDevice,
   signInWithProof,
   signOut,
+  steppedUp,
   stepUp,
   verifyCode,
 } from "../accounts/account-flow.js";
@@ -108,6 +109,11 @@ export interface Route {
   readonly permission?: StaffPermission;
   /** True when the caller must send an Idempotency-Key header. */
   readonly idempotent?: boolean;
+  /**
+   * True for a money action that needs the PIN (or passkey) given again within the last few minutes (docs/04,
+   * section 3: step-up). Asked of real sessions; the test-mode header, which exists only in test mode, has none.
+   */
+  readonly stepUp?: boolean;
   readonly body?: z.ZodType;
   handle(call: Call): Promise<RouteResponse>;
 }
@@ -297,6 +303,7 @@ export const routes: readonly Route[] = [
     summary: "The other side accepts the offer (it is carried out at once and the dispute is settled) or declines it.",
     access: "user",
     idempotent: true,
+    stepUp: true,
     body: offerAnswerBody,
     handle: async (call) =>
       answer(
@@ -354,6 +361,7 @@ export const routes: readonly Route[] = [
     summary: "The buyer accepts what was delivered. The held money is released to the seller.",
     access: "user",
     idempotent: true,
+    stepUp: true,
     handle: async (call) => answer(await acceptDelivery(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
   },
   {
@@ -362,6 +370,7 @@ export const routes: readonly Route[] = [
     summary: "The buyer gets the handover code, to give the seller only once they have the item and are satisfied. A new one replaces the last.",
     access: "user",
     idempotent: true,
+    stepUp: true,
     handle: async (call) => {
       const issued = await issueHandoverCode(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) });
       if (!issued.ok) throw new Refusal(issued.error.code, issued.error);
@@ -713,6 +722,8 @@ async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, re
     if (route.permission === undefined || !allowed(found, route.permission)) throw new Refusal("FORBIDDEN");
     staff = found;
   }
+  if (route.stepUp === true && actor.session !== undefined && !steppedUp(ctx, { accountId: actor.userId, ...actor.session }))
+    throw new Refusal("STEP_UP_NEEDED");
   const idempotencyKey = headers["idempotency-key"] ?? "";
   if (route.idempotent === true && idempotencyKey === "") throw new Refusal("IDEMPOTENCY_KEY_INVALID");
 
@@ -755,6 +766,7 @@ export function openApi(): Json {
       },
     };
     if (route.permission !== undefined) operation["x-staff-permission"] = route.permission;
+    if (route.stepUp === true) operation["x-step-up"] = true;
     if (route.body !== undefined) {
       const { $schema: _dialect, ...schema } = z.toJSONSchema(route.body) as Record<string, Json>;
       operation["requestBody"] = { required: true, content: { "application/json": { schema } } };

@@ -1,4 +1,5 @@
 import { webConfig } from "./config.server.js";
+import type { Caller } from "./session.server.js";
 
 /**
  * Calls to the escrow API. The web server is a client of the API like any other (docs/02, section 8):
@@ -13,12 +14,16 @@ export interface Problem {
   readonly reasons?: readonly { readonly code: string; readonly side?: string }[];
   readonly missing?: readonly string[];
   readonly issues?: readonly { readonly path: string; readonly message: string }[];
+  /** Wrong codes or PINs that may still be tried, and until when a PIN is locked. */
+  readonly triesLeft?: number;
+  readonly until?: number;
 }
 
 export type ApiResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly problem: Problem };
 
 export interface CallOptions {
-  readonly user: string;
+  /** Who is calling: a real session (sent as a bearer token) or, in test mode, a name. None for signing in. */
+  readonly user?: Caller;
   readonly body?: unknown;
   /** The key that makes a repeated submission of the same form harmless. */
   readonly idempotencyKey?: string;
@@ -27,7 +32,9 @@ export interface CallOptions {
 const UNAVAILABLE: Problem = { status: 503, code: "API_UNAVAILABLE", title: "The service could not be reached. Try again in a moment." };
 
 export async function api<T>(method: "GET" | "POST", path: string, options: CallOptions): Promise<ApiResult<T>> {
-  const headers: Record<string, string> = { accept: "application/json", "x-test-user": options.user };
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (options.user?.kind === "account") headers["authorization"] = `Bearer ${options.user.token}`;
+  if (options.user?.kind === "test") headers["x-test-user"] = options.user.userId;
   if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
   if (options.body !== undefined) headers["content-type"] = "application/json";
   let response: Response;
