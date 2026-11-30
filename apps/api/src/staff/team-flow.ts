@@ -39,10 +39,21 @@ export type TeamError =
   | { readonly code: "CHANGE_OPEN" }
   /** Decided, cancelled, or waited too long. */
   | { readonly code: "CHANGE_CLOSED" }
-  /** The person's role changed, or they were disabled, after it was put forward. */
-  | { readonly code: "CHANGE_STALE" };
+  /** The person's role changed, or they or whoever put it forward were disabled or stopped being an administrator. */
+  | { readonly code: "CHANGE_STALE" }
+  /** One of the two invited the other, directly or through people they invited. */
+  | { readonly code: "INVITED_BY_THEM" };
 
-type Event = "invited" | "change_proposed" | "change_approved" | "change_refused" | "change_cancelled" | "role_changed" | "disabled";
+type Event =
+  | "invited"
+  | "change_proposed"
+  | "change_approved"
+  | "change_refused"
+  | "change_cancelled"
+  | "change_lapsed"
+  | "role_changed"
+  | "disabled"
+  | "invite_revoked";
 
 async function record(tx: Queryable, ctx: TeamContext, staffId: string | null, event: Event, by: string, changeId: string | null = null): Promise<void> {
   await tx.query(`INSERT INTO app.staff_events (mode, staff_id, event, by_staff, change_id, at) VALUES ($1, $2, $3, $4, $5, ${TS(6)})`, [
@@ -95,7 +106,7 @@ export async function listTeam(ctx: TeamContext): Promise<{ readonly members: re
 
 export type StaffChange = {
   readonly changeId: string;
-  readonly kind: "invite" | "role";
+  readonly kind: "invite" | "role" | "passkey";
   /** The person it is about; null for an invitation not yet approved. */
   readonly staffId: string | null;
   /** Who it is about: the invited name, or the staff member's name. */
@@ -122,7 +133,7 @@ export async function listChanges(ctx: TeamContext): Promise<{ readonly changes:
   );
   type Row = {
     id: string;
-    kind: "invite" | "role";
+    kind: "invite" | "role" | "passkey";
     staff_id: string | null;
     name: string;
     from_role: StaffRole | null;
@@ -193,7 +204,7 @@ async function lockMember(tx: Queryable, ctx: TeamContext, staffId: string): Pro
   return (found.rows[0] as Member | undefined) ?? null;
 }
 
-/** Puts forward a new role for a staff member. One may wait per person; one that waited too long is set aside first. */
+/** Puts forward a new role for a staff member. One change may wait per person; one that waited too long lapses first. */
 export async function proposeRole(
   ctx: TeamContext,
   staff: Staff,
@@ -208,15 +219,11 @@ export async function proposeRole(
       const member = await lockMember(tx, ctx, input.staffId);
       if (member === null || member.disabled_at !== null) return err({ code: "NOT_FOUND" });
       if (member.role === role) return err({ code: "INVALID_REQUEST" });
-      const now = ctx.now();
-      await tx.query(
-        `UPDATE app.staff_changes SET outcome = 'lapsed', decided_at = ${TS(2)} WHERE staff_id = $1 AND kind = 'role' AND outcome IS NULL AND proposed_at <= ${TS(3)}`,
-        [member.id, now, now - CHANGE_HOURS * HOUR],
-      );
+      await lapseFor(tx, ctx, member.id);
       const made = await tx.query(
         `INSERT INTO app.staff_changes (mode, kind, staff_id, from_role, role, proposed_by, proposed_at) VALUES ($1, 'role', $2, $3, $4, $5, ${TS(6)})
-         ON CONFLICT (staff_id) WHERE outcome IS NULL AND kind = 'role' DO NOTHING RETURNING id`,
-        [ctx.mode, member.id, member.role, role, staff.staffId, now],
+         ON CONFLICT (staff_id) WHERE outcome IS NULL AND kind <> 'invite' DO NOTHING RETURNING id`,
+        [ctx.mode, member.id, member.role, role, staff.staffId, ctx.now()],
       );
       const changeId = (made.rows[0] as { id: string } | undefined)?.id;
       if (changeId === undefined) return err({ code: "CHANGE_OPEN" });
@@ -226,11 +233,45 @@ export async function proposeRole(
   );
 }
 
+/**
+ * Puts forward a new passkey for someone who lost theirs (review of #74). Approved by a second person like any change,
+ * then made on a one-time link like an invitation; making it removes their old passkeys and ends their sessions. The
+ * link is shown once, to whoever put it forward, for them to give to the person: whoever approves must first confirm
+ * with the person themselves that they asked for it.
+ */
+export async function proposePasskey(
+  ctx: TeamContext,
+  staff: Staff,
+  input: { readonly idempotencyKey: string; readonly staffId: string },
+): Promise<Result<Answer<{ readonly changeId: string; readonly invite: string | null }>, TeamError>> {
+  if (input.staffId === staff.staffId) return err({ code: "OWN_CHANGE" });
+  const invite = token();
+  const id = { scope: `staff:${staff.staffId} staff.passkey`, key: input.idempotencyKey, request: { staffId: input.staffId } };
+  const done = await transact(ctx.pool, (tx) =>
+    idempotent(tx, id, async (): Promise<Result<{ readonly changeId: string }, TeamError>> => {
+      const member = await lockMember(tx, ctx, input.staffId);
+      if (member === null || member.disabled_at !== null) return err({ code: "NOT_FOUND" });
+      await lapseFor(tx, ctx, member.id);
+      const made = await tx.query(
+        `INSERT INTO app.staff_changes (mode, kind, staff_id, invite_hash, role, proposed_by, proposed_at) VALUES ($1, 'passkey', $2, $3, $4, $5, ${TS(6)})
+         ON CONFLICT (staff_id) WHERE outcome IS NULL AND kind <> 'invite' DO NOTHING RETURNING id`,
+        [ctx.mode, member.id, invite.hash, member.role, staff.staffId, ctx.now()],
+      );
+      const changeId = (made.rows[0] as { id: string } | undefined)?.id;
+      if (changeId === undefined) return err({ code: "CHANGE_OPEN" });
+      await proposed(tx, ctx, staff.staffId, changeId, member.id);
+      return ok({ changeId });
+    }),
+  );
+  if (!done.ok) return done;
+  return ok({ response: { changeId: done.value.response.changeId, invite: done.value.replayed ? null : invite.value }, replayed: done.value.replayed });
+}
+
 /* ---- Deciding a change ---- */
 
 type ChangeRow = {
   id: string;
-  kind: "invite" | "role";
+  kind: "invite" | "role" | "passkey";
   staff_id: string | null;
   name: string | null;
   invite_hash: string | null;
@@ -241,16 +282,22 @@ type ChangeRow = {
   outcome: string | null;
 };
 
+const CHANGE_COLUMNS = `id, kind, staff_id, name, invite_hash, from_role, role, proposed_by, ${MS("proposed_at")} AS proposed_at, outcome`;
+
 async function lockChange(tx: Queryable, ctx: TeamContext, changeId: string): Promise<ChangeRow | null> {
   if (!UUID.test(changeId)) return null;
-  const found = await tx.query(
-    `SELECT id, kind, staff_id, name, invite_hash, from_role, role, proposed_by, ${MS("proposed_at")} AS proposed_at, outcome
-       FROM app.staff_changes WHERE id = $1 AND mode = $2 FOR UPDATE`,
-    [changeId, ctx.mode],
-  );
+  const found = await tx.query(`SELECT ${CHANGE_COLUMNS} FROM app.staff_changes WHERE id = $1 AND mode = $2 FOR UPDATE`, [changeId, ctx.mode]);
   return (found.rows[0] as ChangeRow | undefined) ?? null;
 }
 
+const EVENT_FOR: Readonly<Record<string, Event>> = {
+  approved: "change_approved",
+  refused: "change_refused",
+  cancelled: "change_cancelled",
+  lapsed: "change_lapsed",
+};
+
+/** Settles a change: its outcome, who and when, its work item closed, and the event recorded. */
 async function decide(tx: Queryable, ctx: TeamContext, change: ChangeRow, outcome: string, by: string, staffId: string | null): Promise<void> {
   await tx.query(`UPDATE app.staff_changes SET outcome = $2, decided_by = $3, decided_at = ${TS(4)}, staff_id = $5 WHERE id = $1`, [
     change.id,
@@ -263,14 +310,59 @@ async function decide(tx: Queryable, ctx: TeamContext, change: ChangeRow, outcom
     approved: "Approved the change.",
     refused: "Turned the change down.",
     cancelled: "Withdrew the change.",
-    lapsed: "Cleared a change that waited too long.",
+    lapsed: "The change waited too long.",
   }[outcome] as string;
   await closeWorkFor(tx, ctx, { topic: "staff.change_proposed", key: "changeId", subject: change.id, staffId: by, note });
+  await record(tx, ctx, staffId, EVENT_FOR[outcome] as Event, by, change.id);
+}
+
+/** Changes about one person that waited too long lapse, so a new one can be put forward. */
+async function lapseFor(tx: Queryable, ctx: TeamContext, staffId: string): Promise<void> {
+  const old = await tx.query(
+    `SELECT ${CHANGE_COLUMNS} FROM app.staff_changes WHERE staff_id = $1 AND kind <> 'invite' AND outcome IS NULL AND proposed_at <= ${TS(2)} FOR UPDATE`,
+    [staffId, ctx.now() - CHANGE_HOURS * HOUR],
+  );
+  for (const change of old.rows as ChangeRow[]) await decide(tx, ctx, change, "lapsed", "system", change.staff_id);
+}
+
+/** Every change that waited too long lapses, and leaves the work queue. Run by the worker; returns how many. */
+export async function lapseOldChanges(ctx: TeamContext, limit: number): Promise<number> {
+  const done = await transact(ctx.pool, async (tx): Promise<Result<number, never>> => {
+    const old = await tx.query(
+      `SELECT ${CHANGE_COLUMNS} FROM app.staff_changes WHERE mode = $1 AND outcome IS NULL AND proposed_at <= ${TS(2)}
+        ORDER BY proposed_at LIMIT $3 FOR UPDATE SKIP LOCKED`,
+      [ctx.mode, ctx.now() - CHANGE_HOURS * HOUR, limit],
+    );
+    for (const change of old.rows as ChangeRow[]) await decide(tx, ctx, change, "lapsed", "system", change.staff_id);
+    return ok(old.rows.length);
+  });
+  return done.ok ? done.value : 0;
+}
+
+/**
+ * True when one of the two invited the other, directly or through people they invited (review of #75): an
+ * administrator who invites a second account of their own must never have it approve for them, nor approve for it.
+ */
+async function invitedEitherWay(tx: Queryable, ctx: TeamContext, a: string, b: string): Promise<boolean> {
+  const chain = `WITH RECURSIVE up(id, by, depth) AS (
+      SELECT id, created_by, 0 FROM app.staff WHERE id::text = $1 AND mode = $3
+      UNION ALL SELECT s.id, s.created_by, up.depth + 1 FROM app.staff s JOIN up ON s.id::text = up.by WHERE up.depth < 100)
+    SELECT 1 FROM up WHERE by = $2 LIMIT 1`;
+  for (const [from, to] of [
+    [a, b],
+    [b, a],
+  ] as const)
+    if ((await tx.query(chain, [from, to, ctx.mode])).rows.length > 0) return true;
+  return false;
 }
 
 export type Approved = { readonly changeId: string; readonly staffId: string; readonly role: StaffRole };
 
-/** A second person approves a change: the invitation's link starts to work, or the new role takes effect at once. */
+/**
+ * A second person approves a change: the invitation's or new passkey's link starts to work, or the new role takes
+ * effect at once. Refused when they put it forward, when it is about them, when one of the two invited the other, and
+ * when whoever put it forward is no longer an administrator on the staff.
+ */
 export async function approveChange(
   ctx: TeamContext,
   staff: Staff,
@@ -285,21 +377,14 @@ export async function approveChange(
       if (change.outcome !== null || now - Number(change.proposed_at) > CHANGE_HOURS * HOUR) return err({ code: "CHANGE_CLOSED" });
       if (change.proposed_by === staff.staffId) return err({ code: "SAME_PERSON" });
       if (change.staff_id === staff.staffId) return err({ code: "OWN_CHANGE" });
-      // Whoever put it forward must still be on the staff: a change from someone since disabled is not approved.
-      const proposer = UUID.test(change.proposed_by)
-        ? await tx.query("SELECT 1 FROM app.staff WHERE id = $1 AND mode = $2 AND disabled_at IS NOT NULL", [change.proposed_by, ctx.mode])
-        : { rows: [] };
-      if (proposer.rows.length > 0) return err({ code: "CHANGE_STALE" });
-      let staffId: string;
-      if (change.kind === "role") {
-        const member = await lockMember(tx, ctx, change.staff_id as string);
-        if (member === null || member.disabled_at !== null || member.role !== change.from_role) return err({ code: "CHANGE_STALE" });
-        await tx.query("UPDATE app.staff SET role = $2 WHERE id = $1", [member.id, change.role]);
-        staffId = member.id;
-        await decide(tx, ctx, change, "approved", staff.staffId, staffId);
-        await record(tx, ctx, staffId, "change_approved", staff.staffId, change.id);
-        await record(tx, ctx, staffId, "role_changed", staff.staffId, change.id);
-      } else {
+      if (await invitedEitherWay(tx, ctx, staff.staffId, change.proposed_by)) return err({ code: "INVITED_BY_THEM" });
+      // Whoever put it forward must still be an administrator on the staff (review of #75).
+      if (UUID.test(change.proposed_by)) {
+        const proposer = await tx.query("SELECT role, disabled_at FROM app.staff WHERE id = $1 AND mode = $2", [change.proposed_by, ctx.mode]);
+        const row = proposer.rows[0] as { role: StaffRole; disabled_at: Date | null } | undefined;
+        if (row === undefined || row.disabled_at !== null || row.role !== "administrator") return err({ code: "CHANGE_STALE" });
+      }
+      if (change.kind === "invite") {
         const made = await tx.query(`INSERT INTO app.staff (mode, name, role, created_by, created_at) VALUES ($1, $2, $3, $4, ${TS(5)}) RETURNING id`, [
           ctx.mode,
           change.name,
@@ -307,25 +392,77 @@ export async function approveChange(
           change.proposed_by,
           now,
         ]);
-        staffId = (made.rows[0] as { id: string }).id;
-        await tx.query(`INSERT INTO app.staff_invites (staff_id, token_hash, expires_at, created_at) VALUES ($1, $2, ${TS(3)}, ${TS(4)})`, [
-          staffId,
-          change.invite_hash,
-          now + STAFF_LIMITS.inviteHours * HOUR,
-          now,
-        ]);
+        const staffId = (made.rows[0] as { id: string }).id;
         await decide(tx, ctx, change, "approved", staff.staffId, staffId);
-        await record(tx, ctx, staffId, "change_approved", staff.staffId, change.id);
+        await openLink(tx, ctx, staffId, change);
         await record(tx, ctx, staffId, "invited", change.proposed_by, change.id);
+        return ok({ changeId: change.id, staffId, role: change.role });
       }
-      return ok({ changeId: change.id, staffId, role: change.role });
+      const member = await lockMember(tx, ctx, change.staff_id as string);
+      if (member === null || member.disabled_at !== null) return err({ code: "CHANGE_STALE" });
+      if (change.kind === "passkey") {
+        await decide(tx, ctx, change, "approved", staff.staffId, member.id);
+        await openLink(tx, ctx, member.id, change);
+        return ok({ changeId: change.id, staffId: member.id, role: member.role });
+      }
+      if (member.role !== change.from_role) return err({ code: "CHANGE_STALE" });
+      // The change is approved first: the database lets a role change only in the transaction that approves it.
+      await decide(tx, ctx, change, "approved", staff.staffId, member.id);
+      await tx.query("UPDATE app.staff SET role = $2 WHERE id = $1", [member.id, change.role]);
+      await record(tx, ctx, member.id, "role_changed", staff.staffId, change.id);
+      // No longer an administrator: what they put forward goes with the role (review of #75).
+      if (change.from_role === "administrator") await withdrawTheirs(tx, ctx, member.id, staff.staffId);
+      return ok({ changeId: change.id, staffId: member.id, role: change.role });
     }),
   );
 }
 
+/** The one-time link of an approved invitation or new passkey, from now for 24 hours. */
+async function openLink(tx: Queryable, ctx: TeamContext, staffId: string, change: ChangeRow): Promise<void> {
+  const now = ctx.now();
+  await tx.query(`INSERT INTO app.staff_invites (staff_id, token_hash, change_id, expires_at, created_at) VALUES ($1, $2, $3, ${TS(4)}, ${TS(5)})`, [
+    staffId,
+    change.invite_hash,
+    change.id,
+    now + STAFF_LIMITS.inviteHours * HOUR,
+    now,
+  ]);
+}
+
+/**
+ * Takes back everything a person put forward that has not yet been used: changes still waiting are cancelled, and links
+ * already approved but not yet used are revoked; someone invited who never made their passkey is disabled, since they
+ * never had access. Returns the people they invited who did make one, for a person to look at (review of #75).
+ */
+async function withdrawTheirs(tx: Queryable, ctx: TeamContext, personId: string, by: string): Promise<string[]> {
+  const waiting = await tx.query(
+    `SELECT ${CHANGE_COLUMNS} FROM app.staff_changes WHERE mode = $1 AND outcome IS NULL AND proposed_by = $2 ORDER BY id FOR UPDATE`,
+    [ctx.mode, personId],
+  );
+  for (const change of waiting.rows as ChangeRow[]) await decide(tx, ctx, change, "cancelled", by, change.staff_id);
+  const now = ctx.now();
+  const links = await tx.query(
+    `UPDATE app.staff_invites i SET revoked_at = ${TS(3)} FROM app.staff_changes c
+      WHERE i.change_id = c.id AND c.proposed_by = $1 AND c.mode = $2 AND i.used_at IS NULL AND i.revoked_at IS NULL RETURNING i.staff_id, c.id AS change_id`,
+    [personId, ctx.mode, now],
+  );
+  for (const link of links.rows as { staff_id: string; change_id: string }[]) await record(tx, ctx, link.staff_id, "invite_revoked", by, link.change_id);
+  const unused = await tx.query(
+    `UPDATE app.staff s SET disabled_at = ${TS(3)} WHERE s.created_by = $1 AND s.mode = $2 AND s.disabled_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM app.staff_passkeys p WHERE p.staff_id = s.id) RETURNING s.id`,
+    [personId, ctx.mode, now],
+  );
+  for (const row of unused.rows as { id: string }[]) await record(tx, ctx, row.id, "disabled", by);
+  const enrolled = await tx.query(
+    "SELECT s.id FROM app.staff s WHERE s.created_by = $1 AND s.mode = $2 AND s.disabled_at IS NULL ORDER BY s.created_at, s.id",
+    [personId, ctx.mode],
+  );
+  return (enrolled.rows as { id: string }[]).map((row) => row.id);
+}
+
 /**
  * Turns a change down. Whoever put it forward may withdraw it; anyone else who may approve may refuse it; nobody
- * decides a change to their own access. A change that waited too long is cleared the same way.
+ * decides a change to their own access. A change that waited too long lapses the same way.
  */
 export async function refuseChange(
   ctx: TeamContext,
@@ -342,7 +479,6 @@ export async function refuseChange(
       const lapsed = ctx.now() - Number(change.proposed_at) > CHANGE_HOURS * HOUR;
       const outcome = lapsed ? "lapsed" : change.proposed_by === staff.staffId ? "cancelled" : "refused";
       await decide(tx, ctx, change, outcome, staff.staffId, change.staff_id);
-      await record(tx, ctx, change.staff_id, outcome === "refused" ? "change_refused" : "change_cancelled", staff.staffId, change.id);
       return ok({ changeId: change.id, outcome });
     }),
   );
@@ -352,35 +488,37 @@ export async function refuseChange(
 
 /**
  * Disables a staff member at once: they cannot sign in, their open sessions end, their unused invitation stops
- * working, and every change waiting that they put forward or that is about them is cancelled. Not for oneself.
- * Allowing them back is a new invitation, approved by a second person.
+ * working, every change waiting that is about them is cancelled, and everything they put forward is taken back,
+ * including links already approved but not yet used. Not for oneself. Allowing them back is a new invitation, approved
+ * by a second person. The answer names the people they invited who made a passkey, for a person to look at.
  */
 export async function disableStaff(
   ctx: TeamContext,
   staff: Staff,
   input: { readonly idempotencyKey: string; readonly staffId: string },
-): Promise<Result<Answer<{ readonly staffId: string; readonly disabledAt: number }>, TeamError>> {
+): Promise<Result<Answer<{ readonly staffId: string; readonly disabledAt: number; readonly invitedByThem: readonly string[] }>, TeamError>> {
   if (input.staffId === staff.staffId) return err({ code: "OWN_CHANGE" });
   const id = { scope: `staff:${staff.staffId} staff.disable`, key: input.idempotencyKey, request: { staffId: input.staffId } };
   return transact(ctx.pool, (tx) =>
-    idempotent(tx, id, async (): Promise<Result<{ readonly staffId: string; readonly disabledAt: number }, TeamError>> => {
-      const member = await lockMember(tx, ctx, input.staffId);
-      if (member === null) return err({ code: "NOT_FOUND" });
-      if (member.disabled_at !== null) return err({ code: "CHANGE_CLOSED" });
-      const now = ctx.now();
-      await tx.query(`UPDATE app.staff SET disabled_at = ${TS(2)} WHERE id = $1`, [member.id, now]);
-      await tx.query(`UPDATE app.staff_sessions SET ended_at = ${TS(2)} WHERE staff_id = $1 AND ended_at IS NULL`, [member.id, now]);
-      await record(tx, ctx, member.id, "disabled", staff.staffId);
-      const waiting = await tx.query(
-        `SELECT id, kind, staff_id, name, invite_hash, from_role, role, proposed_by, ${MS("proposed_at")} AS proposed_at, outcome
-           FROM app.staff_changes WHERE mode = $1 AND outcome IS NULL AND (staff_id = $2 OR proposed_by = $3) ORDER BY id FOR UPDATE`,
-        [ctx.mode, member.id, member.id],
-      );
-      for (const change of waiting.rows as ChangeRow[]) {
-        await decide(tx, ctx, change, "cancelled", staff.staffId, change.staff_id);
-        await record(tx, ctx, change.staff_id, "change_cancelled", staff.staffId, change.id);
-      }
-      return ok({ staffId: member.id, disabledAt: now });
-    }),
+    idempotent(
+      tx,
+      id,
+      async (): Promise<Result<{ readonly staffId: string; readonly disabledAt: number; readonly invitedByThem: readonly string[] }, TeamError>> => {
+        const member = await lockMember(tx, ctx, input.staffId);
+        if (member === null) return err({ code: "NOT_FOUND" });
+        if (member.disabled_at !== null) return err({ code: "CHANGE_CLOSED" });
+        const now = ctx.now();
+        await tx.query(`UPDATE app.staff SET disabled_at = ${TS(2)} WHERE id = $1`, [member.id, now]);
+        await tx.query(`UPDATE app.staff_sessions SET ended_at = ${TS(2)} WHERE staff_id = $1 AND ended_at IS NULL`, [member.id, now]);
+        await record(tx, ctx, member.id, "disabled", staff.staffId);
+        const about = await tx.query(
+          `SELECT ${CHANGE_COLUMNS} FROM app.staff_changes WHERE mode = $1 AND outcome IS NULL AND staff_id = $2 ORDER BY id FOR UPDATE`,
+          [ctx.mode, member.id],
+        );
+        for (const change of about.rows as ChangeRow[]) await decide(tx, ctx, change, "cancelled", staff.staffId, change.staff_id);
+        const invitedByThem = await withdrawTheirs(tx, ctx, member.id, staff.staffId);
+        return ok({ staffId: member.id, disabledAt: now, invitedByThem });
+      },
+    ),
   );
 }

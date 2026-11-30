@@ -30,7 +30,7 @@ interface Member {
 
 interface Change {
   readonly changeId: string;
-  readonly kind: "invite" | "role";
+  readonly kind: "invite" | "role" | "passkey";
   readonly staffId: string | null;
   readonly name: string;
   readonly fromRole: Role | null;
@@ -65,6 +65,16 @@ type Result = { readonly done?: string; readonly error?: string; readonly link?:
 /** The link is shown once, in the answer to the form, and never kept by any cache. */
 const once = (result: Result) => data(result, { headers: { "Cache-Control": "no-store" } });
 
+/** Without this, the framework sends only cookies from an action's headers, and drops "no-store" (review of #75). */
+export function headers({ actionHeaders, loaderHeaders }: { readonly actionHeaders: Headers; readonly loaderHeaders: Headers }): Headers {
+  const sent = new Headers(loaderHeaders);
+  sent.set("Cache-Control", "no-store");
+  for (const [name, value] of actionHeaders) sent.set(name, value);
+  return sent;
+}
+
+const LINK_LOST = "This was already put forward. Its link is shown only once: if it was lost, withdraw the change and put it forward again.";
+
 export async function action({ request }: { request: Request }) {
   requireSameOrigin(request);
   const staff = await requireStaff(request);
@@ -73,28 +83,42 @@ export async function action({ request }: { request: Request }) {
   const idempotencyKey = field("idempotencyKey");
   const intent = field("intent");
   const subject = encodeURIComponent(field("subject"));
-  if (intent === "invite") {
-    const made = await api<{ readonly changeId: string; readonly invite: string | null }>("POST", "/v1/staff/team/invites", staff, {
-      idempotencyKey,
-      body: { name: field("name"), role: field("role") },
-    });
+  if (intent === "invite" || intent === "passkey") {
+    const made = await api<{ readonly changeId: string; readonly invite: string | null }>(
+      "POST",
+      intent === "invite" ? "/v1/staff/team/invites" : `/v1/staff/team/${subject}/passkey`,
+      staff,
+      intent === "invite" ? { idempotencyKey, body: { name: field("name"), role: field("role") } } : { idempotencyKey },
+    );
     if (!made.ok) return once({ error: made.problem.code === "INVALID_REQUEST" ? "Give their name and choose a role." : made.problem.title });
-    if (made.value.invite === null)
-      return once({ done: "This was already put forward. Its link is shown only once: if it was lost, withdraw the change and put it forward again." });
+    if (made.value.invite === null) return once({ done: LINK_LOST });
     return once({
-      done: "Put forward. It waits for a second person to approve it.",
+      done:
+        intent === "invite"
+          ? "Put forward. It waits for a second person to approve it."
+          : "Put forward. Whoever approves it must first check with them that they asked for a new passkey.",
       link: inviteLink(config().publicUrl, made.value.invite),
+    });
+  }
+  if (intent === "disable") {
+    const gone = await api<{ readonly invitedByThem: readonly string[] }>("POST", `/v1/staff/team/${subject}/disable`, staff, { idempotencyKey });
+    if (!gone.ok) return once({ error: gone.problem.title });
+    const count = gone.value.invitedByThem.length;
+    return once({
+      done: `Disabled. They are signed out and cannot sign in again, and any link they still held is revoked.${
+        count === 0
+          ? ""
+          : ` They invited ${count} ${count === 1 ? "person" : "people"} who made a passkey: check whether ${count === 1 ? "that person" : "they"} should keep access.`
+      }`,
     });
   }
   const call: Record<string, () => ReturnType<typeof api>> = {
     role: () => api("POST", `/v1/staff/team/${subject}/role`, staff, { idempotencyKey, body: { role: field("role") } }),
-    disable: () => api("POST", `/v1/staff/team/${subject}/disable`, staff, { idempotencyKey }),
     approve: () => api("POST", `/v1/staff/team/changes/${subject}/approve`, staff, { idempotencyKey }),
     refuse: () => api("POST", `/v1/staff/team/changes/${subject}/refuse`, staff, { idempotencyKey }),
   };
   const done: Record<string, string> = {
     role: "Put forward. The new role takes effect when a second person approves it.",
-    disable: "Disabled. They are signed out and cannot sign in again.",
     approve: "Approved.",
     refuse: "Done: the change will not happen.",
   };
@@ -176,6 +200,10 @@ export default function Team() {
                   {change.kind === "invite" ? (
                     <>
                       Invite <strong>{change.name}</strong> as {roleText(change.role)}
+                    </>
+                  ) : change.kind === "passkey" ? (
+                    <>
+                      New passkey for <strong>{change.name}</strong>: their old one stops working
                     </>
                   ) : (
                     <>
@@ -263,10 +291,25 @@ export default function Team() {
                             </button>
                           </Form>
                           <details>
+                            <summary>New passkey</summary>
+                            <Form method="post" replace>
+                              {hidden("passkey", member.staffId)}
+                              <p className="small">
+                                For someone who lost theirs. A second person approves it after checking with them; making it stops their old passkey.
+                              </p>
+                              <button type="submit" className="btn" disabled={busy}>
+                                Put forward a new passkey for {member.name}
+                              </button>
+                            </Form>
+                          </details>
+                          <details>
                             <summary>Disable</summary>
                             <Form method="post" replace>
                               {hidden("disable", member.staffId)}
-                              <p className="small">They are signed out at once and cannot sign in again. To let them back, invite them again.</p>
+                              <p className="small">
+                                They are signed out at once and cannot sign in again, and links they put forward stop working. To let them back, invite them
+                                again.
+                              </p>
                               <button type="submit" className="btn btn-danger" disabled={busy}>
                                 Disable {member.name}
                               </button>

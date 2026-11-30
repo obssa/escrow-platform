@@ -346,12 +346,14 @@ describe("signing in with a passkey", () => {
     expect(calls.map((call) => [call.url, call.headers["authorization"]])).toEqual([["http://127.0.0.1:8080/v1/staff-auth/sign-out", `Bearer ${TOKEN}`]]);
   });
 
-  it("does not pretend to sign out when the API did not end the session, and ends an old session on signing in again", async () => {
+  it("says so when the API did not confirm signing out, and ends an old session on signing in again", async () => {
     const { signOut, signInWithSession } = await import("./session.server.js");
     const cookie = await cookieFor(TOKEN);
     vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
-    const thrown = await signOut(new Request("http://bo/sign-out", { headers: { cookie } })).catch((error: unknown) => error);
-    expect((thrown as Response).status).toBe(503);
+    const unconfirmed = await signOut(new Request("http://bo/sign-out", { headers: { cookie } }));
+    // The cookie goes anyway; the page says the session may run until it times out.
+    expect(unconfirmed.headers.get("location")).toBe("/sign-in?signed-out=unconfirmed");
+    expect(unconfirmed.headers.get("set-cookie")).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/i);
     // The API had ended it already: signed out here too.
     vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify({ code: "UNAUTHENTICATED", title: "Sign-in is required" }), { status: 401 })));
     expect((await signOut(new Request("http://bo/sign-out", { headers: { cookie } }))).headers.get("location")).toBe("/sign-in");
@@ -371,12 +373,14 @@ describe("review of #74: the back office proves itself to the API and names the 
   });
 
   it("reads its secret and whether to believe the proxy's address", () => {
-    expect(readConfig({ SESSION_SECRET: SECRET, STAFF_CLIENT_SECRET: "o".repeat(32), TRUST_FORWARDED_FOR: "1" })).toMatchObject({
+    expect(readConfig({ SESSION_SECRET: SECRET, STAFF_CLIENT_SECRET: "o".repeat(32), OFFICE_TRUST_FORWARDED_FOR: "1" })).toMatchObject({
       staffClientSecret: "o".repeat(32),
       trustForwardedFor: true,
     });
     expect(() => readConfig({ SESSION_SECRET: SECRET, STAFF_CLIENT_SECRET: "short" })).toThrow("STAFF_CLIENT_SECRET");
-    expect(() => readConfig({ SESSION_SECRET: SECRET, TRUST_FORWARDED_FOR: "yes" })).toThrow("TRUST_FORWARDED_FOR");
+    // The web app's setting, in the shared .env file, never makes the back office believe a forwarded address.
+    expect(readConfig({ SESSION_SECRET: SECRET, TRUST_FORWARDED_FOR: "1" }).trustForwardedFor).toBe(false);
+    expect(() => readConfig({ SESSION_SECRET: SECRET, OFFICE_TRUST_FORWARDED_FOR: "yes" })).toThrow("OFFICE_TRUST_FORWARDED_FOR");
   });
 
   it("takes the address the proxy added, last, and only when told to", async () => {
@@ -390,7 +394,7 @@ describe("review of #74: the back office proves itself to the API and names the 
   it("shows its secret on every call, and the address where signing in is counted", async () => {
     vi.stubEnv("SESSION_SECRET", SECRET);
     vi.stubEnv("STAFF_CLIENT_SECRET", "o".repeat(32));
-    vi.stubEnv("TRUST_FORWARDED_FOR", "1");
+    vi.stubEnv("OFFICE_TRUST_FORWARDED_FOR", "1");
     vi.resetModules();
     const { api: fresh } = await import("./api.server.js");
     const calls: Record<string, string>[] = [];

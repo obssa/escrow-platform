@@ -1103,3 +1103,54 @@ describe("review of #74: staff routes answer only the back office, which names e
     resetAddressLimits();
   });
 });
+
+describe("review of #74 and #75: who may decide staff changes over HTTP, and test names that are never real ones", () => {
+  it("refuses deciding or disabling to roles without the right, and a change to one's own access", async () => {
+    const invited = await call("POST", "/v1/staff/team/invites", {
+      staff: "admin_9:administrator",
+      key: key(),
+      body: { name: "Kidist Lemma", role: "support" },
+    });
+    const changeId = invited.body.changeId as string;
+    for (const role of ["support", "dispute_handler", "identity_reviewer"]) {
+      expect((await call("POST", `/v1/staff/team/changes/${changeId}/approve`, { staff: `x_${role}:${role}`, key: key() })).status, role).toBe(403);
+      expect((await call("POST", `/v1/staff/team/changes/${changeId}/refuse`, { staff: `x_${role}:${role}`, key: key() })).status, role).toBe(403);
+    }
+    for (const role of ["finance", "compliance", "support"])
+      expect((await call("POST", `/v1/staff/team/admin_9/disable`, { staff: `y_${role}:${role}`, key: key() })).status, role).toBe(403);
+    expect((await call("POST", "/v1/staff/team/admin_9/disable", { staff: "admin_9:administrator", key: key() })).body.code).toBe("OWN_CHANGE");
+    expect((await call("POST", "/v1/staff/team/admin_9/passkey", { staff: "admin_9:administrator", key: key() })).body.code).toBe("OWN_CHANGE");
+  });
+
+  it("never takes a UUID, however it is written, as a test name", async () => {
+    for (const spelling of ["0198a1b2c3d47e5f8a9b0c1d2e3f4a5b", "0198-a1b2-c3d4-7e5f-8a9b-0c1d-2e3f-4a5b", "0198A1B2-C3D4-7E5F-8A9B-0C1D2E3F4A5B"]) {
+      expect((await call("GET", "/v1/staff-auth/me", { staff: `${spelling}:administrator` })).status, spelling).toBe(401);
+      expect((await call("GET", "/v1/deals/d1", { user: spelling })).status, spelling).toBe(401);
+    }
+  });
+});
+
+describe("review of #76: the back office's secret names addresses only on staff routes", () => {
+  it("ignores the back office's headers on customer routes: no address believed, no false alarm", async () => {
+    const office = "o".repeat(32);
+    const reported: unknown[] = [];
+    const guarded = buildServer({ ctx: context(), auth: testAuthenticator(), officeClientSecret: office, onError: (error) => reported.push(error) });
+    resetAddressLimits();
+    const number = () => `+2519${String(30_000_000 + Math.floor(Math.random() * 60_000_000))}`;
+    const codes = (headers: Record<string, string>) =>
+      guarded.inject({
+        method: "POST",
+        url: "/v1/auth/codes",
+        headers: { "content-type": "application/json", ...headers },
+        payload: JSON.stringify({ phone: number() }),
+      });
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1)
+      expect((await codes({ "x-escrow-office": office, "x-client-address": `203.0.113.${n + 1}` })).statusCode).toBe(202);
+    // Every one counted at the socket's address, whatever it named.
+    expect((await codes({ "x-escrow-office": office, "x-client-address": "203.0.113.99" })).statusCode).toBe(429);
+    // A junk header on a customer route is nobody's set-up mistake: not refused, not reported.
+    expect((await guarded.inject({ method: "GET", url: "/healthz", headers: { "x-escrow-office": "junk" } })).statusCode).toBe(200);
+    expect(reported).toEqual([]);
+    resetAddressLimits();
+  });
+});

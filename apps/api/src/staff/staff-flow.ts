@@ -26,7 +26,7 @@ export const STAFF_LIMITS = { inviteHours: 24, changeHours: 72, challengeMinutes
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-type StaffEvent = "invited" | "enrolled" | "signed_in" | "signed_out" | "passkey_refused";
+type StaffEvent = "invited" | "enrolled" | "signed_in" | "signed_out" | "passkey_refused" | "passkey_replaced";
 
 async function record(
   tx: Queryable,
@@ -85,7 +85,7 @@ async function openInvite(db: Queryable, ctx: AccountContext, inviteToken: strin
   if (inviteToken.length < 20 || inviteToken.length > 100) return null;
   const found = await db.query(
     `SELECT i.id, i.staff_id, s.name, s.role FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
-      WHERE i.token_hash = $1 AND s.mode = $2 AND i.used_at IS NULL AND i.expires_at > ${TS(3)} AND s.disabled_at IS NULL${lock ? " FOR UPDATE OF i" : ""}`,
+      WHERE i.token_hash = $1 AND s.mode = $2 AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${TS(3)} AND s.disabled_at IS NULL${lock ? " FOR UPDATE OF i" : ""}`,
     [sha256(inviteToken), ctx.mode, ctx.now()],
   );
   return (found.rows[0] as InviteRow | undefined) ?? null;
@@ -136,7 +136,12 @@ export type StaffSignedIn = { readonly staffId: string; readonly name: string; r
 
 export type StaffSignInError = { readonly code: "INVITE_INVALID" } | { readonly code: "CHALLENGE_EXPIRED" } | { readonly code: "PASSKEY_REFUSED" };
 
+/**
+ * Starts a staff session, and ends any other this staff member had: one at a time, on the device they work from (review
+ * of #76). A session left in another browser, or one a failed sign-out could not end, ends here.
+ */
 async function openStaffSession(tx: Queryable, ctx: AccountContext, staffId: string, passkeyId: string): Promise<string> {
+  await tx.query(`UPDATE app.staff_sessions SET ended_at = ${TS(2)} WHERE staff_id = $1 AND ended_at IS NULL`, [staffId, ctx.now()]);
   const session = token();
   await tx.query(`INSERT INTO app.staff_sessions (staff_id, passkey_id, token_hash, created_at, last_used_at) VALUES ($1, $2, $3, ${TS(4)}, ${TS(4)})`, [
     staffId,
@@ -203,9 +208,23 @@ export async function enrol(
       [invite.staff_id, credential.id, Buffer.from(credential.publicKey), credential.counter, credential.transports ?? [], credentialBackedUp, now],
     );
     const passkeyId = (added.rows[0] as { id: string } | undefined)?.id;
-    if (passkeyId === undefined) return ok({ code: "PASSKEY_REFUSED" });
+    if (passkeyId === undefined) {
+      // The same passkey twice: refused, and recorded like any refusal (review of #74).
+      await record(tx, ctx, invite.staff_id, "passkey_refused");
+      return ok({ code: "PASSKEY_REFUSED" });
+    }
     await tx.query(`UPDATE app.staff_invites SET used_at = ${TS(2)} WHERE id = $1`, [invite.id, now]);
     await record(tx, ctx, invite.staff_id, "enrolled");
+    // A new passkey for someone who lost theirs replaces every passkey they had, and ends what those started.
+    const old = await tx.query(`UPDATE app.staff_passkeys SET removed_at = ${TS(3)} WHERE staff_id = $1 AND id <> $2 AND removed_at IS NULL RETURNING id`, [
+      invite.staff_id,
+      passkeyId,
+      now,
+    ]);
+    if (old.rows.length > 0) {
+      await tx.query(`UPDATE app.staff_sessions SET ended_at = ${TS(2)} WHERE staff_id = $1 AND ended_at IS NULL`, [invite.staff_id, now]);
+      await record(tx, ctx, invite.staff_id, "passkey_replaced");
+    }
     const session = await openStaffSession(tx, ctx, invite.staff_id, passkeyId);
     return ok({ staffId: invite.staff_id, name: invite.name, role: invite.role, session });
   });
@@ -239,7 +258,15 @@ export async function staffSignIn(
       [String(input.response.id ?? ""), ctx.mode],
     );
     const passkey = found.rows[0] as PasskeyRow | undefined;
-    if (passkey === undefined) return ok({ code: "PASSKEY_REFUSED" });
+    if (passkey === undefined) {
+      // Unknown, removed, or someone disabled: recorded, with whose it was when it is anyone's (review of #74).
+      const whose = await tx.query(
+        "SELECT p.staff_id FROM app.staff_passkeys p JOIN app.staff s ON s.id = p.staff_id WHERE p.credential_id = $1 AND s.mode = $2",
+        [String(input.response.id ?? ""), ctx.mode],
+      );
+      await record(tx, ctx, (whose.rows[0] as { staff_id: string } | undefined)?.staff_id ?? null, "passkey_refused");
+      return ok({ code: "PASSKEY_REFUSED" });
+    }
     const checked = await verifyAuthenticationResponse({
       response: input.response,
       expectedChallenge: challenge,

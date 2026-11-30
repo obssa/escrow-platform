@@ -73,7 +73,8 @@ export interface Authenticator {
 }
 
 const ID = /^[A-Za-z0-9_-]{1,100}$/;
-const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Any spelling PostgreSQL reads as a UUID (with or without hyphens, anywhere): never a test identity (review of #74). */
+const looksLikeUuid = (id: string): boolean => /^[0-9a-f]{32}$/i.test(id.replaceAll("-", ""));
 
 /**
  * For tests and test mode only: trusts a header naming the caller.
@@ -86,14 +87,14 @@ export function testAuthenticator(): Authenticator {
     user: (headers) => {
       const id = headers["x-test-user"];
       // Never the id of a real account (a UUID): the test header cannot act as someone who signed up.
-      return Promise.resolve(id !== undefined && ID.test(id) && !ACCOUNT_ID.test(id) ? { userId: id, test: true as const } : null);
+      return Promise.resolve(id !== undefined && ID.test(id) && !looksLikeUuid(id) ? { userId: id, test: true as const } : null);
     },
     staff: (headers) => {
       const [staffId, role, extra] = (headers["x-test-staff"] ?? "").split(":");
       const known = STAFF_ROLES.find((r) => r === role);
       // Never the id of a real staff member (a UUID): the test header cannot act as someone invited for real.
       return Promise.resolve(
-        staffId !== undefined && ID.test(staffId) && !ACCOUNT_ID.test(staffId) && known !== undefined && extra === undefined ? { staffId, role: known } : null,
+        staffId !== undefined && ID.test(staffId) && !looksLikeUuid(staffId) && known !== undefined && extra === undefined ? { staffId, role: known } : null,
       );
     },
   };
