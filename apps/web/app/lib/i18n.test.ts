@@ -97,6 +97,7 @@ function sampleDeal(): DealView {
     holding: null,
     cancelRequest: null,
     moneyBack: null,
+    payout: null,
     dispute: null,
   };
 }

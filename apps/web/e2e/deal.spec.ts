@@ -49,6 +49,11 @@ test("a deal from proposal to the seller being paid", async ({ browser }) => {
     await seller.reload();
     await expect(chip(seller)).toHaveText("Completed");
   }).toPass({ timeout: 20_000 });
+  // The seller sees their payout, paid; the buyer is told only that the money was released.
+  await expect(seller.getByRole("heading", { name: "Your payout" })).toBeVisible();
+  await expect(seller.locator("[data-payout]")).toHaveAttribute("data-payout", "paid");
+  await buyer.reload();
+  await expect(buyer.getByRole("heading", { name: "Your payout" })).toHaveCount(0);
 });
 
 test("a wrong handover code says how many tries are left", async ({ browser }) => {

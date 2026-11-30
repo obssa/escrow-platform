@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.server.js";
 import { readWebConfig } from "./config.server.js";
-import { aboutText, type DealView, DISPUTE_REASON_LABEL, outcomeText, plainWords, STEPS, stepOf } from "./deal.js";
+import { aboutText, type DealView, DISPUTE_REASON_LABEL, outcomeText, type PayoutView, payoutNote, plainWords, STEPS, stepOf } from "./deal.js";
 import { birr, bothCalendars, limitMessage, problemMessage, status } from "./format.js";
 
 // Obviously not a real secret: long enough for the rule, nothing else.
@@ -79,6 +79,7 @@ const deal = (change: Partial<DealView> = {}, side: "buyer" | "seller" = "buyer"
   holding: null,
   cancelRequest: null,
   moneyBack: null,
+  payout: null,
   dispute: null,
   ...change,
 });
@@ -423,5 +424,24 @@ describe("calls to the API", () => {
     });
     vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
     expect(await api("GET", "/v1/deals/x", { user: ALMAZ })).toMatchObject({ ok: false, problem: { code: "API_UNAVAILABLE", status: 503 } });
+  });
+});
+
+describe("what the seller is told about their payout", () => {
+  const payout = (change: Partial<PayoutView> = {}): PayoutView => ({
+    state: "QUEUED",
+    amount: { amount: "1000000", currency: "ETB" },
+    notBefore: 0,
+    newDeviceUntil: null,
+    ...change,
+  });
+  it("says paid, on its way, with staff, or why it waits, most important first", () => {
+    expect(payoutNote(payout({ state: "CONFIRMED", newDeviceUntil: 99 }), 10)).toEqual({ key: "paid" });
+    expect(payoutNote(payout({ state: "NEEDS_ATTENTION" }), 10)).toEqual({ key: "withStaff" });
+    expect(payoutNote(payout({ newDeviceUntil: 50, notBefore: 80 }), 10)).toEqual({ key: "newDevice", at: 50 });
+    expect(payoutNote(payout({ newDeviceUntil: 5 }), 10)).toEqual({ key: "sending" });
+    expect(payoutNote(payout({ state: "SUBMITTED" }), 10)).toEqual({ key: "onItsWay" });
+    expect(payoutNote(payout({ state: "AWAITING_APPROVAL" }), 10)).toEqual({ key: "checking" });
+    expect(payoutNote(payout({ notBefore: 80 }), 10)).toEqual({ key: "later", at: 80 });
   });
 });

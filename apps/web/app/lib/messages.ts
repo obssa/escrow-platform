@@ -179,6 +179,17 @@ const en = {
     },
     moneyBackBanner: (amount: string, returned: boolean) =>
       `${amount} paid that this deal could not use ${returned ? "has been returned" : "is on its way back"} to the buyer.`,
+    payout: {
+      heading: "Your payout",
+      paid: "Paid into your account.",
+      onItsWay: "On its way to your account.",
+      sending: "Being sent to your account.",
+      checking: "Our staff check large payouts before they are sent. It will be sent once they have.",
+      withStaff: "Our staff are looking at it. Your money is safe with us meanwhile.",
+      later: "Large payouts are sent after a short wait: this one goes out after {when}.",
+      newDevice:
+        "You signed in on a new device or added a passkey lately, so this payout waits until {when}. If that was not you, call us: it keeps your money safe if someone else got into your account.",
+    },
     next: {
       readConfirm: "Read the terms below, confirm each key point, then accept.",
       waitingOther: "You have accepted. Waiting for the other side to accept by {when}.",
@@ -501,6 +512,16 @@ const am: Messages = {
       notPaid: "ገና አልተከፈለም",
     },
     moneyBackBanner: (amount: string, returned: boolean) => `ይህ ስምምነት ሊጠቀምበት ያልቻለው የተከፈለ ${amount} ${returned ? "ለገዢው ተመልሷል" : "ወደ ገዢው እየተመለሰ ነው"}።`,
+    payout: {
+      heading: "የእርስዎ ክፍያ",
+      paid: "ወደ ሂሳብዎ ተከፍሏል።",
+      onItsWay: "ወደ ሂሳብዎ በመንገድ ላይ ነው።",
+      sending: "ወደ ሂሳብዎ እየተላከ ነው።",
+      checking: "ሠራተኞቻችን ትላልቅ ክፍያዎችን ከመላካቸው በፊት ያረጋግጣሉ። ካረጋገጡ በኋላ ይላካል።",
+      withStaff: "ሠራተኞቻችን እየተመለከቱት ነው። እስከዚያው ገንዘብዎ በእኛ ዘንድ ደህንነቱ የተጠበቀ ነው።",
+      later: "ትላልቅ ክፍያዎች ከአጭር ጊዜ ቆይታ በኋላ ይላካሉ፤ ይህ ክፍያ ከ{when} በኋላ ይላካል።",
+      newDevice: "በቅርቡ በአዲስ መሣሪያ ገብተዋል ወይም ፓስኪ አክለዋል፤ ስለዚህ ይህ ክፍያ እስከ {when} ድረስ ይቆያል። እርስዎ ካልሆኑ ይደውሉልን፤ ሌላ ሰው ወደ ሂሳብዎ ቢገባ ገንዘብዎን ይጠብቃል።",
+    },
     next: {
       readConfirm: "ከታች ያሉትን ውሎች ያንብቡ፣ እያንዳንዱን ዋና ነጥብ ያረጋግጡ፣ ከዚያም ይቀበሉ።",
       waitingOther: "ተቀብለዋል። ሌላኛው ወገን እስከ {when} ድረስ እንዲቀበል እየተጠበቀ ነው።",
