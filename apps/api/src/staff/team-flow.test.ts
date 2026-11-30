@@ -1,4 +1,5 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SoftAuthenticator } from "../../test/authenticator.js";
 import { createKit, failure, HOUR, value } from "../../test/kit.js";
@@ -523,5 +524,115 @@ describe("review of #77: access is never handed over by one person", () => {
         [person.staffId],
       ),
     ).rejects.toThrow(/undecided/);
+  });
+});
+
+describe("review of #78: the code kept safe, and links that never outlive their approver", () => {
+  async function approvedInvite(name: string, approver?: Staff) {
+    const admin = await member("administrator");
+    const { changeId, invite } = value(await proposeInvite(context(), admin, { idempotencyKey: key(), name, role: "support" })).response;
+    const by = approver ?? (await member("finance"));
+    const done = value(await approveChange(context(), by, { idempotencyKey: key(), changeId })).response;
+    return { admin, by, changeId, invite: invite as string, code: done.code as string, staffId: done.staffId };
+  }
+
+  it("keeps the code as a keyed hash: the database alone is no way to try codes", async () => {
+    clock.now += HOUR;
+    const { staffId, code } = await approvedInvite("Keyed Code");
+    const kept = await db.app.query("SELECT code_hash FROM app.staff_invites WHERE staff_id = $1", [staffId]);
+    const plain = (await db.app.query("SELECT encode(sha256(convert_to($1, 'UTF8')), 'hex') AS h", [code.replace("-", "")])).rows[0]?.h;
+    expect(kept.rows[0]?.code_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(kept.rows[0]?.code_hash).not.toBe(plain);
+  });
+
+  it("revokes the links someone approved when they are disabled, or stop being an approver", async () => {
+    const approver = await member("finance", "Leaving Approver");
+    const first = await approvedInvite("Approved By Them", approver);
+    const second = await approvedInvite("Approved By Them Too", approver);
+    const admin = await member("administrator");
+    value(await disableStaff(context(), admin, { idempotencyKey: key(), staffId: approver.staffId }));
+    expect(failure(await enrolOptions(context(), { invite: first.invite, code: first.code }))).toEqual({ code: "INVITE_INVALID" });
+    expect(failure(await enrolOptions(context(), { invite: second.invite, code: second.code }))).toEqual({ code: "INVITE_INVALID" });
+
+    const other = await member("compliance", "Moving Approver");
+    const third = await approvedInvite("Approved Before Move", other);
+    const move = value(await proposeRole(context(), admin, { idempotencyKey: key(), staffId: other.staffId, role: "support" })).response.changeId;
+    value(await approveChange(context(), await member("finance"), { idempotencyKey: key(), changeId: move }));
+    expect(failure(await enrolOptions(context(), { invite: third.invite, code: third.code }))).toEqual({ code: "INVITE_INVALID" });
+  });
+
+  it("does not finish making a passkey for someone disabled while it waited for them", async () => {
+    clock.now = Date.now();
+    const { staffId, invite, code } = await approvedInvite("Disabled Meanwhile");
+    const opened = value(await enrolOptions(context(), { invite, code }));
+    const holder = new pg.Client({ connectionString: db.ownerUri });
+    await holder.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT 1 FROM app.staff WHERE id = $1 FOR UPDATE", [staffId]);
+      const device = new SoftAuthenticator(OFFICE, "localhost");
+      const making = enrol(context(), { invite, code, challengeId: opened.challengeId, response: device.register(opened.options) });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await holder.query("UPDATE app.staff SET disabled_at = now() WHERE id = $1", [staffId]);
+      await holder.query("COMMIT");
+      expect(failure(await making)).toEqual({ code: "INVITE_INVALID" });
+    } finally {
+      await holder.end();
+    }
+    const passkeys = await db.app.query("SELECT count(*)::int AS n FROM app.staff_passkeys WHERE staff_id = $1", [staffId]);
+    expect(passkeys.rows[0]?.n).toBe(0);
+  });
+
+  it("records the links a new passkey revokes, and lists no link for someone disabled", async () => {
+    const { admin, staffId, invite, code, changeId } = await approvedInvite("Two Links");
+    const extra = "e".repeat(43);
+    await db.owner.query(
+      "INSERT INTO app.staff_invites (staff_id, token_hash, expires_at, created_at) VALUES ($1, encode(sha256(convert_to($2, 'UTF8')), 'hex'), now() + interval '1 day', now())",
+      [staffId, extra],
+    );
+    clock.now = Date.now();
+    const opened = value(await enrolOptions(context(), { invite, code }));
+    value(
+      await enrol(context(), { invite, code, challengeId: opened.challengeId, response: new SoftAuthenticator(OFFICE, "localhost").register(opened.options) }),
+    );
+    const revoked = await db.app.query("SELECT count(*)::int AS n FROM app.staff_events WHERE staff_id = $1 AND event = 'invite_revoked'", [staffId]);
+    expect(revoked.rows[0]?.n).toBe(1);
+
+    const later = await approvedInvite("Disabled Before Use");
+    value(await disableStaff(context(), admin, { idempotencyKey: key(), staffId: later.staffId }));
+    const shown = (await listChanges(context())).changes.map((c) => c.changeId);
+    expect(shown).not.toContain(later.changeId);
+    expect(shown).not.toContain(changeId);
+  });
+
+  it("refuses the database tricks: wrong codes counted down, a change approved where it was put forward, a codeless link for someone with a passkey", async () => {
+    const { staffId, invite } = await approvedInvite("Counted Up");
+    expect(failure(await enrolOptions(context(), { invite, code: "AAAAA-AAAAA" }))).toEqual({ code: "CODE_WRONG" });
+    await expect(db.app.query("UPDATE app.staff_invites SET wrong_codes = 0 WHERE staff_id = $1", [staffId])).rejects.toThrow(/only goes up/);
+
+    const person = await member("support");
+    const client = new pg.Client({ connectionString: db.appUri });
+    await client.connect();
+    try {
+      await client.query("BEGIN");
+      const made = await client.query(
+        "INSERT INTO app.staff_changes (mode, kind, staff_id, from_role, role, proposed_by, proposed_at) VALUES ('test', 'role', $1, 'support', 'administrator', 'x', now()) RETURNING id",
+        [person.staffId],
+      );
+      await expect(
+        client.query("UPDATE app.staff_changes SET outcome = 'approved', decided_by = 'y', decided_at = now() WHERE id = $1", [made.rows[0]?.id]),
+      ).rejects.toThrow(/never approved in the transaction/);
+    } finally {
+      await client.query("ROLLBACK");
+      await client.end();
+    }
+
+    const { staff: enrolled } = await signedIn("administrator");
+    await expect(
+      db.app.query("INSERT INTO app.staff_invites (staff_id, token_hash, expires_at, created_at) VALUES ($1, $2, now() + interval '1 day', now())", [
+        enrolled.staffId,
+        "f".repeat(64),
+      ]),
+    ).rejects.toThrow(/never had a passkey/);
   });
 });

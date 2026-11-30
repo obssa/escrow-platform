@@ -115,6 +115,16 @@ function sameHex(a: string, b: string): boolean {
   return a.length === b.length && timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
 }
 
+/** A value's keyed hash for one purpose, with the accounts' key, which is kept outside the database. */
+export function secretHash(ctx: Pick<AccountContext, "secrets">, purpose: string, value: string): string {
+  return keyed(ctx.secrets.accounts, purpose, value);
+}
+
+/** Whether a stored keyed hash is of this value, with the current key or the one before it. */
+export function matchesSecretHash(ctx: Pick<AccountContext, "secrets">, purpose: string, value: string, stored: string): boolean {
+  return keys(ctx as AccountContext).some((key) => sameHex(keyed(key, purpose, value), stored));
+}
+
 /** Gives up waiting for a row lock after a few seconds rather than holding a connection. */
 export async function shortLocks(tx: Queryable): Promise<void> {
   await tx.query("SET LOCAL lock_timeout = '3s'");

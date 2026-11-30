@@ -11,7 +11,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
-import { type AccountContext, settled, sha256, shortLocks, token } from "../accounts/account-flow.js";
+import { type AccountContext, matchesSecretHash, secretHash, settled, sha256, shortLocks, token } from "../accounts/account-flow.js";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { STAFF_ROLES, type StaffRole } from "../http/auth.js";
 import { transact } from "../platform/db.js";
@@ -32,6 +32,14 @@ type StaffEvent = "invited" | "enrolled" | "signed_in" | "signed_out" | "passkey
 /** Wrong confirmation codes a link takes before it is revoked. */
 export const CODE_TRIES = 5;
 
+/**
+ * How a confirmation code is kept: hashed with the accounts' key, which is not in the database, so a copy of the
+ * database is no way to try all the codes offline (review of #78).
+ */
+export function codeHash(ctx: Pick<AccountContext, "secrets">, code: string): string {
+  return secretHash(ctx, "staff-code", plainCode(code));
+}
+
 /** A confirmation code as people type it: case, spaces and dashes do not matter. */
 export function plainCode(code: string): string {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -47,6 +55,17 @@ export function newConfirmationCode(): string {
   const bytes = randomBytes(10);
   const letters = [...bytes].map((byte) => CODE_LETTERS[byte % 32] as string).join("");
   return `${letters.slice(0, 5)}-${letters.slice(5)}`;
+}
+
+/** The same, with the change a link came from. */
+async function recordFor(tx: Queryable, ctx: Pick<AccountContext, "mode" | "now">, staffId: string, event: StaffEvent, changeId: string | null): Promise<void> {
+  await tx.query(`INSERT INTO app.staff_events (mode, staff_id, event, by_staff, change_id, at) VALUES ($1, $2, $3, 'system', $4, ${TS(5)})`, [
+    ctx.mode,
+    staffId,
+    event,
+    changeId,
+    ctx.now(),
+  ]);
 }
 
 async function record(
@@ -186,7 +205,7 @@ export type CodeError = { readonly code: "CODE_NEEDED" } | { readonly code: "COD
 async function checkCode(tx: Queryable, ctx: AccountContext, invite: InviteRow, code: string | undefined): Promise<CodeError | null> {
   if (invite.code_hash === null) return null;
   if (code === undefined || plainCode(code) === "") return { code: "CODE_NEEDED" };
-  if (sha256(plainCode(code)) === invite.code_hash) return null;
+  if (matchesSecretHash(ctx, "staff-code", plainCode(code), invite.code_hash)) return null;
   const wrong = invite.wrong_codes + 1;
   await tx.query("UPDATE app.staff_invites SET wrong_codes = $2 WHERE id = $1", [invite.id, wrong]);
   await record(tx, ctx, invite.staff_id, "code_wrong");
@@ -236,7 +255,7 @@ export async function enrol(
     const wrong = await checkCode(tx, ctx, invite, input.code);
     if (wrong !== null) return ok(wrong);
     // One person's passkeys change one at a time: two links opened at once never leave two passkeys (review of #77).
-    await lockStaff(tx, invite.staff_id);
+    if (!(await lockStaff(tx, invite.staff_id))) return ok({ code: "INVITE_INVALID" });
     const challenge = await takeChallenge(tx, ctx, input.challengeId, "enrol", invite.staff_id);
     if (challenge === null) return ok({ code: "CHALLENGE_EXPIRED" });
     const checked = await verifyRegistrationResponse({
@@ -275,17 +294,26 @@ export async function enrol(
       await tx.query(`UPDATE app.staff_sessions SET ended_at = ${TS(2)} WHERE staff_id = $1 AND ended_at IS NULL`, [invite.staff_id, now]);
       await record(tx, ctx, invite.staff_id, "passkey_replaced");
     }
-    // Any other link for them still open is worth nothing now (review of #77).
-    await tx.query(`UPDATE app.staff_invites SET revoked_at = ${TS(2)} WHERE staff_id = $1 AND used_at IS NULL AND revoked_at IS NULL`, [invite.staff_id, now]);
+    // Any other link for them still open is worth nothing now (review of #77), and each is recorded (review of #78).
+    const others = await tx.query(
+      `UPDATE app.staff_invites SET revoked_at = ${TS(2)} WHERE staff_id = $1 AND used_at IS NULL AND revoked_at IS NULL RETURNING change_id`,
+      [invite.staff_id, now],
+    );
+    for (const row of others.rows as { change_id: string | null }[]) await recordFor(tx, ctx, invite.staff_id, "invite_revoked", row.change_id);
     const session = await openStaffSession(tx, ctx, invite.staff_id, passkeyId);
     return ok({ staffId: invite.staff_id, name: invite.name, role: invite.role, session });
   });
   return settled<StaffSignedIn, StaffSignInError | CodeError>(outcome);
 }
 
-/** Takes a staff member's own row lock: their passkeys and sessions change one transaction at a time. */
-async function lockStaff(tx: Queryable, staffId: string): Promise<void> {
-  await tx.query("SELECT 1 FROM app.staff WHERE id = $1 FOR UPDATE", [staffId]);
+/**
+ * Takes a staff member's own row lock: their passkeys and sessions change one transaction at a time. Returns whether
+ * they may still sign in, read after the lock: a disable that committed while waiting counts (review of #78).
+ */
+async function lockStaff(tx: Queryable, staffId: string): Promise<boolean> {
+  const found = await tx.query("SELECT disabled_at FROM app.staff WHERE id = $1 FOR UPDATE", [staffId]);
+  const row = found.rows[0] as { disabled_at: Date | null } | undefined;
+  return row !== undefined && row.disabled_at === null;
 }
 
 /* ---- Signing in ---- */
@@ -312,6 +340,7 @@ export async function staffSignIn(
     const owner = await tx.query("SELECT staff_id FROM app.staff_passkeys WHERE credential_id = $1", [String(input.response.id ?? "")]);
     const ownerId = (owner.rows[0] as { staff_id: string } | undefined)?.staff_id;
     if (ownerId !== undefined) await lockStaff(tx, ownerId);
+    // Whether they are still allowed is read by the query below, which runs after the lock.
     const found = await tx.query(
       `SELECT p.id, p.staff_id, p.public_key, p.counter::text AS counter, p.transports, s.name, s.role
          FROM app.staff_passkeys p JOIN app.staff s ON s.id = p.staff_id
