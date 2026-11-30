@@ -69,7 +69,10 @@ export function safeBack(value: string | null): string {
   const own = webConfig().publicUrl;
   try {
     const url = new URL(value, own);
-    return url.origin === own ? `${url.pathname}${url.search}${url.hash}` : "/";
+    const path = `${url.pathname}${url.search}${url.hash}`;
+    // Reading the address removes dot segments, so "/.//evil.example" becomes "//evil.example": a path that starts
+    // with two slashes (or a slash and a backslash) names another site, and so does anything that reads as one again.
+    return url.origin === own && !/^\/[/\\]/.test(path) && new URL(path, own).origin === own ? path : "/";
   } catch {
     return "/";
   }
