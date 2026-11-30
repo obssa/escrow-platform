@@ -1,19 +1,20 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
+import { createKit, failure, HOUR, START, terms, value } from "../../test/kit.js";
+import { requestTermsChange } from "../deals/agreement-flow.js";
 import { appealDispute, decideAppealFinally, decideDispute, reviewIfNegotiationEnded } from "../deals/case-flow.js";
 import { openDispute } from "../deals/dispute-flow.js";
 import { makeOffer } from "../deals/dispute-offer-flow.js";
 import { acceptDelivery, markDelivered } from "../deals/release-flow.js";
 import type { Staff } from "../http/auth.js";
 import { allMigrations } from "../platform/migrations.js";
-import { getDisputeCase, inspectDeal } from "./cases.js";
+import { agreementFor, getDisputeCase, HIDDEN, inspectDeal } from "./cases.js";
 
 /** What staff read when handling a case (R2 step 8): the dispute case, agreement first; the deal inspector. */
 
 let db: TestDatabase;
 const kit = createKit(() => db);
-const { clock, context, active, key } = kit;
+const { clock, context, active, proposed, key } = kit;
 const finance: Staff = { staffId: "finance_1", role: "finance" };
 const support: Staff = { staffId: "support_1", role: "support" };
 const handler: Staff = { staffId: "handler_9", role: "dispute_handler" };
@@ -99,7 +100,7 @@ describe("the dispute case", () => {
       "close",
     ]);
     expect(found.agreement.versions).toHaveLength(1);
-    // What people wrote is hidden from support, whose view of personal details is masked (docs/04).
+    // What people wrote can hold personal details no rule can mask: hidden from support (docs/04).
     const forSupport = value(await getDisputeCase(context(), support, disputeId));
     expect([forSupport.dispute["statement"], forSupport.dispute["decisionNote"], forSupport.appeal?.["statement"], forSupport.appeal?.["finalNote"]]).toEqual([
       "(hidden for your role)",
@@ -109,6 +110,24 @@ describe("the dispute case", () => {
     ]);
     expect(failure(await getDisputeCase(context(), handler, "not-a-dispute"))).toEqual({ code: "NOT_FOUND" });
     expect(failure(await getDisputeCase(context({ mode: "live" }), handler, disputeId))).toEqual({ code: "NOT_FOUND" });
+  });
+});
+
+describe("how a deal was agreed, by role", () => {
+  it("shows every role the agreed terms, but the reason given for a change only to roles that read what people wrote", async () => {
+    const { deal, seller } = await proposed();
+    const cheaper = terms({ price: { amount: "90000", currency: "ETB" } });
+    value(
+      await requestTermsChange(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, terms: cheaper, reason: "Call me on 0911 000000" }),
+    );
+
+    const forHandler = value(await agreementFor(context(), handler, deal.id));
+    expect(forHandler.versions.map((v) => v.reason)).toEqual(["", "Call me on 0911 000000"]);
+    const forSupport = value(await agreementFor(context(), support, deal.id));
+    // The first version has no reason: nothing to hide. The terms themselves are what was agreed, shown in full.
+    expect(forSupport.versions.map((v) => v.reason)).toEqual(["", HIDDEN]);
+    expect(forSupport.versions[1]?.document).toEqual(forHandler.versions[1]?.document);
+    expect(failure(await agreementFor(context(), support, "nope"))).toEqual({ code: "NOT_FOUND" });
   });
 });
 

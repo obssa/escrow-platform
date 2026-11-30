@@ -1,5 +1,5 @@
 import { Form, useActionData, useSearchParams } from "react-router";
-import { isValidName, safeBack, signIn } from "../lib/session.server.js";
+import { isValidName, requireSameOrigin, safeBack, signIn } from "../lib/session.server.js";
 
 export function meta() {
   return [{ title: "Sign in (test mode)" }];
@@ -10,6 +10,7 @@ export function meta() {
  * Real sign-in with a passkey or PIN (docs/04) replaces this before live mode.
  */
 export async function action({ request }: { request: Request }) {
+  requireSameOrigin(request);
   const form = await request.formData();
   const name = String(form.get("name") ?? "").trim();
   if (!isValidName(name)) return { error: "Use 1 to 100 letters, numbers, hyphens or underscores." };

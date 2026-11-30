@@ -55,3 +55,10 @@ export function subjects(payload: Readonly<Record<string, unknown>>): { readonly
     return typeof id === "string" ? [{ label, id }] : [];
   });
 }
+
+/** How many items wait, as the page says it. Unknown when the queue could not be read. */
+export function queueLine(open: number | null, shown: number): string {
+  if (open === null) return "the queue could not be read just now.";
+  if (open === 0) return "nothing waiting.";
+  return `${open} waiting, oldest first.${open > shown ? ` Showing the first ${shown}.` : ""}`;
+}

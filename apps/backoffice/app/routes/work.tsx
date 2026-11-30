@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { Form, useActionData, useLoaderData, useNavigation } from "react-router";
 import { api } from "../lib/api.server.js";
-import { requireStaff } from "../lib/session.server.js";
-import { ROLE_LABEL, subjects, topicOf } from "../lib/staff.js";
+import { requireSameOrigin, requireStaff } from "../lib/session.server.js";
+import { queueLine, ROLE_LABEL, subjects, topicOf } from "../lib/staff.js";
 
 /**
  * The work queue: what the system has asked a person to look at, for this staff member's role, oldest first
@@ -26,10 +26,12 @@ export async function loader({ request }: { request: Request }) {
   const work = await api<{ readonly items: readonly WorkItem[]; readonly open: number }>("GET", "/v1/staff/work", staff);
   // A fresh key for each form on the page, so sending one twice does it once.
   const items = work.ok ? work.value.items.map((item) => ({ ...item, key: randomUUID() })) : [];
-  return { staff, items, open: work.ok ? work.value.open : 0, error: work.ok ? null : work.problem.title, now: Date.now() };
+  // When the queue could not be read, how many items wait is unknown: never shown as "nothing waiting".
+  return { staff, items, open: work.ok ? work.value.open : null, error: work.ok ? null : work.problem.title, now: Date.now() };
 }
 
 export async function action({ request }: { request: Request }) {
+  requireSameOrigin(request);
   const staff = await requireStaff(request);
   const form = await request.formData();
   const workId = encodeURIComponent(String(form.get("workId") ?? ""));
@@ -40,7 +42,9 @@ export async function action({ request }: { request: Request }) {
       ? await api("POST", `/v1/staff/work/${workId}/retry`, staff, { idempotencyKey })
       : await api("POST", `/v1/staff/work/${workId}/handled`, staff, { idempotencyKey, body: { note: String(form.get("note") ?? "") } });
   if (result.ok) return { done: intent === "retry" ? "Put back for the system to try again." : "Marked handled." };
-  return { error: result.problem.status === 400 ? "Say what you did, in a few words." : result.problem.title };
+  // Only a note that is missing or too long is the person's to fix; any other refusal is said as the API says it.
+  const noteMissing = intent !== "retry" && result.problem.code === "INVALID_REQUEST";
+  return { error: noteMissing ? "Say what you did, in a few words." : result.problem.title };
 }
 
 /** How long ago, in the largest whole unit. */
@@ -59,8 +63,7 @@ export default function WorkQueue() {
     <main className="wide">
       <h1>Work queue</h1>
       <p className="muted">
-        For {ROLE_LABEL[staff.role]}: {open === 0 ? "nothing waiting." : `${open} waiting, oldest first.`}
-        {open > items.length ? ` Showing the first ${items.length}.` : ""}
+        For {ROLE_LABEL[staff.role]}: {queueLine(open, items.length)}
       </p>
       {error ? (
         <div className="banner danger" role="alert">

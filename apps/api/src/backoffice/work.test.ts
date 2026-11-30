@@ -172,5 +172,19 @@ describe("review of #53 and #54: a held-up deal stays open for each reason", () 
     ]);
     const codesItem = await queue("test", "deal.review_needed", { dealId: codes.deal.id });
     expect(failure(await handleWork(context(), support, { idempotencyKey: key(), workId: codesItem, note: "x" }))).toEqual({ code: "STILL_OPEN" });
+    // Once the deal is no longer waiting for the handover, the codes no longer hold it up.
+    await db.owner.query("UPDATE app.deals SET state = 'COMPLETED' WHERE id = $1", [codes.deal.id]);
+    value(await handleWork(context(), support, { idempotencyKey: key(), workId: codesItem, note: "Handed over in the end." }));
+  });
+
+  it("review of #55-#57: one code short of the limit does not hold the item open (the count is checked, not only the row)", async () => {
+    const fewer = await kit.active();
+    await db.owner.query("INSERT INTO app.handover_codes (deal_id, code_hash, issued_at, issued_count) VALUES ($1, $2, now(), $3)", [
+      fewer.deal.id,
+      "b".repeat(64),
+      HANDOVER_CODES - 1,
+    ]);
+    const item = await queue("test", "deal.review_needed", { dealId: fewer.deal.id });
+    value(await handleWork(context(), support, { idempotencyKey: key(), workId: item, note: "Still has a code left." }));
   });
 });

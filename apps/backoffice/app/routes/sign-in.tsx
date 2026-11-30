@@ -1,5 +1,5 @@
 import { data, Form, useActionData, useSearchParams } from "react-router";
-import { safeBack, signIn } from "../lib/session.server.js";
+import { requireSameOrigin, safeBack, signIn } from "../lib/session.server.js";
 import { isRole, isStaffId, ROLE_LABEL, ROLES } from "../lib/staff.js";
 
 export function meta() {
@@ -7,6 +7,7 @@ export function meta() {
 }
 
 export async function action({ request }: { request: Request }) {
+  requireSameOrigin(request);
   const form = await request.formData();
   const staffId = String(form.get("staffId") ?? "").trim();
   const role = String(form.get("role") ?? "");

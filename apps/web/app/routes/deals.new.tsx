@@ -4,7 +4,7 @@ import { Form, redirect, useActionData, useLoaderData, useSearchParams } from "r
 import { api } from "../lib/api.server.js";
 import { CATEGORY_LABEL, DELIVERY_LABEL, type DealView, FEE_PAYER_LABEL, RETURN_LABEL, SUGGESTED_POINTS } from "../lib/deal.js";
 import { limitMessage, problemMessage } from "../lib/format.js";
-import { requireUser } from "../lib/session.server.js";
+import { requireSameOrigin, requireUser } from "../lib/session.server.js";
 
 export function meta() {
   return [{ title: "Start a deal" }];
@@ -24,6 +24,7 @@ function endOfDay(date: string): number | null {
 }
 
 export async function action({ request }: { request: Request }) {
+  requireSameOrigin(request);
   const userId = await requireUser(request);
   const form = await request.formData();
   const get = (name: string): string => String(form.get(name) ?? "").trim();
