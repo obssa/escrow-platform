@@ -750,3 +750,17 @@ describe("review of #80: refusing no more than needed", () => {
     expect(await linksOnOtherKeys(context())).toBe(before - 1);
   });
 });
+
+describe("review of #82: only a new passkey still open vouches for someone again", () => {
+  it("disables someone a removed approver let in, even after a role change someone else approved", async () => {
+    clock.now += HOUR;
+    const admin = await member("administrator");
+    const first = await member("finance", "Removed Approver Two");
+    const { changeId } = value(await proposeInvite(context(), admin, { idempotencyKey: key(), name: "Role Changed Only", role: "support" })).response;
+    const staffId = value(await approveChange(context(), first, { idempotencyKey: key(), changeId })).response.staffId;
+    const move = value(await proposeRole(context(), admin, { idempotencyKey: key(), staffId, role: "compliance" })).response.changeId;
+    value(await approveChange(context(), await member("compliance"), { idempotencyKey: key(), changeId: move }));
+    value(await disableStaff(context(), await member("administrator"), { idempotencyKey: key(), staffId: first.staffId }));
+    expect((await listTeam(context())).members.find((m) => m.staffId === staffId)?.disabledAt).not.toBeNull();
+  });
+});

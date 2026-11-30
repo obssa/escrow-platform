@@ -557,7 +557,7 @@ describe("a payout waits after the person to be paid trusts a new device (docs/0
   it("holds the payout until the rule's hours after the device, then sends it", async () => {
     const { payoutId, accountId } = await releasedToAccount(HOUR);
     const hold = PLACEHOLDER_RULE_SET.review.newDeviceHoldHours;
-    expect(await payeeHeldUntil(context(), accountId)).toEqual({ until: clock.now - HOUR + hold * HOUR, rulesMissing: false });
+    expect(await payeeHeldUntil(context(), accountId)).toEqual({ until: clock.now - HOUR + hold * HOUR, reason: null });
     expect(await sendPayout(context(), payoutId)).toBe("new_device");
     expect(await payoutRow(payoutId)).toMatchObject({ state: "QUEUED" });
     clock.now += (hold - 1) * HOUR + 1;
@@ -578,12 +578,12 @@ describe("a payout waits after the person to be paid trusts a new device (docs/0
     await db.owner.query("UPDATE app.devices SET revoked_at = now() WHERE account_id = $1", [accountId]);
     expect(await sendPayout(context(), payoutId)).toBe("new_device");
     const none = context({ ruleSets: [] });
-    expect(await payeeHeldUntil(none, accountId)).toEqual({ until: Number.MAX_SAFE_INTEGER, rulesMissing: true });
+    expect(await payeeHeldUntil(none, accountId)).toEqual({ until: Number.MAX_SAFE_INTEGER, reason: "RULES_UNAVAILABLE" });
   });
 
   it("does not touch people who are not accounts, nor payouts already sent", async () => {
     const { payoutId, seller } = await released();
-    expect(await payeeHeldUntil(context(), seller)).toEqual({ until: 0, rulesMissing: false });
+    expect(await payeeHeldUntil(context(), seller)).toEqual({ until: 0, reason: null });
     expect(await sendPayout(context(), payoutId)).toBe("submitted");
   });
 
@@ -635,10 +635,15 @@ describe("review of #81: the hold on every send, to the account first sent to", 
     expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("new_device");
     expect(sentTo).toHaveLength(1);
     clock.now += PLACEHOLDER_RULE_SET.review.newDeviceHoldHours * HOUR + 1;
+    // The account is no longer the one this reference was sent to: nothing more goes out under it; a person looks.
+    expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("held");
+    expect(sentTo).toHaveLength(1);
+    expect(await payoutRow(deal.payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_CHANGED" });
+    // The same account again: sent again under the same reference, to it.
+    kit.destinations.set(accountId, { kind: "bank", institution: "cbe", accountNumber: "1000888", accountName: "First Account" });
     expect(await sendPayout(context({ provider: watching }), deal.payoutId)).toBe("submitted");
     expect(sentTo).toHaveLength(2);
     expect(sentTo[1]).toEqual(sentTo[0]);
-    expect(sentTo[1]).toMatchObject({ accountNumber: "1000888" });
   });
 
   it("sees a device trusted between the first look and the send", async () => {
@@ -672,5 +677,54 @@ describe("review of #81: the hold on every send, to the account first sent to", 
     expect(await sendPayout(none, deal.payoutId)).toBe("new_device");
     expect(await payoutRow(deal.payoutId)).toMatchObject({ state: "QUEUED", attention: "RULES_UNAVAILABLE" });
     expect(await messages("payout.attention", deal.deal.id)).toBe(1);
+  });
+});
+
+describe("review of #83: where an attempt went, kept as a fingerprint", () => {
+  it("keeps a keyed fingerprint per attempt, never the account itself", async () => {
+    const { payoutId } = await released();
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    const kept = await one("SELECT destination_hash FROM app.transfer_attempts WHERE owner_id = $1", [payoutId]);
+    expect(kept.destination_hash).toMatch(/^[0-9a-f]{64}$/);
+    const columns = await db.app.query(
+      "SELECT column_name FROM information_schema.columns WHERE table_name = 'payouts' AND column_name LIKE 'sent_destination%'",
+    );
+    expect(columns.rows).toEqual([]);
+    await expect(db.app.query("UPDATE app.transfer_attempts SET destination_hash = NULL WHERE owner_id = $1", [payoutId])).rejects.toThrow(/set once/);
+  });
+
+  it("never sends again under a reference whose first send kept no fingerprint", async () => {
+    const { payoutId } = await released();
+    sim.faults.outages = 1;
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    // As a payout sent before fingerprints were kept.
+    await db.owner.query(
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.transfer_attempts SET destination_hash = NULL WHERE owner_id = '${payoutId}'; COMMIT;`,
+    );
+    expect(await sendPayout(context(), payoutId)).toBe("held");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_UNKNOWN" });
+  });
+
+  it("never writes a missing rule set over another reason, and names a payee who is not an account in live mode", async () => {
+    const deal = await released();
+    const account = await one(
+      `INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', '+2519' || lpad((floor(random() * 1e8))::int::text, 8, '0'), now()) RETURNING id`,
+      [],
+    );
+    const accountId = account.id as string;
+    kit.destinations.set(accountId, { kind: "bank", institution: "cbe", accountNumber: "1000777", accountName: "Marked Seller" });
+    await db.owner.query(
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.deals SET seller_id = '${accountId}' WHERE id = '${deal.deal.id}'; COMMIT;`,
+    );
+    await db.owner.query(
+      "INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, md5(random()::text) || md5(random()::text), now() - interval '1000 hours', now() + interval '1 day', now())",
+      [accountId],
+    );
+    await db.app.query("UPDATE app.payouts SET attention = 'AMOUNT_MISMATCH' WHERE id = $1", [deal.payoutId]);
+    const before = await messages("payout.attention", deal.deal.id);
+    expect(await sendPayout(context({ ruleSets: [] }), deal.payoutId)).toBe("new_device");
+    expect(await payoutRow(deal.payoutId)).toMatchObject({ attention: "AMOUNT_MISMATCH" });
+    expect(await messages("payout.attention", deal.deal.id)).toBe(before);
+    expect((await payeeHeldUntil(context({ mode: "live" }), deal.seller)).reason).toBe("PAYEE_NOT_ACCOUNT");
   });
 });

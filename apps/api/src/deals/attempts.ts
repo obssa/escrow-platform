@@ -19,10 +19,19 @@ export type AttemptKind = "payout" | "refund";
 export const GIVEN_UP_WATCH_MS = 3 * 24 * 3_600_000;
 
 /** Records a reference when a request is about to be made under it. Safe to call for every request. */
-export async function recordAttempt(tx: Queryable, kind: AttemptKind, ownerId: string, reference: string, attempt: number, now: number): Promise<void> {
+export async function recordAttempt(
+  tx: Queryable,
+  kind: AttemptKind,
+  ownerId: string,
+  reference: string,
+  attempt: number,
+  now: number,
+  destinationHash: string | null = null,
+): Promise<void> {
   await tx.query(
-    `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at) VALUES ($1, $2, $3, $4, ${TS(5)}) ON CONFLICT (reference) DO NOTHING`,
-    [reference, kind, ownerId, attempt, now],
+    `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, destination_hash) VALUES ($1, $2, $3, $4, ${TS(5)}, $6)
+     ON CONFLICT (reference) DO NOTHING`,
+    [reference, kind, ownerId, attempt, now, destinationHash],
   );
 }
 
