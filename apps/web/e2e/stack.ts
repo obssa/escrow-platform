@@ -57,6 +57,7 @@ export default async function setup(): Promise<() => Promise<void>> {
   const api = start("api", ["--import", "tsx", "src/main.ts"], root("apps/api"), {
     DATABASE_URL: app.toString(),
     HANDOVER_CODE_SECRET: "k".repeat(32),
+    ACCOUNTS_SECRET: "c".repeat(32),
     MIGRATION_DATABASE_URL: owner,
     PORT: String(API_PORT),
     MODE: "test",

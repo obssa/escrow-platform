@@ -4,7 +4,7 @@ import type { Queryable } from "@escrow/ledger";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { type Pool, transact } from "../platform/db.js";
 import { normalizePhone } from "./phone.js";
-import { hashPin, newSalt, pinMatches, pinProblem } from "./pin.js";
+import { hashPin, newSalt, pinProblem } from "./pin.js";
 import { codeMessage, type SmsSender } from "./sms.js";
 
 /**
@@ -13,6 +13,9 @@ import { codeMessage, type SmsSender } from "./sms.js";
  * A phone number is proven by an SMS code; the code proves the number only. A PIN, with a device trusted that way,
  * signs the person in. Codes, device tokens and session tokens are random and kept only as hashes; the PIN as
  * Argon2id. Every event is recorded in `auth_events`, by account id, never with the number or a secret.
+ *
+ * The slow work (Argon2) is done before any row is locked, so a burst of requests for one account cannot hold the
+ * database's connections; each transaction also gives up waiting for a lock after a few seconds.
  */
 
 export interface AccountContext {
@@ -21,18 +24,26 @@ export interface AccountContext {
   readonly now: () => number;
   readonly sms: SmsSender;
   readonly secrets: {
-    /** The key for codes' keyed hashes and the PIN's Argon2 secret. Kept outside the database. */
+    /** The accounts' own key: codes' keyed hashes and the PIN's Argon2 secret. Kept outside the database. */
     readonly accounts: string;
+    /** The key before the last rotation, while PINs made with it are being re-made with the new one. */
+    readonly accountsPrevious?: string | undefined;
   };
 }
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 export const LIMITS = {
   codeMinutes: 10,
   codeTries: 5,
   codesPerMinute: 1,
   codesPerHour: 5,
+  codesPerDay: 10,
+  /** Wrong codes for one number, across all its codes, in a day: then no more codes for it that day. */
+  wrongCodesPerDay: 10,
+  /** Codes for all numbers together in an hour: a ceiling on what an attacker can make us send. */
+  codesPerHourAll: 500,
   proofMinutes: 10,
   pinLockAfter: 5,
   pinLockMinutes: 15,
@@ -41,6 +52,8 @@ export const LIMITS = {
   sessionIdleHours: 2,
   sessionMaxHours: 12,
   stepUpMinutes: 5,
+  /** Codes, and the numbers in them, are forgotten after this. */
+  keepCodesDays: 30,
 } as const;
 
 /** A fresh secret token for the person, and the hash we keep. */
@@ -53,12 +66,22 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function keyed(ctx: AccountContext, purpose: string, value: string): string {
-  return createHmac("sha256", ctx.secrets.accounts).update(`${purpose}:${value}`).digest("hex");
+/** The keys to try, newest first. */
+function keys(ctx: AccountContext): readonly string[] {
+  return ctx.secrets.accountsPrevious === undefined ? [ctx.secrets.accounts] : [ctx.secrets.accounts, ctx.secrets.accountsPrevious];
+}
+
+function keyed(key: string, purpose: string, value: string): string {
+  return createHmac("sha256", key).update(`${purpose}:${value}`).digest("hex");
 }
 
 function sameHex(a: string, b: string): boolean {
   return a.length === b.length && timingSafeEqual(Buffer.from(a, "hex"), Buffer.from(b, "hex"));
+}
+
+/** Gives up waiting for a row lock after a few seconds rather than holding a connection. */
+async function shortLocks(tx: Queryable): Promise<void> {
+  await tx.query("SET LOCAL lock_timeout = '3s'");
 }
 
 type AuthEvent =
@@ -85,8 +108,9 @@ async function record(tx: Queryable, ctx: AccountContext, accountId: string | nu
 export type CodeError = { readonly code: "INVALID_PHONE" } | { readonly code: "TOO_MANY_CODES" } | { readonly code: "SMS_UNAVAILABLE" };
 
 /**
- * Sends a six-digit code to a number. The answer is the same whether or not the number has an account. At most one
- * code a minute and five an hour per number, so the number cannot be flooded and the code cannot be fished for.
+ * Sends a six-digit code to a number. The answer is the same whether or not the number has an account. Per number:
+ * one code a minute, five an hour, ten a day, and none once ten wrong codes were entered that day. For all numbers
+ * together, a ceiling an hour. Limits by the sender's address are kept by the web app, which knows it.
  */
 export async function sendCode(ctx: AccountContext, input: { readonly phone: string }): Promise<Result<{ readonly challengeId: string }, CodeError>> {
   const phone = normalizePhone(input.phone);
@@ -94,18 +118,28 @@ export async function sendCode(ctx: AccountContext, input: { readonly phone: str
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
   const now = ctx.now();
   const made = await transact(ctx.pool, async (tx): Promise<Result<string, CodeError>> => {
+    await shortLocks(tx);
     // One request per number at a time, so two at once cannot both slip under the limit.
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`phone:${ctx.mode}:${phone}`]);
     const recent = await tx.query(
-      `SELECT count(*) FILTER (WHERE created_at > ${TS(3)})::int AS minute, count(*)::int AS hour
-         FROM app.phone_codes WHERE mode = $1 AND phone = $2 AND created_at > ${TS(4)}`,
-      [ctx.mode, phone, now - MINUTE, now - HOUR],
+      `SELECT count(*) FILTER (WHERE created_at > ${TS(3)})::int AS minute, count(*) FILTER (WHERE created_at > ${TS(4)})::int AS hour,
+              count(*)::int AS day, coalesce(sum(tries), 0)::int AS wrong
+         FROM app.phone_codes WHERE mode = $1 AND phone = $2 AND created_at > ${TS(5)}`,
+      [ctx.mode, phone, now - MINUTE, now - HOUR, now - DAY],
     );
-    const counts = recent.rows[0] as { minute: number; hour: number };
-    if (counts.minute >= LIMITS.codesPerMinute || counts.hour >= LIMITS.codesPerHour) return err({ code: "TOO_MANY_CODES" });
+    const counts = recent.rows[0] as { minute: number; hour: number; day: number; wrong: number };
+    const all = await tx.query(`SELECT count(*)::int AS hour FROM app.phone_codes WHERE mode = $1 AND created_at > ${TS(2)}`, [ctx.mode, now - HOUR]);
+    if (
+      counts.minute >= LIMITS.codesPerMinute ||
+      counts.hour >= LIMITS.codesPerHour ||
+      counts.day >= LIMITS.codesPerDay ||
+      counts.wrong >= LIMITS.wrongCodesPerDay ||
+      (all.rows[0] as { hour: number }).hour >= LIMITS.codesPerHourAll
+    )
+      return err({ code: "TOO_MANY_CODES" });
     const created = await tx.query(
       `INSERT INTO app.phone_codes (mode, phone, code_hash, expires_at, created_at) VALUES ($1, $2, $3, ${TS(4)}, ${TS(5)}) RETURNING id`,
-      [ctx.mode, phone, keyed(ctx, "code", code), now + LIMITS.codeMinutes * MINUTE, now],
+      [ctx.mode, phone, keyed(ctx.secrets.accounts, "code", code), now + LIMITS.codeMinutes * MINUTE, now],
     );
     const account = await tx.query("SELECT id FROM app.accounts WHERE mode = $1 AND phone = $2", [ctx.mode, phone]);
     await record(tx, ctx, (account.rows[0] as { id: string } | undefined)?.id ?? null, "code_sent");
@@ -117,13 +151,18 @@ export async function sendCode(ctx: AccountContext, input: { readonly phone: str
   return sent.ok ? ok({ challengeId: made.value }) : sent;
 }
 
-export type VerifyError = { readonly code: "NOT_FOUND" } | { readonly code: "CODE_EXPIRED" } | { readonly code: "CODE_WRONG"; readonly triesLeft: number };
+export type VerifyError =
+  | { readonly code: "NOT_FOUND" }
+  | { readonly code: "CODE_EXPIRED" }
+  | { readonly code: "TOO_MANY_CODES" }
+  | { readonly code: "CODE_WRONG"; readonly triesLeft: number };
 
 type CodeRow = { id: string; code_hash: string; tries: number; expires_at: string; proven_at: string | null; phone: string };
 
 /**
  * Checks the code. The right code gives a one-time proof of the number, valid ten minutes, to set or enter the PIN,
- * and says whether the number already has an account. Five wrong codes use the code up.
+ * and says whether the number already has an account. Five wrong tries use a code up; ten wrong in a day, across all
+ * the number's codes, stop it for the day.
  */
 export async function verifyCode(
   ctx: AccountContext,
@@ -132,6 +171,7 @@ export async function verifyCode(
   if (!UUID.test(input.challengeId)) return err({ code: "NOT_FOUND" });
   const proof = token();
   const outcome = await transact(ctx.pool, async (tx): Promise<Result<{ readonly proof: string; readonly hasAccount: boolean } | VerifyError, never>> => {
+    await shortLocks(tx);
     const found = await tx.query(
       `SELECT id, code_hash, tries, ${MS("expires_at")} AS expires_at, proven_at, phone FROM app.phone_codes WHERE id = $1 AND mode = $2 FOR UPDATE`,
       [input.challengeId, ctx.mode],
@@ -139,9 +179,17 @@ export async function verifyCode(
     const row = found.rows[0] as CodeRow | undefined;
     if (row === undefined) return ok({ code: "NOT_FOUND" });
     if (row.proven_at !== null || Number(row.expires_at) <= ctx.now() || row.tries >= LIMITS.codeTries) return ok({ code: "CODE_EXPIRED" });
+    // Every code of the number in the last day, under the same lock sendCode takes, so tries cannot race past the cap.
+    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`phone:${ctx.mode}:${row.phone}`]);
+    const wrongToday = await tx.query(
+      `SELECT coalesce(sum(tries), 0)::int AS wrong FROM app.phone_codes WHERE mode = $1 AND phone = $2 AND created_at > ${TS(3)}`,
+      [ctx.mode, row.phone, ctx.now() - DAY],
+    );
+    if ((wrongToday.rows[0] as { wrong: number }).wrong >= LIMITS.wrongCodesPerDay) return ok({ code: "TOO_MANY_CODES" });
     const account = await tx.query("SELECT id, pin_hash IS NOT NULL AS has_pin FROM app.accounts WHERE mode = $1 AND phone = $2", [ctx.mode, row.phone]);
     const accountRow = account.rows[0] as { id: string; has_pin: boolean } | undefined;
-    if (!/^\d{6}$/.test(input.code) || !sameHex(keyed(ctx, "code", input.code), row.code_hash)) {
+    const right = /^\d{6}$/.test(input.code) && keys(ctx).some((key) => sameHex(keyed(key, "code", input.code), row.code_hash));
+    if (!right) {
       // A wrong code is kept as a try even though the answer is a refusal.
       await tx.query("UPDATE app.phone_codes SET tries = tries + 1 WHERE id = $1", [row.id]);
       await record(tx, ctx, accountRow?.id ?? null, "code_wrong");
@@ -151,8 +199,16 @@ export async function verifyCode(
     await record(tx, ctx, accountRow?.id ?? null, "phone_proven");
     return ok({ proof: proof.value, hasAccount: accountRow?.has_pin === true });
   });
-  const value = (outcome as { readonly ok: true; readonly value: { readonly proof: string; readonly hasAccount: boolean } | VerifyError }).value;
-  return "code" in value ? err(value) : ok(value);
+  return settled<{ readonly proof: string; readonly hasAccount: boolean }, VerifyError>(outcome);
+}
+
+/** Forgets codes, and the numbers in them, after 30 days. Run by the worker. */
+export async function forgetOldCodes(ctx: Pick<AccountContext, "pool" | "mode" | "now">, limit: number): Promise<number> {
+  const forgotten = await ctx.pool.query(
+    `DELETE FROM app.phone_codes WHERE id IN (SELECT id FROM app.phone_codes WHERE mode = $1 AND created_at < ${TS(2)} LIMIT $3) RETURNING 1`,
+    [ctx.mode, ctx.now() - LIMITS.keepCodesDays * DAY, limit],
+  );
+  return forgotten.rows.length;
 }
 
 /* ---- The PIN, devices and sessions ---- */
@@ -190,21 +246,44 @@ type AccountRow = {
 
 const ACCOUNT_COLUMNS = `id, pin_hash, pin_salt, pin_failures, ${MS("pin_locked_until")} AS pin_locked_until, pin_blocked`;
 
+/** Which key, if any, the PIN matches the stored hash with: the current one, or the one before a rotation. */
+type Verdict = "current" | "previous" | "wrong";
+
+async function judgePin(ctx: AccountContext, pin: string, salt: Buffer | null, stored: Buffer | null): Promise<Verdict> {
+  if (salt === null || stored === null || !/^\d{6}$/.test(pin)) return "wrong";
+  const [current, previous] = keys(ctx);
+  const matches = async (key: string): Promise<boolean> => {
+    const candidate = await hashPin(pin, salt, key);
+    return candidate.length === stored.length && timingSafeEqual(candidate, stored);
+  };
+  if (await matches(current as string)) return "current";
+  return previous !== undefined && (await matches(previous)) ? "previous" : "wrong";
+}
+
+/** A PIN judged before the row was locked, with what it was judged against, to check nothing changed meanwhile. */
+type Judged = { readonly verdict: Verdict; readonly against: Buffer | null };
+
+async function judgeAccount(ctx: AccountContext, accountId: string, pin: string): Promise<Judged> {
+  const found = await ctx.pool.query("SELECT pin_hash, pin_salt FROM app.accounts WHERE id = $1", [accountId]);
+  const row = found.rows[0] as { pin_hash: Buffer | null; pin_salt: Buffer | null } | undefined;
+  return { verdict: await judgePin(ctx, pin, row?.pin_salt ?? null, row?.pin_hash ?? null), against: row?.pin_hash ?? null };
+}
+
 /**
- * Checks a PIN against a locked account row, counting wrong tries: five in a row lock the PIN for 15 minutes, ten
- * block it until recovery. A right PIN clears the count. The caller commits either way, so the count is kept.
+ * Applies a PIN's verdict to the locked account row, counting wrong tries: five in a row lock the PIN for 15 minutes,
+ * ten block it until recovery. A right PIN clears the count, and one made with the old key is made again with the
+ * new. If the PIN changed between judging and locking (rare), it is judged again under the lock.
  */
-async function checkPin(tx: Queryable, ctx: AccountContext, account: AccountRow, pin: string): Promise<PinError | null> {
+async function checkPin(tx: Queryable, ctx: AccountContext, account: AccountRow, pin: string, judged: Judged): Promise<PinError | null> {
   if (account.pin_blocked) return { code: "PIN_BLOCKED" };
   const lockedUntil = account.pin_locked_until === null ? 0 : Number(account.pin_locked_until);
   if (lockedUntil > ctx.now()) return { code: "PIN_LOCKED", until: lockedUntil };
-  const right =
-    account.pin_hash !== null &&
-    account.pin_salt !== null &&
-    /^\d{6}$/.test(pin) &&
-    (await pinMatches(pin, account.pin_salt, account.pin_hash, ctx.secrets.accounts));
-  if (right) {
+  const unchanged = judged.against !== null && account.pin_hash !== null && judged.against.equals(account.pin_hash);
+  const verdict = unchanged ? judged.verdict : await judgePin(ctx, pin, account.pin_salt, account.pin_hash);
+  if (verdict !== "wrong") {
     if (account.pin_failures > 0) await tx.query("UPDATE app.accounts SET pin_failures = 0, pin_locked_until = NULL WHERE id = $1", [account.id]);
+    if (verdict === "previous")
+      await tx.query("UPDATE app.accounts SET pin_hash = $2 WHERE id = $1", [account.id, await hashPin(pin, account.pin_salt as Buffer, ctx.secrets.accounts)]);
     return null;
   }
   const failures = account.pin_failures + 1;
@@ -238,43 +317,56 @@ async function openSession(tx: Queryable, ctx: AccountContext, accountId: string
  * person can try again within its ten minutes; the PIN's own limits apply.
  */
 export async function signInWithProof(ctx: AccountContext, input: { readonly proof: string; readonly pin: string }): Promise<Result<SignedIn, SignInError>> {
+  const proofHash = sha256(input.proof);
+  // The slow part first, with nothing locked: the PIN judged against the account the proof is for, or hashed anew.
+  const before = await ctx.pool.query(
+    `SELECT a.id FROM app.phone_codes c JOIN app.accounts a ON a.mode = c.mode AND a.phone = c.phone WHERE c.proof_hash = $1 AND c.mode = $2`,
+    [proofHash, ctx.mode],
+  );
+  const knownId = (before.rows[0] as { id: string } | undefined)?.id;
+  const judged: Judged = knownId === undefined ? { verdict: "wrong", against: null } : await judgeAccount(ctx, knownId, input.pin);
   const salt = newSalt();
+  const fresh = pinProblem(input.pin) === null ? await hashPin(input.pin, salt, ctx.secrets.accounts) : null;
+
   const outcome = await transact(ctx.pool, async (tx): Promise<Result<SignedIn | SignInError, never>> => {
+    await shortLocks(tx);
     const now = ctx.now();
     const found = await tx.query(
       `SELECT id, phone FROM app.phone_codes WHERE proof_hash = $1 AND mode = $2 AND used_at IS NULL AND proven_at > ${TS(3)} FOR UPDATE`,
-      [sha256(input.proof), ctx.mode, now - LIMITS.proofMinutes * MINUTE],
+      [proofHash, ctx.mode, now - LIMITS.proofMinutes * MINUTE],
     );
     const challenge = found.rows[0] as { id: string; phone: string } | undefined;
     if (challenge === undefined) return ok({ code: "PROOF_INVALID" });
-    const existing = await tx.query(`SELECT ${ACCOUNT_COLUMNS} FROM app.accounts WHERE mode = $1 AND phone = $2 FOR UPDATE`, [ctx.mode, challenge.phone]);
-    let account = existing.rows[0] as AccountRow | undefined;
+    // A first sign-in for a new number: the row is made once, even when two arrive together; the second then
+    // finds it and checks its PIN like any other.
+    if (fresh !== null)
+      await tx.query(`INSERT INTO app.accounts (mode, phone, created_at) VALUES ($1, $2, ${TS(3)}) ON CONFLICT (mode, phone) DO NOTHING`, [
+        ctx.mode,
+        challenge.phone,
+        now,
+      ]);
+    const existing = await tx.query(
+      `SELECT ${ACCOUNT_COLUMNS}, ${MS("created_at")} AS created_at FROM app.accounts WHERE mode = $1 AND phone = $2 FOR UPDATE`,
+      [ctx.mode, challenge.phone],
+    );
+    const account = existing.rows[0] as (AccountRow & { created_at: string }) | undefined;
     let created = false;
     if (account === undefined || account.pin_hash === null) {
       const problem = pinProblem(input.pin);
-      if (problem !== null) return ok({ code: "WEAK_PIN", reason: problem });
-      const pinHash = await hashPin(input.pin, salt, ctx.secrets.accounts);
-      if (account === undefined) {
-        const made = await tx.query(
-          `INSERT INTO app.accounts (mode, phone, pin_hash, pin_salt, created_at) VALUES ($1, $2, $3, $4, ${TS(5)}) RETURNING ${ACCOUNT_COLUMNS}`,
-          [ctx.mode, challenge.phone, pinHash, salt, now],
-        );
-        account = made.rows[0] as AccountRow;
-        created = true;
-        await record(tx, ctx, account.id, "account_created");
-      } else {
-        await tx.query("UPDATE app.accounts SET pin_hash = $2, pin_salt = $3 WHERE id = $1", [account.id, pinHash, salt]);
-      }
+      if (problem !== null || fresh === null || account === undefined) return ok({ code: "WEAK_PIN", reason: problem ?? "NOT_SIX_DIGITS" });
+      await tx.query("UPDATE app.accounts SET pin_hash = $2, pin_salt = $3 WHERE id = $1", [account.id, fresh, salt]);
+      created = Number(account.created_at) === now;
+      if (created) await record(tx, ctx, account.id, "account_created");
       await record(tx, ctx, account.id, "pin_set");
     } else {
-      const refused = await checkPin(tx, ctx, account, input.pin);
+      const refused = await checkPin(tx, ctx, account, input.pin, account.id === knownId ? judged : { verdict: "wrong", against: null });
       if (refused !== null) return ok(refused);
     }
     await tx.query(`UPDATE app.phone_codes SET used_at = ${TS(2)} WHERE id = $1`, [challenge.id, now]);
     const device = token();
     const trusted = await tx.query(
       `INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, $2, ${TS(3)}, ${TS(4)}, ${TS(3)}) RETURNING id`,
-      [account.id, device.hash, now, now + LIMITS.deviceDays * 24 * HOUR],
+      [account.id, device.hash, now, now + LIMITS.deviceDays * DAY],
     );
     await record(tx, ctx, account.id, "device_trusted");
     const session = await openSession(tx, ctx, account.id, (trusted.rows[0] as { id: string }).id);
@@ -285,20 +377,27 @@ export async function signInWithProof(ctx: AccountContext, input: { readonly pro
 
 /** On a device trusted before: the PIN alone starts a session. An unknown, expired or revoked device is refused. */
 export async function signInOnDevice(ctx: AccountContext, input: { readonly device: string; readonly pin: string }): Promise<Result<SignedIn, SignInError>> {
+  const deviceHash = sha256(input.device);
+  const now = ctx.now();
+  const found = await ctx.pool.query(
+    `SELECT d.id, d.account_id FROM app.devices d JOIN app.accounts a ON a.id = d.account_id
+      WHERE d.token_hash = $1 AND a.mode = $2 AND d.revoked_at IS NULL AND d.expires_at > ${TS(3)}`,
+    [deviceHash, ctx.mode, now],
+  );
+  const device = found.rows[0] as { id: string; account_id: string } | undefined;
+  if (device === undefined) return err({ code: "DEVICE_UNKNOWN" });
+  const judged = await judgeAccount(ctx, device.account_id, input.pin);
+
   const outcome = await transact(ctx.pool, async (tx): Promise<Result<SignedIn | SignInError, never>> => {
-    const now = ctx.now();
-    const found = await tx.query(`SELECT id, account_id FROM app.devices WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > ${TS(2)}`, [
-      sha256(input.device),
-      now,
-    ]);
-    const device = found.rows[0] as { id: string; account_id: string } | undefined;
-    if (device === undefined) return ok({ code: "DEVICE_UNKNOWN" });
-    const locked = await tx.query(`SELECT ${ACCOUNT_COLUMNS} FROM app.accounts WHERE id = $1 AND mode = $2 FOR UPDATE`, [device.account_id, ctx.mode]);
-    const account = locked.rows[0] as AccountRow | undefined;
-    if (account === undefined) return ok({ code: "DEVICE_UNKNOWN" });
-    const refused = await checkPin(tx, ctx, account, input.pin);
+    await shortLocks(tx);
+    const locked = await tx.query(`SELECT ${ACCOUNT_COLUMNS} FROM app.accounts WHERE id = $1 FOR UPDATE`, [device.account_id]);
+    const account = locked.rows[0] as AccountRow;
+    // The device may have been revoked while the PIN was judged.
+    const still = await tx.query(`SELECT 1 FROM app.devices WHERE id = $1 AND revoked_at IS NULL AND expires_at > ${TS(2)}`, [device.id, ctx.now()]);
+    if (still.rows.length === 0) return ok({ code: "DEVICE_UNKNOWN" });
+    const refused = await checkPin(tx, ctx, account, input.pin, judged);
     if (refused !== null) return ok(refused);
-    await tx.query(`UPDATE app.devices SET last_used_at = ${TS(2)} WHERE id = $1`, [device.id, now]);
+    await tx.query(`UPDATE app.devices SET last_used_at = ${TS(2)} WHERE id = $1`, [device.id, ctx.now()]);
     const session = await openSession(tx, ctx, account.id, device.id);
     return ok({ accountId: account.id, session: session.value, sessionExpiresAt: session.expiresAt, device: null, created: false });
   });
@@ -321,17 +420,19 @@ export type SessionInfo = {
 };
 
 /**
- * The session a bearer token names, if it is open: not signed out, used within the last two hours, and at most twelve
- * hours old. Using it moves its idle time on (written at most once a minute).
+ * The session a bearer token names, if it is open: not signed out, used within the last two hours, at most twelve
+ * hours old, on a device that is still trusted, for an account whose PIN is not blocked. Using it moves its idle time
+ * on (written at most once a minute).
  */
 export async function sessionFor(ctx: AccountContext, bearer: string): Promise<SessionInfo | null> {
   if (bearer.length < 20 || bearer.length > 100) return null;
   const now = ctx.now();
   const found = await ctx.pool.query(
     `SELECT s.id, s.account_id, ${MS("s.proven_at")} AS proven_at, ${MS("s.last_used_at")} AS last_used_at
-       FROM app.sessions s JOIN app.accounts a ON a.id = s.account_id
-      WHERE s.token_hash = $1 AND a.mode = $2 AND s.ended_at IS NULL AND s.last_used_at > ${TS(3)} AND s.created_at > ${TS(4)}`,
-    [sha256(bearer), ctx.mode, now - LIMITS.sessionIdleHours * HOUR, now - LIMITS.sessionMaxHours * HOUR],
+       FROM app.sessions s JOIN app.accounts a ON a.id = s.account_id JOIN app.devices d ON d.id = s.device_id
+      WHERE s.token_hash = $1 AND a.mode = $2 AND s.ended_at IS NULL AND s.last_used_at > ${TS(3)} AND s.created_at > ${TS(4)}
+        AND NOT a.pin_blocked AND d.revoked_at IS NULL AND d.expires_at > ${TS(5)}`,
+    [sha256(bearer), ctx.mode, now - LIMITS.sessionIdleHours * HOUR, now - LIMITS.sessionMaxHours * HOUR, now],
   );
   const row = found.rows[0] as { id: string; account_id: string; proven_at: string; last_used_at: string } | undefined;
   if (row === undefined) return null;
@@ -350,9 +451,11 @@ export async function stepUp(
   session: SessionInfo,
   input: { readonly pin: string },
 ): Promise<Result<{ readonly provenAt: number }, PinError>> {
+  const judged = await judgeAccount(ctx, session.accountId, input.pin);
   const outcome = await transact(ctx.pool, async (tx): Promise<Result<{ readonly provenAt: number } | PinError, never>> => {
+    await shortLocks(tx);
     const locked = await tx.query(`SELECT ${ACCOUNT_COLUMNS} FROM app.accounts WHERE id = $1 FOR UPDATE`, [session.accountId]);
-    const refused = await checkPin(tx, ctx, locked.rows[0] as AccountRow, input.pin);
+    const refused = await checkPin(tx, ctx, locked.rows[0] as AccountRow, input.pin, judged);
     if (refused !== null) return ok(refused);
     const now = ctx.now();
     await tx.query(`UPDATE app.sessions SET proven_at = ${TS(2)} WHERE id = $1`, [session.sessionId, now]);

@@ -19,7 +19,7 @@ describe("configuration", () => {
   const secret = "s".repeat(32);
 
   it("needs only the database address and the handover code secret, and fills in safe defaults", () => {
-    expect(readConfig({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret })).toEqual({
+    expect(readConfig({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts` })).toEqual({
       ok: true,
       value: {
         databaseUrl: url,
@@ -30,6 +30,8 @@ describe("configuration", () => {
         workerIntervalMs: 1_000,
         poolSize: 10,
         handoverCodeSecret: secret,
+        accountsSecret: `${secret}-accounts`,
+        accountsSecretPrevious: null,
       },
     });
   });
@@ -44,6 +46,8 @@ describe("configuration", () => {
       WORKER_INTERVAL_MS: "250",
       DATABASE_POOL_SIZE: "25",
       HANDOVER_CODE_SECRET: secret,
+      ACCOUNTS_SECRET: `${secret}-accounts`,
+      ACCOUNTS_SECRET_PREVIOUS: `${secret}-before`,
     });
     expect(config).toEqual({
       ok: true,
@@ -56,6 +60,8 @@ describe("configuration", () => {
         workerIntervalMs: 250,
         poolSize: 25,
         handoverCodeSecret: secret,
+        accountsSecret: `${secret}-accounts`,
+        accountsSecretPrevious: `${secret}-before`,
       },
     });
   });
@@ -65,22 +71,31 @@ describe("configuration", () => {
       const config = readConfig(env);
       return config.ok ? [] : config.error;
     };
-    expect(problems({ HANDOVER_CODE_SECRET: secret })[0]).toContain("DATABASE_URL");
-    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: "mysql://x" })).toEqual(["DATABASE_URL: must be a postgres:// address"]);
-    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, MIGRATION_DATABASE_URL: "nope" })).toEqual([
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret })[0]).toContain("DATABASE_URL");
+    // The accounts have their own secret: never missing, never short.
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret })).toEqual(["ACCOUNTS_SECRET: Invalid input: expected string, received undefined"]);
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: "short" })).toEqual([
+      "ACCOUNTS_SECRET: must be at least 32 characters",
+    ]);
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: "mysql://x" })).toEqual([
+      "DATABASE_URL: must be a postgres:// address",
+    ]);
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, MIGRATION_DATABASE_URL: "nope" })).toEqual([
       "MIGRATION_DATABASE_URL: must be a postgres:// address",
     ]);
-    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, PORT: "70000" })[0]).toContain("PORT");
-    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, PORT: "eighty" })[0]).toContain("PORT");
-    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, WORKER_INTERVAL_MS: "1" })[0]).toContain("WORKER_INTERVAL_MS");
-    expect(problems({ HANDOVER_CODE_SECRET: secret, DATABASE_URL: url, MODE: "production" })[0]).toContain("MODE");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, PORT: "70000" })[0]).toContain("PORT");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, PORT: "eighty" })[0]).toContain("PORT");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, WORKER_INTERVAL_MS: "1" })[0]).toContain("WORKER_INTERVAL_MS");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, MODE: "production" })[0]).toContain("MODE");
     // No secret, or one too short to resist guessing, stops it at start-up.
-    expect(problems({ DATABASE_URL: url })).toEqual(["HANDOVER_CODE_SECRET: Invalid input: expected string, received undefined"]);
-    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: "short" })).toEqual(["HANDOVER_CODE_SECRET: must be at least 32 characters"]);
+    expect(problems({ DATABASE_URL: url, ACCOUNTS_SECRET: secret })).toEqual(["HANDOVER_CODE_SECRET: Invalid input: expected string, received undefined"]);
+    expect(problems({ DATABASE_URL: url, ACCOUNTS_SECRET: secret, HANDOVER_CODE_SECRET: "short" })).toEqual([
+      "HANDOVER_CODE_SECRET: must be at least 32 characters",
+    ]);
   });
 
   it("cannot be started in live mode", () => {
-    expect(readConfig({ DATABASE_URL: url, MODE: "live", HANDOVER_CODE_SECRET: secret })).toEqual({
+    expect(readConfig({ DATABASE_URL: url, MODE: "live", HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret })).toEqual({
       ok: false,
       error: ["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."],
     });
@@ -299,6 +314,8 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 5,
       handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: null,
     };
     running = await start(config, reporter);
   });
@@ -417,6 +434,8 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: null,
     };
     const seen = new Set<string>();
     const service = await start(config, { info: () => {}, error: (where) => void seen.add(where) });
@@ -475,6 +494,8 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: null,
     };
     const events: string[] = [];
     const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });

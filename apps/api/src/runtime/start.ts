@@ -2,7 +2,6 @@ import { PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import { migrate } from "@escrow/ledger";
 import pg from "pg";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
-import { purposeKey } from "../accounts/keys.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -68,7 +67,11 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     provider: sandbox.provider,
     destinations: sandbox.destinations,
     sms: sandbox.sms,
-    secrets: { handoverCode: config.handoverCodeSecret, accounts: purposeKey(config.handoverCodeSecret, "accounts") },
+    secrets: {
+      handoverCode: config.handoverCodeSecret,
+      accounts: config.accountsSecret,
+      ...(config.accountsSecretPrevious === null ? {} : { accountsPrevious: config.accountsSecretPrevious }),
+    },
   };
 
   const app = buildServer({

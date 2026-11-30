@@ -1,3 +1,4 @@
+import { forgetOldCodes } from "../accounts/account-flow.js";
 import { moveDueDisputes } from "../deals/case-flow.js";
 import { expireOverdueDeals } from "../deals/expiry-flow.js";
 import { pollOpenPayments } from "../deals/funding-flow.js";
@@ -55,6 +56,7 @@ export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "p
     ["expire_deals", polling ? () => expireOverdueDeals(ctx, options.pass.limit, (error) => options.onError("expire_deals", error)) : undefined],
     ["disputes", polling ? () => moveDueDisputes(ctx, options.pass.limit, (error) => options.onError("disputes", error)) : undefined],
     ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
+    ["forget_codes", polling ? () => forgetOldCodes(ctx, 1_000) : undefined],
   ];
   for (const [name, run] of steps) {
     if (run === undefined) continue;
