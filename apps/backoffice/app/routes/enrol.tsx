@@ -22,7 +22,11 @@ const INVITE = /^[A-Za-z0-9_-]{20,100}$/;
 
 type Opened = { readonly challengeId: string; readonly name: string; readonly role: string; readonly options: PublicKeyCredentialCreationOptionsJSON };
 
-type Answer = { readonly error: string } | { readonly opened: Opened & { readonly roleLabel: string } };
+type Answer =
+  | { readonly error: string }
+  | { readonly opened: Opened & { readonly roleLabel: string } }
+  /** The link needs the confirmation code from whoever approved it (review of #77); `wrong` when the one typed was not right. */
+  | { readonly needsCode: true; readonly wrong?: string };
 
 /** What is sent back holds who they are and a challenge: never kept by any cache. */
 const fresh = (answer: Answer) => data(answer, { headers: { "Cache-Control": "no-store" } });
@@ -39,8 +43,11 @@ export async function action({ request }: { request: Request }) {
   const form = await request.formData();
   const invite = String(form.get("invite") ?? "");
   if (!INVITE.test(invite)) return fresh({ error: "This link is not complete. Open the whole link you were given." });
+  const code = String(form.get("code") ?? "").trim();
   if (form.get("intent") === "open") {
-    const opened = await api<Opened>("POST", "/v1/staff-auth/invites/options", null, { body: { invite }, from: request });
+    const opened = await api<Opened>("POST", "/v1/staff-auth/invites/options", null, { body: { invite, ...(code === "" ? {} : { code }) }, from: request });
+    if (!opened.ok && opened.problem.code === "CODE_NEEDED") return fresh({ needsCode: true });
+    if (!opened.ok && opened.problem.code === "CODE_WRONG") return fresh({ needsCode: true, wrong: opened.problem.title });
     if (!opened.ok) return fresh({ error: opened.problem.title });
     const roleLabel = isRole(opened.value.role) ? ROLE_LABEL[opened.value.role] : opened.value.role;
     return fresh({ opened: { ...opened.value, roleLabel } });
@@ -52,7 +59,7 @@ export async function action({ request }: { request: Request }) {
     return fresh({ error: "The passkey was not made. Try again." });
   }
   const made = await api<{ readonly session: string }>("POST", "/v1/staff-auth/invites/passkey", null, {
-    body: { invite, challengeId: String(form.get("challengeId") ?? ""), response },
+    body: { invite, ...(code === "" ? {} : { code }), challengeId: String(form.get("challengeId") ?? ""), response },
     from: request,
   });
   if (!made.ok) return fresh({ error: made.problem.title });
@@ -67,6 +74,7 @@ export default function Enrol() {
   const open = useFetcher<Answer>();
   const save = useFetcher<{ readonly error?: string }>();
   const [invite, setInvite] = useState<string | null>(null);
+  const [code, setCode] = useState("");
   const [missing, setMissing] = useState(false);
   const [supported, setSupported] = useState<boolean | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -80,6 +88,7 @@ export default function Enrol() {
       setMissing(found === null);
       if (found === null) return;
       setInvite(found);
+      setCode("");
       open.submit({ intent: "open", invite: found }, { method: "post" });
     };
     read();
@@ -100,6 +109,37 @@ export default function Enrol() {
       </main>
     );
   }
+  if (answer && "needsCode" in answer && invite !== null && open.state === "idle") {
+    const send = (event: { preventDefault(): void; currentTarget: HTMLFormElement }) => {
+      event.preventDefault();
+      const typed = String(new FormData(event.currentTarget).get("code") ?? "");
+      setCode(typed);
+      open.submit({ intent: "open", invite, code: typed }, { method: "post" });
+    };
+    return (
+      <main>
+        <h1>Make your passkey</h1>
+        <form className="card" onSubmit={send}>
+          <p>
+            Your link needs a confirmation code too. The person who approved your invitation gives it to you themselves, by phone or in person. It is not the
+            person who sent you the link.
+          </p>
+          {answer.wrong ? (
+            <div className="banner danger" role="alert">
+              <span>{answer.wrong}. After five wrong codes the link stops working.</span>
+            </div>
+          ) : null}
+          <label className="field">
+            <span>Confirmation code</span>
+            <input className="input mono" name="code" required autoComplete="one-time-code" autoCapitalize="characters" spellCheck={false} maxLength={20} />
+          </label>
+          <button type="submit" className="btn btn-primary btn-block">
+            Continue
+          </button>
+        </form>
+      </main>
+    );
+  }
   // While an invitation is being checked (also when the link changes in the same tab), nothing of an earlier one shows.
   if (!answer || !("opened" in answer) || invite === null || open.state !== "idle") {
     return (
@@ -115,7 +155,7 @@ export default function Enrol() {
   const make = () => {
     setProblem(null);
     startRegistration({ optionsJSON: page.options })
-      .then((response) => save.submit({ intent: "make", invite, challengeId: page.challengeId, response: JSON.stringify(response) }, { method: "post" }))
+      .then((response) => save.submit({ intent: "make", invite, code, challengeId: page.challengeId, response: JSON.stringify(response) }, { method: "post" }))
       .catch(() => setProblem("The passkey was not made. Reload the page from the link to try again."));
   };
   const message = problem ?? save.data?.error ?? null;

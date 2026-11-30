@@ -5,7 +5,7 @@ import { createKit, failure, HOUR, value } from "../../test/kit.js";
 import { handleWork, listWork } from "../backoffice/work.js";
 import type { Staff, StaffRole } from "../http/auth.js";
 import { allMigrations } from "../platform/migrations.js";
-import { enrol, enrolOptions, inviteStaff, STAFF_LIMITS, staffSessionFor, staffSignIn, staffSignInOptions } from "./staff-flow.js";
+import { CODE_TRIES, enrol, enrolOptions, inviteStaff, STAFF_LIMITS, staffSessionFor, staffSignIn, staffSignInOptions } from "./staff-flow.js";
 import { approveChange, disableStaff, lapseOldChanges, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "./team-flow.js";
 
 /** Managing staff from the back office (R2 step 9, docs/04: staff roles and second-person approvals). */
@@ -75,10 +75,18 @@ describe("inviting a staff member from the back office", () => {
 
     // Whoever put it forward cannot approve it.
     expect(failure(await approveChange(context(), admin, { idempotencyKey: key(), changeId }))).toEqual({ code: "SAME_PERSON" });
-    const approved = value(await approveChange(context(), finance, { idempotencyKey: key(), changeId })).response;
+    const ka = key();
+    const approved = value(await approveChange(context(), finance, { idempotencyKey: ka, changeId })).response;
     expect(approved).toMatchObject({ changeId, role: "support" });
+    expect(approved.code).toMatch(/^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+    // The code is shown once, to whoever approved, and never stored.
+    expect(value(await approveChange(context(), finance, { idempotencyKey: ka, changeId })).response.code).toBeNull();
+    const kept = await db.app.query("SELECT response::text AS r FROM app.idempotency_keys WHERE key = $1", [ka]);
+    expect(kept.rows[0]?.r).not.toContain(approved.code);
 
-    const opened = value(await enrolOptions(context(), { invite: invite as string }));
+    // The link alone opens nothing: the code from whoever approved is needed too (review of #77).
+    expect(failure(await enrolOptions(context(), { invite: invite as string }))).toEqual({ code: "CODE_NEEDED" });
+    const opened = value(await enrolOptions(context(), { invite: invite as string, code: (approved.code as string).toLowerCase().replace("-", " ") }));
     expect(opened).toMatchObject({ name: "Tigist Haile", role: "support" });
     expect(await events(changeId)).toEqual(["change_proposed", "change_approved", "invited"]);
     const made = await db.app.query("SELECT created_by FROM app.staff WHERE id = $1", [approved.staffId]);
@@ -272,10 +280,12 @@ describe("review of #75: access never outlives whoever gave it, nor two accounts
     const waiting = value(await proposeInvite(context(), rogue, { idempotencyKey: key(), name: "Unused Pick", role: "administrator" })).response;
     value(await approveChange(context(), finance, { idempotencyKey: key(), changeId: waiting.changeId }));
     const used = value(await proposeInvite(context(), rogue, { idempotencyKey: key(), name: "Used Pick", role: "support" })).response;
-    const usedStaff = value(await approveChange(context(), finance, { idempotencyKey: key(), changeId: used.changeId })).response.staffId;
+    const usedOk = value(await approveChange(context(), finance, { idempotencyKey: key(), changeId: used.changeId })).response;
+    const usedStaff = usedOk.staffId;
     const device = new SoftAuthenticator(OFFICE, "localhost");
-    const opened = value(await enrolOptions(context(), { invite: used.invite as string }));
-    value(await enrol(context(), { invite: used.invite as string, challengeId: opened.challengeId, response: device.register(opened.options) }));
+    const code = usedOk.code as string;
+    const opened = value(await enrolOptions(context(), { invite: used.invite as string, code }));
+    value(await enrol(context(), { invite: used.invite as string, code, challengeId: opened.challengeId, response: device.register(opened.options) }));
 
     const done = value(await disableStaff(context(), admin, { idempotencyKey: key(), staffId: rogue.staffId })).response;
     // The link they still held is worth nothing now; whoever never made a passkey is disabled; whoever did is named.
@@ -364,12 +374,14 @@ describe("review of #74: a new passkey for someone who lost theirs", () => {
     expect(failure(await proposeRole(context(), admin, { idempotencyKey: key(), staffId: person.staffId, role: "finance" }))).toEqual({ code: "CHANGE_OPEN" });
     expect(failure(await enrolOptions(context(), { invite: put.invite as string }))).toEqual({ code: "INVITE_PENDING" });
     expect((await listChanges(context())).changes).toContainEqual(expect.objectContaining({ changeId: put.changeId, kind: "passkey", name: "Meron Alemu" }));
-    value(await approveChange(context(), finance, { idempotencyKey: key(), changeId: put.changeId }));
+    const code = value(await approveChange(context(), finance, { idempotencyKey: key(), changeId: put.changeId })).response.code as string;
 
     const fresh = new SoftAuthenticator(OFFICE, "localhost");
-    const opened = value(await enrolOptions(context(), { invite: put.invite as string }));
+    const opened = value(await enrolOptions(context(), { invite: put.invite as string, code }));
     expect(opened).toMatchObject({ name: "Meron Alemu", role: "support" });
-    const made = value(await enrol(context(), { invite: put.invite as string, challengeId: opened.challengeId, response: fresh.register(opened.options) }));
+    const made = value(
+      await enrol(context(), { invite: put.invite as string, code, challengeId: opened.challengeId, response: fresh.register(opened.options) }),
+    );
     expect(made.staffId).toBe(person.staffId);
     // The old passkey and its session are gone; the new one signs in.
     expect(await staffSessionFor(context(), session)).toBeNull();
@@ -403,5 +415,113 @@ describe("review of #75: what is set once stays set, even for the application's 
     await expect(db.app.query("UPDATE app.staff_invites SET used_at = NULL WHERE used_at IS NOT NULL")).rejects.toThrow(/set once/);
     await expect(db.app.query("UPDATE app.staff_challenges SET used_at = NULL WHERE used_at IS NOT NULL")).rejects.toThrow(/set once/);
     expect(await staffSessionFor(context(), session)).toBeNull();
+  });
+});
+
+describe("review of #77: access is never handed over by one person", () => {
+  /** An invitation put forward and approved, with its link and code. */
+  async function approvedInvite(name: string) {
+    const admin = await member("administrator");
+    const { changeId, invite } = value(await proposeInvite(context(), admin, { idempotencyKey: key(), name, role: "support" })).response;
+    const done = value(await approveChange(context(), await member("finance"), { idempotencyKey: key(), changeId })).response;
+    return { admin, changeId, invite: invite as string, code: done.code as string, staffId: done.staffId };
+  }
+
+  it("refuses wrong codes, and revokes the link at the fifth", async () => {
+    clock.now += HOUR;
+    const { invite, code, staffId } = await approvedInvite("Guessed At");
+    for (let n = 1; n < CODE_TRIES; n += 1) expect(failure(await enrolOptions(context(), { invite, code: "AAAAA-AAAAA" }))).toEqual({ code: "CODE_WRONG" });
+    expect(failure(await enrolOptions(context(), { invite, code: "AAAAA-AAAAA" }))).toEqual({ code: "INVITE_INVALID" });
+    // Revoked: even the right code is too late.
+    expect(failure(await enrolOptions(context(), { invite, code }))).toEqual({ code: "INVITE_INVALID" });
+    const kept = await db.app.query("SELECT event FROM app.staff_events WHERE staff_id = $1 AND event IN ('code_wrong', 'invite_revoked')", [staffId]);
+    expect(kept.rows.map((row) => row.event).sort()).toEqual([...Array(CODE_TRIES).fill("code_wrong"), "invite_revoked"]);
+  });
+
+  it("needs the code at the passkey too, not only to open the page", async () => {
+    const { invite, code } = await approvedInvite("Checked Twice");
+    const opened = value(await enrolOptions(context(), { invite, code }));
+    const device = new SoftAuthenticator(OFFICE, "localhost");
+    expect(failure(await enrol(context(), { invite, challengeId: opened.challengeId, response: device.register(opened.options) }))).toEqual({
+      code: "CODE_NEEDED",
+    });
+    const again = value(await enrolOptions(context(), { invite, code }));
+    value(await enrol(context(), { invite, code, challengeId: again.challengeId, response: device.register(again.options) }));
+  });
+
+  it("lets an approved link not yet used be withdrawn, and keeps only the newest link for a person", async () => {
+    const { admin, changeId, invite, code } = await approvedInvite("Withdrawn Pick");
+    expect((await listChanges(context())).changes).toContainEqual(expect.objectContaining({ changeId, approved: true, lapsed: false }));
+    expect(value(await refuseChange(context(), admin, { idempotencyKey: key(), changeId })).response.outcome).toBe("revoked");
+    expect(failure(await enrolOptions(context(), { invite, code }))).toEqual({ code: "INVITE_INVALID" });
+    expect((await listChanges(context())).changes.map((c) => c.changeId)).not.toContain(changeId);
+    expect(failure(await refuseChange(context(), admin, { idempotencyKey: key(), changeId }))).toEqual({ code: "CHANGE_CLOSED" });
+
+    // A second new passkey for the same person revokes the first link, approved but unused.
+    const { staff: person } = await signedIn("support");
+    const finance = await member("finance");
+    const first = value(await proposePasskey(context(), admin, { idempotencyKey: key(), staffId: person.staffId })).response;
+    const firstCode = value(await approveChange(context(), finance, { idempotencyKey: key(), changeId: first.changeId })).response.code as string;
+    const second = value(await proposePasskey(context(), admin, { idempotencyKey: key(), staffId: person.staffId })).response;
+    value(await approveChange(context(), finance, { idempotencyKey: key(), changeId: second.changeId }));
+    expect(failure(await enrolOptions(context(), { invite: first.invite as string, code: firstCode }))).toEqual({ code: "INVITE_INVALID" });
+  });
+
+  it("leaves one passkey when two links for one person are used at the same moment", async () => {
+    const { staffId, invite, code } = await approvedInvite("Raced Twice");
+    // A second, older-style link for the same person, as the command on the server makes (no code).
+    const extra = "r".repeat(43);
+    await db.owner.query(
+      "INSERT INTO app.staff_invites (staff_id, token_hash, expires_at, created_at) VALUES ($1, encode(sha256($2::bytea), 'hex'), now() + interval '1 day', now())",
+      [staffId, extra],
+    );
+    clock.now = Date.now();
+    const a = new SoftAuthenticator(OFFICE, "localhost");
+    const b = new SoftAuthenticator(OFFICE, "localhost");
+    const oa = value(await enrolOptions(context(), { invite, code }));
+    const ob = value(await enrolOptions(context(), { invite: extra }));
+    await Promise.all([
+      enrol(context(), { invite, code, challengeId: oa.challengeId, response: a.register(oa.options) }),
+      enrol(context(), { invite: extra, challengeId: ob.challengeId, response: b.register(ob.options) }),
+    ]);
+    const live = await db.app.query("SELECT count(*)::int AS n FROM app.staff_passkeys WHERE staff_id = $1 AND removed_at IS NULL", [staffId]);
+    expect(live.rows[0]?.n).toBe(1);
+  });
+
+  it("never lets someone approve a change about whoever invited them, or about someone they invited", async () => {
+    clock.now += HOUR;
+    const admin = await member("administrator");
+    const finance = await member("finance");
+    const inviter = await member("administrator", "Inviter Admin");
+    const theirs = value(await proposeInvite(context(), inviter, { idempotencyKey: key(), name: "Their Friend", role: "compliance" })).response;
+    const friendId = value(await approveChange(context(), finance, { idempotencyKey: key(), changeId: theirs.changeId })).response.staffId;
+    const promote = value(await proposeRole(context(), admin, { idempotencyKey: key(), staffId: inviter.staffId, role: "finance" })).response.changeId;
+    expect(failure(await approveChange(context(), { staffId: friendId, role: "compliance" }, { idempotencyKey: key(), changeId: promote }))).toEqual({
+      code: "INVITED_BY_THEM",
+    });
+  });
+
+  it("reads whoever approves again: disabled, or no longer in a role that approves, they cannot", async () => {
+    const admin = await member("administrator");
+    const person = await member("support");
+    const { changeId } = value(await proposeRole(context(), admin, { idempotencyKey: key(), staffId: person.staffId, role: "finance" })).response;
+    const approver = await member("finance");
+    await db.owner.query("UPDATE app.staff SET disabled_at = now() WHERE id = $1", [approver.staffId]);
+    expect(failure(await approveChange(context(), approver, { idempotencyKey: key(), changeId }))).toEqual({ code: "FORBIDDEN" });
+    const support = await member("support");
+    expect(failure(await approveChange(context(), { staffId: support.staffId, role: "finance" }, { idempotencyKey: key(), changeId }))).toEqual({
+      code: "FORBIDDEN",
+    });
+  });
+
+  it("never lets the application put a change forward already decided", async () => {
+    const person = await member("support");
+    await expect(
+      db.app.query(
+        `INSERT INTO app.staff_changes (mode, kind, staff_id, from_role, role, proposed_by, proposed_at, outcome, decided_by, decided_at)
+         VALUES ('test', 'role', $1, 'support', 'administrator', 'x', now(), 'approved', 'y', now())`,
+        [person.staffId],
+      ),
+    ).rejects.toThrow(/undecided/);
   });
 });

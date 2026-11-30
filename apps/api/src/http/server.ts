@@ -594,7 +594,12 @@ export const routes: readonly Route[] = [
       tryFrom(call);
       const body = call.body as z.infer<typeof staffEnrolBody>;
       return plain(
-        await enrol(call.ctx, { invite: body.invite, challengeId: body.challengeId, response: body.response as unknown as RegistrationResponseJSON }),
+        await enrol(call.ctx, {
+          invite: body.invite,
+          code: body.code,
+          challengeId: body.challengeId,
+          response: body.response as unknown as RegistrationResponseJSON,
+        }),
         201,
       );
     },

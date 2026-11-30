@@ -334,10 +334,19 @@ test("an administrator invites someone, a second person approves, and they are d
     .getByRole("button", { name: "Approve" })
     .click();
   await expect(compliance.getByRole("status")).toContainText("Approved");
+  // Whoever approves gets the confirmation code, which the link needs: no one person hands over access (review of #77).
+  const code = (await compliance.locator("[data-code]").textContent())?.trim() ?? "";
+  expect(code).toMatch(/^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+  await expect(admin.locator("[data-code]")).toHaveCount(0);
   // Compliance approves, but does not manage staff.
   await expect(compliance.getByRole("heading", { name: "Invite someone" })).toHaveCount(0);
 
   await person.goto(link);
+  await person.getByLabel("Confirmation code").fill("AAAAA-AAAAA");
+  await person.getByRole("button", { name: "Continue" }).click();
+  await expect(person.getByRole("alert")).toContainText("That code is not right");
+  await person.getByLabel("Confirmation code").fill(code.toLowerCase());
+  await person.getByRole("button", { name: "Continue" }).click();
   await expect(person.getByRole("heading", { name: `${who} · Support` })).toBeVisible();
   await person.getByRole("button", { name: "Make my passkey" }).click();
   await expect(person.getByRole("heading", { name: "Work queue" })).toBeVisible();
@@ -355,8 +364,11 @@ test("an administrator invites someone, a second person approves, and they are d
     .getByRole("button", { name: "Approve" })
     .click();
   await expect(compliance.getByRole("status")).toContainText("Approved");
+  const newCode = (await compliance.locator("[data-code]").textContent())?.trim() ?? "";
   const replacement = await deviceWithPasskeys(browser);
   await replacement.goto(newLink);
+  await replacement.getByLabel("Confirmation code").fill(newCode);
+  await replacement.getByRole("button", { name: "Continue" }).click();
   await replacement.getByRole("button", { name: "Make my passkey" }).click();
   await expect(replacement.getByRole("heading", { name: "Work queue" })).toBeVisible();
   // The old device's session ended with its passkey.

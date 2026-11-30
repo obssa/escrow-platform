@@ -39,6 +39,8 @@ interface Change {
   readonly proposedByName: string | null;
   readonly proposedAt: number;
   readonly lapsed: boolean;
+  /** Approved, its link not yet used: it can only be withdrawn now. */
+  readonly approved: boolean;
 }
 
 export async function loader({ request }: { request: Request }) {
@@ -60,7 +62,7 @@ export async function loader({ request }: { request: Request }) {
   };
 }
 
-type Result = { readonly done?: string; readonly error?: string; readonly link?: string };
+type Result = { readonly done?: string; readonly error?: string; readonly link?: string; readonly code?: string; readonly who?: string };
 
 /** The link is shown once, in the answer to the form, and never kept by any cache. */
 const once = (result: Result) => data(result, { headers: { "Cache-Control": "no-store" } });
@@ -112,15 +114,23 @@ export async function action({ request }: { request: Request }) {
       }`,
     });
   }
+  if (intent === "approve") {
+    const approved = await api<{ readonly code: string | null }>("POST", `/v1/staff/team/changes/${subject}/approve`, staff, { idempotencyKey });
+    if (!approved.ok) return once({ error: approved.problem.title });
+    if (approved.value.code === null) return once({ done: "Approved." });
+    // The confirmation code goes to whoever approved, never to whoever put it forward (review of #77).
+    return once({ done: "Approved. Their link needs the code below too.", code: approved.value.code, who: field("who") });
+  }
+  if (intent === "refuse") {
+    const refused = await api<{ readonly outcome: string }>("POST", `/v1/staff/team/changes/${subject}/refuse`, staff, { idempotencyKey });
+    if (!refused.ok) return once({ error: refused.problem.title });
+    return once({ done: refused.value.outcome === "revoked" ? "Withdrawn: the link no longer works." : "Done: the change will not happen." });
+  }
   const call: Record<string, () => ReturnType<typeof api>> = {
     role: () => api("POST", `/v1/staff/team/${subject}/role`, staff, { idempotencyKey, body: { role: field("role") } }),
-    approve: () => api("POST", `/v1/staff/team/changes/${subject}/approve`, staff, { idempotencyKey }),
-    refuse: () => api("POST", `/v1/staff/team/changes/${subject}/refuse`, staff, { idempotencyKey }),
   };
   const done: Record<string, string> = {
     role: "Put forward. The new role takes effect when a second person approves it.",
-    approve: "Approved.",
-    refuse: "Done: the change will not happen.",
   };
   const send = call[intent];
   if (send === undefined) return once({ error: "That is not something this page does." });
@@ -183,8 +193,20 @@ export default function Team() {
             <input className="input mono" readOnly value={result.link} onFocus={(event) => event.currentTarget.select()} />
           </label>
           <p className="small muted">
-            It works once a second person approves, and then for 24 hours, on the device they will work from. It is not shown again: if it is lost, withdraw the
-            change and put it forward again.
+            It works once a second person approves, with a confirmation code that person gives them, and then for 24 hours, on the device they will work from.
+            It is not shown again: if it is lost, withdraw the change and put it forward again.
+          </p>
+        </section>
+      ) : null}
+      {result?.code ? (
+        <section className="card" aria-label="Their confirmation code">
+          <h2>Their confirmation code{result.who ? ` for ${result.who}` : ""}</h2>
+          <p className="mono code-once" data-code>
+            {result.code}
+          </p>
+          <p className="small">
+            Give it to them yourself, by phone or in person, once you are sure it is them. Never to whoever put this forward: the link they hold works only with
+            this code, so that no one person can hand over access. It is not shown again.
           </p>
         </section>
       ) : null}
@@ -211,6 +233,13 @@ export default function Team() {
                     </>
                   )}
                   {change.lapsed ? <span className="small muted"> · waited too long</span> : null}
+                  {change.approved ? <span className="small muted"> · approved, link not yet used</span> : null}
+                  {!change.approved && !mine && !aboutMe && change.kind !== "role" ? (
+                    <span className="small muted">
+                      <br />
+                      Approving gives you a code for them: check it is them before you give it.
+                    </span>
+                  ) : null}
                 </td>
                 <td>{mine ? "You" : (change.proposedByName ?? <span className="mono">{change.proposedBy}</span>)}</td>
                 <td>{when(change.proposedAt)}</td>
@@ -219,9 +248,10 @@ export default function Team() {
                     <span className="small muted">About you: someone else decides.</span>
                   ) : (
                     <span className="row-tools">
-                      {!mine && !change.lapsed ? (
+                      {!mine && !change.lapsed && !change.approved ? (
                         <Form method="post" replace>
                           {hidden("approve", change.changeId)}
+                          <input type="hidden" name="who" value={change.name} />
                           <button type="submit" className="btn btn-primary" disabled={busy}>
                             Approve
                           </button>
@@ -230,7 +260,7 @@ export default function Team() {
                       <Form method="post" replace>
                         {hidden("refuse", change.changeId)}
                         <button type="submit" className="btn" disabled={busy}>
-                          {change.lapsed ? "Clear" : mine ? "Withdraw" : "Turn down"}
+                          {change.approved ? "Withdraw link" : change.lapsed ? "Clear" : mine ? "Withdraw" : "Turn down"}
                         </button>
                       </Form>
                     </span>
@@ -240,7 +270,7 @@ export default function Team() {
             );
           })}
         </Table>
-        {changes.some((change) => change.proposedBy === staff.staffId && !change.lapsed) ? (
+        {changes.some((change) => change.proposedBy === staff.staffId && !change.lapsed && !change.approved) ? (
           <p className="small muted">You cannot approve what you put forward: another administrator, finance or compliance must.</p>
         ) : null}
       </Section>

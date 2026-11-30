@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { err, ok, type Result } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import {
@@ -26,7 +27,27 @@ export const STAFF_LIMITS = { inviteHours: 24, changeHours: 72, challengeMinutes
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-type StaffEvent = "invited" | "enrolled" | "signed_in" | "signed_out" | "passkey_refused" | "passkey_replaced";
+type StaffEvent = "invited" | "enrolled" | "signed_in" | "signed_out" | "passkey_refused" | "passkey_replaced" | "code_wrong" | "invite_revoked";
+
+/** Wrong confirmation codes a link takes before it is revoked. */
+export const CODE_TRIES = 5;
+
+/** A confirmation code as people type it: case, spaces and dashes do not matter. */
+export function plainCode(code: string): string {
+  return code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+const CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/**
+ * A confirmation code: ten letters and digits from 32 that cannot be mistaken for one another (50 bits), written in
+ * two groups of five. With five tries per link, guessing it is hopeless.
+ */
+export function newConfirmationCode(): string {
+  const bytes = randomBytes(10);
+  const letters = [...bytes].map((byte) => CODE_LETTERS[byte % 32] as string).join("");
+  return `${letters.slice(0, 5)}-${letters.slice(5)}`;
+}
 
 async function record(
   tx: Queryable,
@@ -78,13 +99,13 @@ export async function inviteStaff(
   });
 }
 
-type InviteRow = { id: string; staff_id: string; name: string; role: StaffRole };
+type InviteRow = { id: string; staff_id: string; name: string; role: StaffRole; code_hash: string | null; wrong_codes: number };
 
 /** The invitation a token names, if it is unused, unexpired, of this mode, for someone not disabled. */
 async function openInvite(db: Queryable, ctx: AccountContext, inviteToken: string, lock: boolean): Promise<InviteRow | null> {
   if (inviteToken.length < 20 || inviteToken.length > 100) return null;
   const found = await db.query(
-    `SELECT i.id, i.staff_id, s.name, s.role FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
+    `SELECT i.id, i.staff_id, s.name, s.role, i.code_hash, i.wrong_codes FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
       WHERE i.token_hash = $1 AND s.mode = $2 AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${TS(3)} AND s.disabled_at IS NULL${lock ? " FOR UPDATE OF i" : ""}`,
     [sha256(inviteToken), ctx.mode, ctx.now()],
   );
@@ -156,17 +177,42 @@ async function openStaffSession(tx: Queryable, ctx: AccountContext, staffId: str
 /* ---- Making the passkey on an invitation ---- */
 
 /** What the browser needs to make the staff member's passkey, for an open invitation. */
+export type CodeError = { readonly code: "CODE_NEEDED" } | { readonly code: "CODE_WRONG" } | { readonly code: "INVITE_INVALID" };
+
+/**
+ * Checks a link's confirmation code, if it has one, under the link's lock. A wrong code is counted and recorded; the
+ * fifth revokes the link. The answer is committed either way, so the count holds.
+ */
+async function checkCode(tx: Queryable, ctx: AccountContext, invite: InviteRow, code: string | undefined): Promise<CodeError | null> {
+  if (invite.code_hash === null) return null;
+  if (code === undefined || plainCode(code) === "") return { code: "CODE_NEEDED" };
+  if (sha256(plainCode(code)) === invite.code_hash) return null;
+  const wrong = invite.wrong_codes + 1;
+  await tx.query("UPDATE app.staff_invites SET wrong_codes = $2 WHERE id = $1", [invite.id, wrong]);
+  await record(tx, ctx, invite.staff_id, "code_wrong");
+  if (wrong < CODE_TRIES) return { code: "CODE_WRONG" };
+  await tx.query(`UPDATE app.staff_invites SET revoked_at = ${TS(2)} WHERE id = $1`, [invite.id, ctx.now()]);
+  await record(tx, ctx, invite.staff_id, "invite_revoked");
+  return { code: "INVITE_INVALID" };
+}
+
 export async function enrolOptions(
   ctx: AccountContext,
-  input: { readonly invite: string },
+  input: { readonly invite: string; readonly code?: string | undefined },
 ): Promise<
   Result<
     { readonly challengeId: string; readonly name: string; readonly role: StaffRole; readonly options: PublicKeyCredentialCreationOptionsJSON },
-    { readonly code: "INVITE_INVALID" } | { readonly code: "INVITE_PENDING" }
+    { readonly code: "INVITE_INVALID" } | { readonly code: "INVITE_PENDING" } | CodeError
   >
 > {
-  const invite = await openInvite(ctx.pool, ctx, input.invite, false);
-  if (invite === null) return err({ code: (await invitePending(ctx, input.invite)) ? "INVITE_PENDING" : "INVITE_INVALID" });
+  const opened = await transact(ctx.pool, async (tx): Promise<Result<InviteRow | CodeError | { readonly code: "INVITE_PENDING" }, never>> => {
+    const invite = await openInvite(tx, ctx, input.invite, true);
+    if (invite === null) return ok({ code: (await invitePending(ctx, input.invite)) ? "INVITE_PENDING" : "INVITE_INVALID" });
+    return ok((await checkCode(tx, ctx, invite, input.code)) ?? invite);
+  });
+  const found = settled<InviteRow, CodeError | { readonly code: "INVITE_PENDING" }>(opened);
+  if (!found.ok) return found;
+  const invite = found.value;
   const options = await generateRegistrationOptions({
     rpName: `${ctx.staffPasskeys.rpName} back office`,
     rpID: ctx.staffPasskeys.rpID,
@@ -181,12 +227,16 @@ export async function enrolOptions(
 /** Keeps the passkey made on the invitation, uses the invitation up, and signs the staff member in. */
 export async function enrol(
   ctx: AccountContext,
-  input: { readonly invite: string; readonly challengeId: string; readonly response: RegistrationResponseJSON },
-): Promise<Result<StaffSignedIn, StaffSignInError>> {
-  const outcome = await transact(ctx.pool, async (tx): Promise<Result<StaffSignedIn | StaffSignInError, never>> => {
+  input: { readonly invite: string; readonly code?: string | undefined; readonly challengeId: string; readonly response: RegistrationResponseJSON },
+): Promise<Result<StaffSignedIn, StaffSignInError | CodeError>> {
+  const outcome = await transact(ctx.pool, async (tx): Promise<Result<StaffSignedIn | StaffSignInError | CodeError, never>> => {
     await shortLocks(tx);
     const invite = await openInvite(tx, ctx, input.invite, true);
     if (invite === null) return ok({ code: "INVITE_INVALID" });
+    const wrong = await checkCode(tx, ctx, invite, input.code);
+    if (wrong !== null) return ok(wrong);
+    // One person's passkeys change one at a time: two links opened at once never leave two passkeys (review of #77).
+    await lockStaff(tx, invite.staff_id);
     const challenge = await takeChallenge(tx, ctx, input.challengeId, "enrol", invite.staff_id);
     if (challenge === null) return ok({ code: "CHALLENGE_EXPIRED" });
     const checked = await verifyRegistrationResponse({
@@ -225,10 +275,17 @@ export async function enrol(
       await tx.query(`UPDATE app.staff_sessions SET ended_at = ${TS(2)} WHERE staff_id = $1 AND ended_at IS NULL`, [invite.staff_id, now]);
       await record(tx, ctx, invite.staff_id, "passkey_replaced");
     }
+    // Any other link for them still open is worth nothing now (review of #77).
+    await tx.query(`UPDATE app.staff_invites SET revoked_at = ${TS(2)} WHERE staff_id = $1 AND used_at IS NULL AND revoked_at IS NULL`, [invite.staff_id, now]);
     const session = await openStaffSession(tx, ctx, invite.staff_id, passkeyId);
     return ok({ staffId: invite.staff_id, name: invite.name, role: invite.role, session });
   });
-  return settled<StaffSignedIn, StaffSignInError>(outcome);
+  return settled<StaffSignedIn, StaffSignInError | CodeError>(outcome);
+}
+
+/** Takes a staff member's own row lock: their passkeys and sessions change one transaction at a time. */
+async function lockStaff(tx: Queryable, staffId: string): Promise<void> {
+  await tx.query("SELECT 1 FROM app.staff WHERE id = $1 FOR UPDATE", [staffId]);
 }
 
 /* ---- Signing in ---- */
@@ -251,6 +308,10 @@ export async function staffSignIn(
     await shortLocks(tx);
     const challenge = await takeChallenge(tx, ctx, input.challengeId, "sign_in", null);
     if (challenge === null) return ok({ code: "CHALLENGE_EXPIRED" });
+    // The person first, then their passkey, the same order as making one: two sign-ins at once leave one session.
+    const owner = await tx.query("SELECT staff_id FROM app.staff_passkeys WHERE credential_id = $1", [String(input.response.id ?? "")]);
+    const ownerId = (owner.rows[0] as { staff_id: string } | undefined)?.staff_id;
+    if (ownerId !== undefined) await lockStaff(tx, ownerId);
     const found = await tx.query(
       `SELECT p.id, p.staff_id, p.public_key, p.counter::text AS counter, p.transports, s.name, s.role
          FROM app.staff_passkeys p JOIN app.staff s ON s.id = p.staff_id
