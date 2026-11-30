@@ -89,6 +89,18 @@ p {
   font-size: var(--text-sm);
 }
 
+/* The language switch: a form, drawn as a link, named in its own language. */
+.topbar .langswitch button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--nav-text-2);
+  cursor: pointer;
+  min-height: var(--tap);
+}
+
 /* Signing out is a form (it changes something), drawn as a link. */
 .topbar .signout {
   display: inline;

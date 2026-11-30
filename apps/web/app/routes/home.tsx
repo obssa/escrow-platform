@@ -1,8 +1,9 @@
-import { Form, Link, redirect, useLoaderData } from "react-router";
+import { Form, Link, type MetaArgs, redirect, useLoaderData } from "react-router";
+import { metaMessages, useMessages } from "../lib/lang.js";
 import { currentUser, requireSameOrigin } from "../lib/session.server.js";
 
-export function meta() {
-  return [{ title: "Escrow: pay safely" }];
+export function meta({ matches }: MetaArgs) {
+  return [{ title: metaMessages(matches).home.title }];
 }
 
 export async function loader({ request }: { request: Request }) {
@@ -19,31 +20,29 @@ export async function action({ request }: { request: Request }) {
 
 export default function Home() {
   const { userId } = useLoaderData<typeof loader>();
+  const t = useMessages().home;
   return (
     <main>
-      <h1>Pay safely. The money waits in the middle.</h1>
-      <p className="muted">
-        The buyer pays into escrow. The seller is paid only when the buyer has the item and is happy with it, or when the agreed checking time ends. Both sides
-        agree the terms first, point by point.
-      </p>
+      <h1>{t.heading}</h1>
+      <p className="muted">{t.intro}</p>
       {userId === null ? (
         <Link to="/sign-in" className="btn btn-primary btn-block">
-          Sign in to start
+          {t.signInToStart}
         </Link>
       ) : (
         <>
           <Link to="/deals/new" className="btn btn-primary btn-block">
-            Start a deal
+            {t.startDeal}
           </Link>
           <section className="card after-action" aria-labelledby="open-heading">
-            <h2 id="open-heading">Open a deal you were sent</h2>
+            <h2 id="open-heading">{t.openHeading}</h2>
             <Form method="post">
               <label className="field">
-                <span>Deal number</span>
+                <span>{t.dealNumber}</span>
                 <input className="input" name="dealId" autoComplete="off" required />
               </label>
               <button type="submit" className="btn">
-                Open
+                {t.open}
               </button>
             </Form>
           </section>
