@@ -200,6 +200,7 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     NO_SESSION: "Sign in with your phone number and PIN to do this.",
     STEP_UP_NEEDED: "Enter your PIN to confirm this.",
     TOO_MANY_REQUESTS: "Too many tries from here. Wait a few minutes, then try again.",
+    MISCONFIGURED: "Signing in is not working just now. Try again later.",
   },
   am: {
     POINTS_NOT_CONFIRMED: "ከመቀበልዎ በፊት እያንዳንዱን ዋና ነጥብ ያረጋግጡ።",
@@ -278,6 +279,7 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     NO_SESSION: "ይህን ለማድረግ በስልክ ቁጥርዎና በፒንዎ ይግቡ።",
     STEP_UP_NEEDED: "ይህን ለማረጋገጥ ፒንዎን ያስገቡ።",
     TOO_MANY_REQUESTS: "ከዚህ በጣም ብዙ ሙከራዎች ተደርገዋል። ጥቂት ደቂቃዎች ጠብቀው እንደገና ይሞክሩ።",
+    MISCONFIGURED: "መግባት አሁን እየሰራ አይደለም። ቆይተው እንደገና ይሞክሩ።",
   },
 };
 

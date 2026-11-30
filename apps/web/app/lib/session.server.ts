@@ -238,9 +238,9 @@ export function withinLimit(kind: string, address: string, limit: number, window
   return allowed;
 }
 
-/** How many addresses are remembered. For tests. */
 export { addressKey };
 
+/** How many addresses are remembered. For tests. */
 export function rememberedAddresses(): number {
   return seen.size;
 }

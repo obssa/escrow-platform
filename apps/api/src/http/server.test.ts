@@ -834,7 +834,8 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
     // The web app shows its secret: it names the person's address, or none when it limits by address itself.
     resetAddressLimits();
     const secret = "w".repeat(32);
-    const withSecret = buildServer({ ctx: context(), auth: testAuthenticator(), webClientSecret: secret });
+    const reported: unknown[] = [];
+    const withSecret = buildServer({ ctx: context(), auth: testAuthenticator(), webClientSecret: secret, onError: (error) => reported.push(error) });
     const fromWeb = (headers: Record<string, string>) =>
       withSecret.inject({
         method: "POST",
@@ -847,13 +848,26 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
     expect((await fromWeb({ "x-escrow-client": secret, "x-client-address": "203.0.113.50" })).statusCode).toBe(429);
     expect((await fromWeb({ "x-escrow-client": secret, "x-client-address": "203.0.113.51" })).statusCode).toBe(202);
     for (let n = 0; n <= ADDRESS_LIMITS.codesPerHour; n += 1) expect((await fromWeb({ "x-escrow-client": secret })).statusCode).toBe(202);
-    // A wrong or missing secret changes nothing: the socket's address is counted, whatever address is named.
+    // No secret shown: the socket's address is counted, whatever address is named.
     resetAddressLimits();
-    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1)
-      expect((await fromWeb({ "x-escrow-client": "x".repeat(32), "x-client-address": `203.0.113.${100 + n}` })).statusCode).toBe(202);
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1) expect((await fromWeb({ "x-client-address": `203.0.113.${100 + n}` })).statusCode).toBe(202);
     expect((await fromWeb({ "x-client-address": "203.0.113.120" })).statusCode).toBe(429);
-    // A secret of another length, or with bytes outside ASCII, is only wrong: never an error, never a hint.
-    for (const wrong of ["short", "w".repeat(31) + "é", "w".repeat(64)]) expect((await fromWeb({ "x-escrow-client": wrong })).statusCode).toBe(429);
+    // A secret shown that does not match is a set-up mistake: refused loudly, reported once, never one quiet bucket.
+    // Another length or bytes outside ASCII are only wrong: never an error, never a hint.
+    for (const wrong of ["x".repeat(32), "short", "w".repeat(31) + "é", "w".repeat(64)]) {
+      const refused = await fromWeb({ "x-escrow-client": wrong, "x-client-address": "203.0.113.60" });
+      expect([refused.statusCode, JSON.parse(refused.body).code]).toEqual([503, "MISCONFIGURED"]);
+    }
+    expect(reported.length).toBeLessThanOrEqual(1);
+    // An API with no secret refuses one shown too: the two apps disagree.
+    const without = buildServer({ ctx: context(), auth: testAuthenticator() });
+    const shown = await without.inject({
+      method: "POST",
+      url: "/v1/auth/codes",
+      headers: { "content-type": "application/json", "x-escrow-client": secret },
+      payload: JSON.stringify({ phone: number() }),
+    });
+    expect(shown.statusCode).toBe(503);
     // With the secret, an address that is not one names nobody: the web app limits that request itself.
     resetAddressLimits();
     for (let n = 0; n <= ADDRESS_LIMITS.codesPerHour; n += 1)
@@ -871,6 +885,14 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
       });
     for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1) expect((await withPort(40_000 + n)).statusCode).toBe(202);
     expect((await withPort(50_000)).statusCode).toBe(429);
+    // Another person behind the same balancer is counted apart: not everyone in the proxy's one bucket.
+    const other = await balanced.inject({
+      method: "POST",
+      url: "/v1/auth/codes",
+      headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.78:40000" },
+      payload: JSON.stringify({ phone: number() }),
+    });
+    expect(other.statusCode).toBe(202);
 
     resetAddressLimits();
     for (let n = 0; n < ADDRESS_LIMITS.triesPerTenMinutes; n += 1) await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } });

@@ -17,8 +17,8 @@ export interface WebConfig {
   /** True when cookies must only travel over HTTPS: when the app itself is served over HTTPS. */
   readonly secureCookies: boolean;
   /**
-   * True only behind a proxy that sets X-Forwarded-For itself, overwriting what the client sent. Then the first
-   * address in it is the person's, for the sign-in limits by address; otherwise every request shares one limit.
+   * True only behind a proxy that itself adds X-Forwarded-For. Then the last address in it, the one that proxy added, is
+   * the person's, for the sign-in limits by address; otherwise every request shares one limit.
    */
   readonly trustForwardedFor: boolean;
   /** The secret shown to the API when naming the person's address (API_CLIENT_SECRET), or null. */
@@ -39,7 +39,9 @@ export function readWebConfig(env: Readonly<Record<string, string | undefined>>)
   // Served over HTTPS, the app is deployed behind a proxy: without both settings every person would share one limit on
   // signing in, and one person could stop everyone. It refuses to start rather than fail quietly.
   if (publicUrl.startsWith("https://") && (!trustForwardedFor || apiClientSecret === null))
-    throw new Error("PUBLIC_URL is https: set TRUST_FORWARDED_FOR=1 (behind a proxy that adds X-Forwarded-For) and API_CLIENT_SECRET, the same as the API's");
+    throw new Error(
+      "PUBLIC_URL is https: set TRUST_FORWARDED_FOR=1, only behind a proxy that itself adds X-Forwarded-For (or the client chooses its address), and API_CLIENT_SECRET, the same as the API's",
+    );
   return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://"), trustForwardedFor, apiClientSecret };
 }
 
