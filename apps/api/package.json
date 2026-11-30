@@ -12,6 +12,7 @@
     "load-run": "tsx --env-file-if-exists=../../.env scripts/load-run.ts"
   },
   "dependencies": {
+    "@simplewebauthn/server": "catalog:",
     "@escrow/domain": "workspace:*",
     "@escrow/ledger": "workspace:*",
     "@escrow/payments": "workspace:*",

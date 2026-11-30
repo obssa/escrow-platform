@@ -17,7 +17,7 @@ import "./styles/app.css";
 import { LANG_NAME, LANGS } from "./lib/i18n.js";
 import { useLang, useMessages } from "./lib/lang.js";
 import { langOf } from "./lib/lang.server.js";
-import { currentUser } from "./lib/session.server.js";
+import { currentCaller, currentUser } from "./lib/session.server.js";
 
 /** A small icon drawn inline, so no extra request is needed on a slow connection. */
 export function links() {
@@ -38,7 +38,7 @@ export function headers() {
 }
 
 export async function loader({ request }: { request: Request }) {
-  return { userId: await currentUser(request), lang: langOf(request) };
+  return { userId: await currentUser(request), real: (await currentCaller(request))?.kind === "account", lang: langOf(request) };
 }
 
 export function Layout({ children }: { readonly children: ReactNode }) {
@@ -73,6 +73,11 @@ export function Layout({ children }: { readonly children: ReactNode }) {
             {data?.userId ? (
               <span className="who">
                 {t.signedInAs(data.userId)} ·{" "}
+                {data.real ? (
+                  <>
+                    <Link to="/account">{t.account}</Link> ·{" "}
+                  </>
+                ) : null}
                 <Form method="post" action="/sign-out" reloadDocument className="signout">
                   <button type="submit">{t.signOut}</button>
                 </Form>

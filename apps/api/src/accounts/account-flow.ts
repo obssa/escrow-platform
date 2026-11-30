@@ -29,6 +29,8 @@ export interface AccountContext {
     /** The key before the last rotation, while PINs made with it are being re-made with the new one. */
     readonly accountsPrevious?: string | undefined;
   };
+  /** Passkeys: the web app's own address, and the site name (its host) they belong to. */
+  readonly passkeys: { readonly origin: string; readonly rpID: string; readonly rpName: string };
 }
 
 const MINUTE = 60_000;
@@ -57,12 +59,12 @@ export const LIMITS = {
 } as const;
 
 /** A fresh secret token for the person, and the hash we keep. */
-function token(): { readonly value: string; readonly hash: string } {
+export function token(): { readonly value: string; readonly hash: string } {
   const value = randomBytes(32).toString("base64url");
   return { value, hash: sha256(value) };
 }
 
-function sha256(value: string): string {
+export function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
@@ -112,7 +114,7 @@ function sameHex(a: string, b: string): boolean {
 }
 
 /** Gives up waiting for a row lock after a few seconds rather than holding a connection. */
-async function shortLocks(tx: Queryable): Promise<void> {
+export async function shortLocks(tx: Queryable): Promise<void> {
   await tx.query("SET LOCAL lock_timeout = '3s'");
 }
 
@@ -129,9 +131,12 @@ type AuthEvent =
   | "signed_in"
   | "stepped_up"
   | "signed_out"
-  | "session_ended";
+  | "session_ended"
+  | "passkey_added"
+  | "passkey_removed"
+  | "passkey_refused";
 
-async function record(tx: Queryable, ctx: AccountContext, accountId: string | null, event: AuthEvent): Promise<void> {
+export async function record(tx: Queryable, ctx: AccountContext, accountId: string | null, event: AuthEvent): Promise<void> {
   await tx.query(`INSERT INTO app.auth_events (mode, account_id, event, at) VALUES ($1, $2, $3, ${TS(4)})`, [ctx.mode, accountId, event, ctx.now()]);
 }
 
@@ -265,6 +270,8 @@ export type SignedIn = {
   readonly device: string | null;
   /** True when this sign-in made the account. */
   readonly created: boolean;
+  /** The number, partly hidden (09•• ••• 567), when the client did not give it: signing in with a passkey. */
+  readonly label?: string;
 };
 
 type AccountRow = {
@@ -339,15 +346,33 @@ async function checkPin(tx: Queryable, ctx: AccountContext, account: AccountRow,
   return { code: "PIN_WRONG", triesLeft: LIMITS.pinLockAfter - (failures % LIMITS.pinLockAfter) };
 }
 
-async function openSession(tx: Queryable, ctx: AccountContext, accountId: string, deviceId: string): Promise<{ value: string; expiresAt: number }> {
+export async function openSession(
+  tx: Queryable,
+  ctx: AccountContext,
+  accountId: string,
+  deviceId: string,
+  provenBy: "pin" | "passkey" = "pin",
+): Promise<{ value: string; expiresAt: number }> {
   const session = token();
   const now = ctx.now();
   await tx.query(
-    `INSERT INTO app.sessions (account_id, device_id, token_hash, proven_by, created_at, last_used_at, proven_at) VALUES ($1, $2, $3, 'pin', ${TS(4)}, ${TS(4)}, ${TS(4)})`,
-    [accountId, deviceId, session.hash, now],
+    `INSERT INTO app.sessions (account_id, device_id, token_hash, proven_by, created_at, last_used_at, proven_at) VALUES ($1, $2, $3, $5, ${TS(4)}, ${TS(4)}, ${TS(4)})`,
+    [accountId, deviceId, session.hash, now, provenBy],
   );
   await record(tx, ctx, accountId, "signed_in");
   return { value: session.value, expiresAt: now + LIMITS.sessionIdleHours * HOUR };
+}
+
+/** Trusts a new device for the account: its token, kept only as a hash, lets the PIN alone sign in for 180 days. */
+export async function trustDevice(tx: Queryable, ctx: AccountContext, accountId: string): Promise<{ readonly id: string; readonly token: string }> {
+  const device = token();
+  const now = ctx.now();
+  const trusted = await tx.query(
+    `INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, $2, ${TS(3)}, ${TS(4)}, ${TS(3)}) RETURNING id`,
+    [accountId, device.hash, now, now + LIMITS.deviceDays * DAY],
+  );
+  await record(tx, ctx, accountId, "device_trusted");
+  return { id: (trusted.rows[0] as { id: string }).id, token: device.value };
 }
 
 /**
@@ -407,14 +432,9 @@ export async function signInWithProof(ctx: AccountContext, input: { readonly pro
       if (refused !== null) return ok(refused);
     }
     await tx.query(`UPDATE app.phone_codes SET used_at = ${TS(2)} WHERE id = $1`, [challenge.id, now]);
-    const device = token();
-    const trusted = await tx.query(
-      `INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, $2, ${TS(3)}, ${TS(4)}, ${TS(3)}) RETURNING id`,
-      [account.id, device.hash, now, now + LIMITS.deviceDays * DAY],
-    );
-    await record(tx, ctx, account.id, "device_trusted");
-    const session = await openSession(tx, ctx, account.id, (trusted.rows[0] as { id: string }).id);
-    return ok({ accountId: account.id, session: session.value, sessionExpiresAt: session.expiresAt, device: device.value, created });
+    const device = await trustDevice(tx, ctx, account.id);
+    const session = await openSession(tx, ctx, account.id, device.id);
+    return ok({ accountId: account.id, session: session.value, sessionExpiresAt: session.expiresAt, device: device.token, created });
   });
   return settled<SignedIn, SignInError>(outcome);
 }
@@ -450,7 +470,7 @@ export async function signInOnDevice(ctx: AccountContext, input: { readonly devi
 }
 
 /** Inside the transaction a refusal is a value, so the counts it changed are committed; outside it is an error again. */
-function settled<T extends object, E extends { readonly code: string }>(outcome: Result<T | E, never>): Result<T, E> {
+export function settled<T extends object, E extends { readonly code: string }>(outcome: Result<T | E, never>): Result<T, E> {
   const value = (outcome as { readonly ok: true; readonly value: T | E }).value;
   return "code" in value ? err(value as E) : ok(value as T);
 }

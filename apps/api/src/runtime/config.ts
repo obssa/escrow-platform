@@ -26,6 +26,14 @@ const schema = z.object({
   ACCOUNTS_SECRET: z.string().min(32, "must be at least 32 characters"),
   /** Set to the old ACCOUNTS_SECRET while rotating it: PINs made with it are accepted and made again with the new one. */
   ACCOUNTS_SECRET_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
+  /**
+   * The web app's own address, which passkeys belong to: its host is the passkeys' site (relying party). A browser takes
+   * no IP address for this, so it is a name, such as http://localhost:5173 when trying it locally.
+   */
+  PASSKEY_ORIGIN: z
+    .string()
+    .regex(/^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/, "must be the web app's origin with a host name, for example https://app.example.et")
+    .default("http://localhost:5173"),
   /** The secret the web app shows when it names the person's address for the sign-in limits. Optional. */
   API_CLIENT_SECRET: z.string().min(32, "must be at least 32 characters").optional(),
   /** Addresses of proxies whose X-Forwarded-For is believed (a reverse proxy, a load balancer), comma-separated. */
@@ -48,6 +56,7 @@ export interface Config {
   readonly accountsSecretPrevious: string | null;
   readonly trustProxy: readonly string[];
   readonly apiClientSecret: string | null;
+  readonly passkeyOrigin: string;
 }
 
 export function readConfig(env: Readonly<Record<string, string | undefined>>): Result<Config, readonly string[]> {
@@ -69,5 +78,6 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     accountsSecretPrevious: value.ACCOUNTS_SECRET_PREVIOUS ?? null,
     trustProxy: value.TRUST_PROXY === undefined ? [] : value.TRUST_PROXY.split(","),
     apiClientSecret: value.API_CLIENT_SECRET ?? null,
+    passkeyOrigin: value.PASSKEY_ORIGIN,
   });
 }

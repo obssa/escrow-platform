@@ -9,6 +9,8 @@ minimumReleaseAge: 10080
 
 # One place for tool versions. Packages refer to these with "catalog:".
 catalog:
+  "@simplewebauthn/browser": 14.0.0
+  "@simplewebauthn/server": 14.1.0
   "@react-router/dev": 8.5.2
   "@react-router/node": 8.5.2
   "@react-router/serve": 8.5.2

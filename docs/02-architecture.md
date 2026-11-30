@@ -227,6 +227,12 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/auth/codes/{id}/verify`                    | Anyone                       | Check the code; gives a one-time proof of the number                                           |
 | `POST /v1/auth/pin`                                  | Anyone with the proof        | Make the account and set the PIN, or enter it; trusts the device and starts a session          |
 | `POST /v1/auth/device`                               | Anyone with a trusted device | The PIN alone starts a session                                                                 |
+| `POST /v1/auth/passkey/options`                      | Anyone                       | A challenge to sign in with a passkey                                                          |
+| `POST /v1/auth/passkey`                              | Anyone                       | Sign in with a passkey's signature; trusts the device                                          |
+| `POST /v1/auth/passkeys/options`                     | Signed in, PIN just given    | What the browser needs to make a passkey                                                       |
+| `POST /v1/auth/passkeys`                             | Signed in                    | Add the passkey the browser made                                                               |
+| `GET /v1/auth/passkeys`                              | Signed in                    | The person's passkeys                                                                          |
+| `POST /v1/auth/passkeys/{id}/remove`                 | Signed in, PIN just given    | Remove one of them                                                                             |
 | `POST /v1/auth/step-up`                              | Signed in                    | Give the PIN again before a money action                                                       |
 | `POST /v1/auth/sign-out`                             | Signed in                    | End this session                                                                               |
 | `GET /v1/auth/sessions`                              | Signed in                    | Where the person is signed in                                                                  |

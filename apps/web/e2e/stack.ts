@@ -11,7 +11,8 @@ import pg from "pg";
 export const API_PORT = 18_080;
 export const WEB_PORT = 13_000;
 export const API_URL = `http://127.0.0.1:${API_PORT}`;
-export const WEB_URL = `http://127.0.0.1:${WEB_PORT}`;
+// A host name, not an IP address: browsers make passkeys only for a name.
+export const WEB_URL = `http://localhost:${WEB_PORT}`;
 export const BACKOFFICE_PORT = 13_100;
 export const BACKOFFICE_URL = `http://127.0.0.1:${BACKOFFICE_PORT}`;
 
@@ -61,6 +62,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     API_CLIENT_SECRET: "w".repeat(32),
     MIGRATION_DATABASE_URL: owner,
     PORT: String(API_PORT),
+    PASSKEY_ORIGIN: WEB_URL,
     MODE: "test",
     WORKER_INTERVAL_MS: "100",
   });

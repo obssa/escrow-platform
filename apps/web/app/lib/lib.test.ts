@@ -169,7 +169,7 @@ describe("the web server's settings", () => {
       apiUrl: "http://127.0.0.1:8080",
       sessionSecret: SECRET,
       mode: "test",
-      publicUrl: "http://127.0.0.1:5173",
+      publicUrl: "http://localhost:5173",
       secureCookies: false,
       trustForwardedFor: false,
       apiClientSecret: null,
@@ -329,7 +329,7 @@ describe("signing in (test mode)", () => {
   it("accepts a form only from the web app's own pages", async () => {
     const { requireSameOrigin } = await import("./session.server.js");
     const from = (origin?: string) => new Request("http://web/deals/new", { method: "POST", headers: origin === undefined ? {} : { origin } });
-    expect(requireSameOrigin(from("http://127.0.0.1:5173"))).toBeUndefined();
+    expect(requireSameOrigin(from("http://localhost:5173"))).toBeUndefined();
     for (const origin of [undefined, "null", "http://evil.example", "http://127.0.0.1:5174"]) {
       const thrown = (() => {
         try {
