@@ -93,5 +93,12 @@ export const decideBody = z
 
 export const requeueBody = z.object({ reason: z.enum(REQUEUE_REASONS) }).strict();
 
+/** Signing in (docs/adr/0005-sign-in.md). Sizes are generous limits only; the account code checks the content. */
+export const phoneBody = z.object({ phone: z.string().min(1).max(30) }).strict();
+export const codeBody = z.object({ code: z.string().min(1).max(10) }).strict();
+export const proofPinBody = z.object({ proof: z.string().min(20).max(100), pin: z.string().min(1).max(10) }).strict();
+export const devicePinBody = z.object({ device: z.string().min(20).max(100), pin: z.string().min(1).max(10) }).strict();
+export const pinBody = z.object({ pin: z.string().min(1).max(10) }).strict();
+
 /** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
 export const seenVersionBody = z.object({ version: z.number().int().min(1) }).strict();

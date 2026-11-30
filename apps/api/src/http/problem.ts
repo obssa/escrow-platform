@@ -13,6 +13,18 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   INVALID_REQUEST: [400, "The request is not in the expected form"],
   IDEMPOTENCY_KEY_INVALID: [400, "An Idempotency-Key header of 1 to 200 printable characters is required"],
   UNAUTHENTICATED: [401, "Sign-in is required"],
+  DEVICE_UNKNOWN: [401, "This device is not trusted. Sign in with your phone number"],
+  INVALID_PHONE: [422, "That is not an Ethiopian mobile number"],
+  TOO_MANY_CODES: [429, "Too many codes were asked for this number. Wait a few minutes"],
+  SMS_UNAVAILABLE: [503, "The code could not be sent just now. Try again in a minute"],
+  CODE_WRONG: [422, "That code is not right"],
+  CODE_EXPIRED: [410, "That code has expired or been used up. Ask for a new one"],
+  PROOF_INVALID: [409, "Prove your phone number again: the code was used or is too old"],
+  WEAK_PIN: [422, "Choose a PIN of six digits that is not easy to guess"],
+  PIN_WRONG: [422, "That PIN is not right"],
+  PIN_LOCKED: [423, "Too many wrong PINs. Wait, then try again"],
+  PIN_BLOCKED: [423, "Your PIN is blocked after too many wrong tries"],
+  NO_SESSION: [409, "This needs a real sign-in, not the test one"],
   CALLBACK_REJECTED: [401, "The callback could not be verified"],
   FORBIDDEN: [403, "You are not allowed to do this"],
   SAME_PERSON: [403, "Someone other than the person who put this forward must approve it"],
@@ -106,7 +118,7 @@ export interface Problem {
 }
 
 /** Details that are safe and useful to send back with a refusal. Anything else in an error is dropped. */
-const DETAILS = ["problems", "reasons", "missing", "state", "side", "reason", "issues", "version"] as const;
+const DETAILS = ["problems", "reasons", "missing", "state", "side", "reason", "issues", "version", "triesLeft", "until"] as const;
 
 export function problem(error: { readonly code: string } & Readonly<Record<string, unknown>>): Problem {
   const [status, title] = STATUS[error.code] ?? (STATUS["INTERNAL"] as readonly [number, string]);

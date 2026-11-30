@@ -72,6 +72,8 @@ export interface Context {
 /** The signed-in person making the request. */
 export interface Actor {
   readonly userId: string;
+  /** The session they signed in with, when they did so for real (not by the test-mode header). */
+  readonly session?: { readonly sessionId: string; readonly provenAt: number };
 }
 
 export type DealError =

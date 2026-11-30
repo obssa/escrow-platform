@@ -1,0 +1,288 @@
+import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
+import { testAuthenticator } from "../http/auth.js";
+import { allMigrations } from "../platform/migrations.js";
+import {
+  endSession,
+  LIMITS,
+  listSessions,
+  type SessionInfo,
+  sendCode,
+  sessionFor,
+  signInOnDevice,
+  signInWithProof,
+  signOut,
+  steppedUp,
+  stepUp,
+  verifyCode,
+} from "./account-flow.js";
+import { either, sessionAuthenticator } from "./authenticator.js";
+import { purposeKey } from "./keys.js";
+import { normalizePhone } from "./phone.js";
+import { pinProblem } from "./pin.js";
+import { codeMessage, SimulatedSms } from "./sms.js";
+
+/** People's accounts and sessions (R2 step 9, docs/adr/0005-sign-in.md), on a real PostgreSQL. */
+
+let db: TestDatabase;
+const kit = createKit(() => db);
+const { clock, context, sms } = kit;
+const MINUTE = 60_000;
+let serial = 0;
+/** A different mobile number for each test, so the limits per number do not meet. */
+const phone = (): string => `+2519${String(10_000_000 + ++serial * 7919).slice(-8)}`;
+
+beforeAll(async () => {
+  db = await freshDatabase({ migrations: allMigrations() });
+});
+afterAll(async () => {
+  await db.close();
+});
+
+/** Proves a number: sends a code, reads it from the simulated SMS, enters it. */
+async function prove(number: string): Promise<{ proof: string; hasAccount: boolean }> {
+  const { challengeId } = value(await sendCode(context(), { phone: number }));
+  return value(await verifyCode(context(), { challengeId, code: sms.lastCodeTo(number) ?? "" }));
+}
+
+/** A new account with a PIN, signed in on one device. */
+async function account(pin = "583920") {
+  clock.now += 2 * HOUR;
+  const number = phone();
+  const signedIn = value(await signInWithProof(context(), { proof: (await prove(number)).proof, pin }));
+  return { number, pin, ...signedIn };
+}
+
+const events = async (accountId: string): Promise<string[]> =>
+  (await db.app.query("SELECT event FROM app.auth_events WHERE account_id = $1 ORDER BY id", [accountId])).rows.map((row) => row.event as string);
+
+describe("the small parts", () => {
+  it("reads Ethiopian mobile numbers however they are written, and nothing else", () => {
+    for (const written of ["0911234567", "911234567", "+251911234567", "251 911 23 45 67", "+251-911-234567", "(0911) 234567", "0712345678"])
+      expect(normalizePhone(written), written).toMatch(/^\+251[79]\d{8}$/);
+    for (const wrong of ["", "0811234567", "091123456", "09112345678", "+1 202 555 0100", "abc"]) expect(normalizePhone(wrong), wrong).toBeNull();
+  });
+
+  it("refuses a PIN that is not six digits or is guessed first", () => {
+    expect([pinProblem("583920"), pinProblem("12345"), pinProblem("12a456"), pinProblem("1234567")]).toEqual([
+      null,
+      "NOT_SIX_DIGITS",
+      "NOT_SIX_DIGITS",
+      "NOT_SIX_DIGITS",
+    ]);
+    for (const easy of ["000000", "111111", "123456", "234567", "987654", "654321", "121212", "123123", "909090"])
+      expect(pinProblem(easy), easy).toBe("TOO_EASY");
+    for (const fine of ["583920", "102938", "135792", "112358"]) expect(pinProblem(fine), fine).toBeNull();
+  });
+
+  it("writes the code in both languages, keeps a key per purpose, and can fail like a provider", async () => {
+    expect(codeMessage("012345")).toMatch(/^012345 is your Escrow code[\s\S]*012345 የEscrow ኮድዎ ነው/);
+    expect(purposeKey("s".repeat(32), "accounts")).not.toBe(purposeKey("s".repeat(32), "handover"));
+    expect(purposeKey("s".repeat(32), "accounts")).toMatch(/^[0-9a-f]{64}$/);
+    const broken = new SimulatedSms();
+    broken.failing = true;
+    expect(failure(await broken.send("+251911000000", "x"))).toEqual({ code: "SMS_UNAVAILABLE" });
+    expect([broken.lastTo("+251911000000"), broken.lastCodeTo("+251911000000")]).toEqual([null, null]);
+  });
+});
+
+describe("proving a phone number", () => {
+  it("sends a six-digit code, at most one a minute and five an hour per number", async () => {
+    clock.now = START;
+    const number = phone();
+    expect(failure(await sendCode(context(), { phone: "0811 000000" }))).toEqual({ code: "INVALID_PHONE" });
+    value(await sendCode(context(), { phone: number.replace("+251", "0") }));
+    expect(sms.lastCodeTo(number)).toMatch(/^\d{6}$/);
+    expect(failure(await sendCode(context(), { phone: number }))).toEqual({ code: "TOO_MANY_CODES" });
+    for (let n = 2; n <= LIMITS.codesPerHour; n += 1) {
+      clock.now += MINUTE + 1;
+      value(await sendCode(context(), { phone: number }));
+    }
+    clock.now += MINUTE + 1;
+    expect(failure(await sendCode(context(), { phone: number }))).toEqual({ code: "TOO_MANY_CODES" });
+    clock.now += HOUR;
+    value(await sendCode(context(), { phone: number }));
+    // The code is kept only as a keyed hash.
+    const stored = await db.app.query("SELECT code_hash FROM app.phone_codes WHERE phone = $1", [number]);
+    expect(stored.rows.every((row) => /^[0-9a-f]{64}$/.test(row.code_hash as string))).toBe(true);
+  });
+
+  it("says when the SMS could not be sent; the code still counts against the limit", async () => {
+    const number = phone();
+    sms.failing = true;
+    try {
+      expect(failure(await sendCode(context(), { phone: number }))).toEqual({ code: "SMS_UNAVAILABLE" });
+    } finally {
+      sms.failing = false;
+    }
+    expect(failure(await sendCode(context(), { phone: number }))).toEqual({ code: "TOO_MANY_CODES" });
+  });
+
+  it("counts wrong codes, uses the code up after five, and lets a code prove the number once", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    const { challengeId } = value(await sendCode(context(), { phone: number }));
+    const right = sms.lastCodeTo(number) ?? "";
+    const wrong = right === "000000" ? "000001" : "000000";
+    expect(failure(await verifyCode(context(), { challengeId: "not-an-id", code: right }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await verifyCode(context(), { challengeId: "01900000-0000-7000-8000-000000000000", code: right }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await verifyCode(context({ mode: "live" }), { challengeId, code: right }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await verifyCode(context(), { challengeId, code: wrong }))).toEqual({ code: "CODE_WRONG", triesLeft: 4 });
+    expect(failure(await verifyCode(context(), { challengeId, code: "12" }))).toEqual({ code: "CODE_WRONG", triesLeft: 3 });
+    const proven = value(await verifyCode(context(), { challengeId, code: right }));
+    expect([proven.proof.length > 20, proven.hasAccount]).toEqual([true, false]);
+    expect(failure(await verifyCode(context(), { challengeId, code: right }))).toEqual({ code: "CODE_EXPIRED" });
+
+    clock.now += 2 * MINUTE;
+    const again = value(await sendCode(context(), { phone: number }));
+    for (let n = 0; n < LIMITS.codeTries; n += 1) await verifyCode(context(), { challengeId: again.challengeId, code: wrong });
+    expect(failure(await verifyCode(context(), { challengeId: again.challengeId, code: sms.lastCodeTo(number) ?? "" }))).toEqual({ code: "CODE_EXPIRED" });
+
+    clock.now += 2 * MINUTE;
+    const late = value(await sendCode(context(), { phone: number }));
+    clock.now += LIMITS.codeMinutes * MINUTE;
+    expect(failure(await verifyCode(context(), { challengeId: late.challengeId, code: sms.lastCodeTo(number) ?? "" }))).toEqual({ code: "CODE_EXPIRED" });
+  });
+});
+
+describe("the PIN, devices and sessions", () => {
+  it("makes the account with a PIN that is not easy, trusts the device and starts a session; the proof works once", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    const { proof } = await prove(number);
+    expect(failure(await signInWithProof(context(), { proof, pin: "123456" }))).toEqual({ code: "WEAK_PIN", reason: "TOO_EASY" });
+    const made = value(await signInWithProof(context(), { proof, pin: "583920" }));
+    expect([made.created, typeof made.device, made.sessionExpiresAt]).toEqual([true, "string", clock.now + LIMITS.sessionIdleHours * HOUR]);
+    expect(failure(await signInWithProof(context(), { proof, pin: "583920" }))).toEqual({ code: "PROOF_INVALID" });
+    expect(failure(await signInWithProof(context(), { proof: "x".repeat(43), pin: "583920" }))).toEqual({ code: "PROOF_INVALID" });
+    // The PIN is kept as Argon2id with its own salt; tokens only as hashes.
+    const row = (await db.app.query("SELECT pin_hash, pin_salt FROM app.accounts WHERE id = $1", [made.accountId])).rows[0];
+    expect([(row.pin_hash as Buffer).length, (row.pin_salt as Buffer).length]).toEqual([32, 16]);
+    expect(await events(made.accountId)).toEqual(["account_created", "pin_set", "device_trusted", "signed_in"]);
+    // No phone number in the history.
+    const columns = await db.app.query("SELECT column_name FROM information_schema.columns WHERE table_schema = 'app' AND table_name = 'auth_events'");
+    expect(columns.rows.map((c) => c.column_name)).not.toContain("phone");
+  });
+
+  it("on a new device, the code and the PIN; a wrong PIN leaves the proof usable; a proof expires after ten minutes", async () => {
+    const first = await account();
+    clock.now += 2 * MINUTE;
+    const { proof, hasAccount } = await prove(first.number);
+    expect(hasAccount).toBe(true);
+    expect(failure(await signInWithProof(context(), { proof, pin: "111111" }))).toEqual({ code: "PIN_WRONG", triesLeft: 4 });
+    const second = value(await signInWithProof(context(), { proof, pin: first.pin }));
+    expect([second.accountId, second.created, second.device === first.device]).toEqual([first.accountId, false, false]);
+
+    clock.now += 2 * MINUTE;
+    const old = await prove(first.number);
+    clock.now += LIMITS.proofMinutes * MINUTE + 1;
+    expect(failure(await signInWithProof(context(), { proof: old.proof, pin: first.pin }))).toEqual({ code: "PROOF_INVALID" });
+  });
+
+  it("locks the PIN for fifteen minutes after five wrong, blocks it after ten, and a right one clears the count", async () => {
+    const person = await account();
+    const device = person.device ?? "";
+    const tryPin = (pin: string) => signInOnDevice(context(), { device, pin });
+    expect(failure(await tryPin("000001"))).toEqual({ code: "PIN_WRONG", triesLeft: 4 });
+    value(await tryPin(person.pin));
+    for (let n = 1; n < LIMITS.pinLockAfter; n += 1) expect(failure(await tryPin("000001"))).toMatchObject({ code: "PIN_WRONG" });
+    expect(failure(await tryPin("000001"))).toEqual({ code: "PIN_LOCKED", until: clock.now + LIMITS.pinLockMinutes * MINUTE });
+    // While locked, even the right PIN is refused.
+    expect(failure(await tryPin(person.pin))).toMatchObject({ code: "PIN_LOCKED" });
+    clock.now += LIMITS.pinLockMinutes * MINUTE + 1;
+    for (let n = 1; n < LIMITS.pinLockAfter; n += 1) expect(failure(await tryPin("000001"))).toMatchObject({ code: "PIN_WRONG" });
+    expect(failure(await tryPin("000001"))).toEqual({ code: "PIN_BLOCKED" });
+    clock.now += HOUR;
+    expect(failure(await tryPin(person.pin))).toEqual({ code: "PIN_BLOCKED" });
+    expect(await events(person.accountId)).toContain("pin_blocked");
+  });
+
+  it("refuses a device it does not know, one that expired and one that was revoked", async () => {
+    const person = await account();
+    expect(failure(await signInOnDevice(context(), { device: "y".repeat(43), pin: person.pin }))).toEqual({ code: "DEVICE_UNKNOWN" });
+    expect(failure(await signInOnDevice(context({ mode: "live" }), { device: person.device ?? "", pin: person.pin }))).toEqual({ code: "DEVICE_UNKNOWN" });
+    const later = value(await signInOnDevice(context(), { device: person.device ?? "", pin: person.pin }));
+    expect([later.created, later.device, later.accountId]).toEqual([false, null, person.accountId]);
+    await db.owner.query("UPDATE app.devices SET revoked_at = now() WHERE account_id = $1", [person.accountId]);
+    expect(failure(await signInOnDevice(context(), { device: person.device ?? "", pin: person.pin }))).toEqual({ code: "DEVICE_UNKNOWN" });
+    const other = await account();
+    clock.now += LIMITS.deviceDays * 24 * HOUR + 1;
+    expect(failure(await signInOnDevice(context(), { device: other.device ?? "", pin: other.pin }))).toEqual({ code: "DEVICE_UNKNOWN" });
+  });
+
+  it("keeps a session for two hours without use and twelve in all, and ends it on signing out", async () => {
+    const person = await account();
+    const found = (await sessionFor(context(), person.session)) as SessionInfo;
+    expect(found).toEqual({ accountId: person.accountId, sessionId: expect.any(String), provenAt: clock.now });
+    expect(await sessionFor(context(), "z".repeat(43))).toBeNull();
+    expect(await sessionFor(context(), "short")).toBeNull();
+    expect(await sessionFor(context({ mode: "live" }), person.session)).toBeNull();
+    // Used every 100 minutes it lasts, but not past twelve hours.
+    for (let n = 0; n < 7; n += 1) {
+      clock.now += 100 * MINUTE;
+      expect(await sessionFor(context(), person.session), `use ${n}`).not.toBeNull();
+    }
+    clock.now += 100 * MINUTE;
+    expect(await sessionFor(context(), person.session)).toBeNull();
+
+    const idle = await account();
+    clock.now += LIMITS.sessionIdleHours * HOUR + 1;
+    expect(await sessionFor(context(), idle.session)).toBeNull();
+
+    const leaving = await account();
+    await signOut(context(), (await sessionFor(context(), leaving.session)) as SessionInfo);
+    expect(await sessionFor(context(), leaving.session)).toBeNull();
+    expect(await events(leaving.accountId)).toContain("signed_out");
+  });
+
+  it("asks for the PIN again before a money action, five minutes at a time", async () => {
+    const person = await account();
+    let session = (await sessionFor(context(), person.session)) as SessionInfo;
+    expect(steppedUp(context(), session)).toBe(true);
+    clock.now += LIMITS.stepUpMinutes * MINUTE + 1;
+    expect(steppedUp(context(), session)).toBe(false);
+    expect(failure(await stepUp(context(), session, { pin: "000001" }))).toEqual({ code: "PIN_WRONG", triesLeft: 4 });
+    expect(value(await stepUp(context(), session, { pin: person.pin }))).toEqual({ provenAt: clock.now });
+    session = (await sessionFor(context(), person.session)) as SessionInfo;
+    expect(steppedUp(context(), session)).toBe(true);
+  });
+
+  it("lists a person's own sessions and ends any of them, never someone else's", async () => {
+    // Made first: making an account moves the clock on two hours, which would end the others' sessions.
+    const stranger = await account();
+    const person = await account();
+    const here = (await sessionFor(context(), person.session)) as SessionInfo;
+    clock.now += MINUTE;
+    const elsewhere = value(await signInOnDevice(context(), { device: person.device ?? "", pin: person.pin }));
+    const listed = await listSessions(context(), here);
+    expect(listed.map((s) => s.current)).toEqual([false, true]);
+    const theirs = { accountId: stranger.accountId, sessionId: "", provenAt: 0 };
+    expect(failure(await endSession(context(), theirs, listed[0]?.id ?? ""))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await endSession(context(), here, "nope"))).toEqual({ code: "NOT_FOUND" });
+    value(await endSession(context(), here, listed[0]?.id ?? ""));
+    expect(await sessionFor(context(), elsewhere.session)).toBeNull();
+    expect((await listSessions(context(), here)).map((s) => s.id)).toEqual([here.sessionId]);
+  });
+});
+
+describe("the authenticator", () => {
+  it("names the person from a session token, beside the test header, and only in modes both allow", async () => {
+    const person = await account();
+    const real = sessionAuthenticator(context());
+    expect(real.modes).toEqual(["test", "live"]);
+    expect(await real.user({ authorization: `Bearer ${person.session}` })).toEqual({
+      userId: person.accountId,
+      session: { sessionId: expect.any(String), provenAt: expect.any(Number) },
+    });
+    expect(await real.user({ authorization: "Bearer not-a-real-session-token" })).toBeNull();
+    expect(await real.user({ authorization: `Basic ${person.session}` })).toBeNull();
+    expect(await real.user({})).toBeNull();
+    expect(await real.staff({ authorization: `Bearer ${person.session}` })).toBeNull();
+    const both = either(testAuthenticator(), real);
+    expect(both.modes).toEqual(["test"]);
+    expect(await both.user({ "x-test-user": "user_1" })).toEqual({ userId: "user_1" });
+    expect(await both.user({ authorization: `Bearer ${person.session}` })).toMatchObject({ userId: person.accountId });
+    expect(await both.staff({ "x-test-staff": "s_1:finance" })).toEqual({ staffId: "s_1", role: "finance" });
+  });
+});

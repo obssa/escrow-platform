@@ -3,6 +3,8 @@ import { type Level, money, unwrap } from "@escrow/domain";
 import { bufferToppedUp, post } from "@escrow/ledger";
 import { type Destination, Simulator } from "@escrow/payments";
 import { z } from "zod";
+import { normalizePhone } from "../accounts/phone.js";
+import { SimulatedSms } from "../accounts/sms.js";
 import type { PartyDirectory } from "../deals/agreement-flow.js";
 import { receiveProviderCallback } from "../deals/funding-flow.js";
 import type { ReleaseContext } from "../deals/release-flow.js";
@@ -28,6 +30,8 @@ const SANDBOX_BUFFER = unwrap(money(100_000_000n));
 
 export interface Sandbox {
   readonly provider: Simulator;
+  /** The simulated SMS provider: sign-in codes are kept here instead of being sent. */
+  readonly sms: SimulatedSms;
   readonly parties: PartyDirectory;
   readonly destinations: ReleaseContext["destinations"];
   readonly routes: readonly Route[];
@@ -42,6 +46,7 @@ const payAmountBody = z.object({ amount: positive }).strict();
 export function createSandbox(now: () => number): Sandbox {
   // The simulator lives in this process, so its signing secret never needs to leave it.
   const provider = new Simulator({ secret: randomBytes(32).toString("hex"), now });
+  const sms = new SimulatedSms();
 
   const act = (result: ReturnType<Simulator["customerPays"]>): RouteResponse => {
     if (result.ok) return { status: 200, body: { state: result.value } };
@@ -77,10 +82,23 @@ export function createSandbox(now: () => number): Sandbox {
       access: "user",
       handle: (call) => Promise.resolve(act(provider.customerFails(paymentId(call)))),
     },
+    {
+      method: "GET",
+      path: "/v1/test/sms/:phone",
+      summary: "Test mode only: the last sign-in code sent to a number, which a real phone would have received.",
+      access: "public",
+      handle: (call) => {
+        const phone = normalizePhone(call.params["phone"] ?? "");
+        const code = phone === null ? null : sms.lastCodeTo(phone);
+        if (code === null) throw new Refusal("NOT_FOUND");
+        return Promise.resolve({ status: 200, body: { code } });
+      },
+    },
   ];
 
   return {
     provider,
+    sms,
     parties: { levelOf: (userId) => Promise.resolve(USER_ID.test(userId) ? SANDBOX_LEVEL : null) },
     destinations: {
       payoutDestinationOf: (userId): Promise<Destination | null> =>
