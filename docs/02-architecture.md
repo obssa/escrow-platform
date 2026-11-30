@@ -120,7 +120,7 @@ Rules that hold for every write:
 - **Test and live modes:** each row carries a `mode`. Test-mode data uses the simulated provider and can never reach a real one.
 - **Every database:** `CONNECT` is revoked from `PUBLIC` and granted only to the roles that need it, because `escrow_app` is a server-wide role and a login for another database on the same server could otherwise reach this one.
 - **Ledger tables:** insert-only. The application's database role has no UPDATE or DELETE permission on them; a trigger rejects both as a second guard.
-- **Partitioning:** journal, audit log, callback inbox and outbox are partitioned by month. Not built yet: the tables are plain until volume needs it, and adding partitions later does not change the code that uses them.
+- **Partitioning:** journal, audit log, callback inbox and outbox are partitioned by month. Not built yet: the tables are plain until volume needs it, and adding partitions later does not change the code that uses them. The sealed audit tables are the exception: moving them needs its own design first (docs/03, section 9).
 - **Sensitive fields** (ID numbers, bank and wallet numbers, documents) are encrypted per field with keys held in OpenBao; a keyed hash is stored beside them for lookup.
 - **Evidence and documents** go to object storage with a virus scan; the database stores the SHA-256 hash, uploader and time.
 - **Reporting** reads from a replica so dashboards never slow down money writes.
