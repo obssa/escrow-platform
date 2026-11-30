@@ -199,10 +199,23 @@ export function requireSameOrigin(request: Request): void {
 
 const seen = new Map<string, number[]>();
 
-/** The person's address: the first in X-Forwarded-For behind a proxy that sets it, else one shared bucket. */
+/** The person's address: the last in X-Forwarded-For behind a proxy that adds it, else one shared bucket. */
 export function addressOf(request: Request, trust = webConfig().trustForwardedFor): string {
   if (!trust) return "direct";
-  return (request.headers.get("x-forwarded-for") ?? "").split(",")[0]?.trim() || "direct";
+  // The proxy adds the address it saw at the end; anything before it the client may have written.
+  return (request.headers.get("x-forwarded-for") ?? "").split(",").at(-1)?.trim() || "direct";
+}
+
+/**
+ * The API ends a session after two hours unused; this cookie lives longer. When the API no longer knows the session,
+ * the person is signed out here too and sent to sign in, coming back to where they were.
+ */
+export async function throwIfSignedOut(request: Request, problem: { readonly status: number }): Promise<void> {
+  if (problem.status !== 401) return;
+  const store = sessions();
+  const session = await store.getSession(request.headers.get("cookie"));
+  const back = new URL(request.url).pathname;
+  throw redirect(`/sign-in?back=${encodeURIComponent(back)}`, { headers: { "Set-Cookie": await store.destroySession(session) } });
 }
 
 /** True, and counted, while fewer than `limit` such requests came from this address in the last `windowMs`. */

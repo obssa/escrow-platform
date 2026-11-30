@@ -77,7 +77,7 @@ export function testAuthenticator(): Authenticator {
     user: (headers) => {
       const id = headers["x-test-user"];
       // Never the id of a real account (a UUID): the test header cannot act as someone who signed up.
-      return Promise.resolve(id !== undefined && ID.test(id) && !ACCOUNT_ID.test(id) ? { userId: id } : null);
+      return Promise.resolve(id !== undefined && ID.test(id) && !ACCOUNT_ID.test(id) ? { userId: id, test: true as const } : null);
     },
     staff: (headers) => {
       const [staffId, role, extra] = (headers["x-test-staff"] ?? "").split(":");

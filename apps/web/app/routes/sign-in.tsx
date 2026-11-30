@@ -7,6 +7,7 @@ import { messagesFor } from "../lib/messages.js";
 import { normalizePhone } from "../lib/phone.js";
 import {
   addressOf,
+  currentCaller,
   forgetDevice,
   isValidName,
   keepPending,
@@ -53,7 +54,7 @@ export async function action({ request }: { request: Request }) {
     const phone = normalizePhone(String(form.get("phone") ?? ""));
     if (phone === null) return { error: problemMessage("INVALID_PHONE", lang) };
     if (!withinLimit("code", address, 10, HOUR)) return { error: t.tooFast };
-    const sent = await api<{ readonly challengeId: string }>("POST", "/v1/auth/codes", { body: { phone } });
+    const sent = await api<{ readonly challengeId: string }>("POST", "/v1/auth/codes", { address: addressOf(request), body: { phone } });
     if (!sent.ok) return { error: problemMessage(sent.problem.code, lang) };
     const cookie = await keepPending(request, { challengeId: sent.value.challengeId, label: phoneLabel(phone), phone });
     return redirect(`/sign-in/code?back=${encodeURIComponent(back)}`, { headers: { "Set-Cookie": cookie } });
@@ -63,16 +64,21 @@ export async function action({ request }: { request: Request }) {
     const device = await trustedDevice(request);
     if (device === null) return { error: t.deviceForgotten };
     if (!withinLimit("pin", address, 30, TEN_MINUTES)) return { error: t.tooFast };
-    const signedIn = await api<SignedIn>("POST", "/v1/auth/device", { body: { device: device.token, pin: String(form.get("pin") ?? "") } });
+    const signedIn = await api<SignedIn>("POST", "/v1/auth/device", {
+      address: addressOf(request),
+      body: { device: device.token, pin: String(form.get("pin") ?? "") },
+    });
     if (signedIn.ok) return signInAccount(request, signedIn.value, device.label, back);
     const problem = signedIn.problem;
     if (problem.code === "DEVICE_UNKNOWN") return data({ error: t.deviceForgotten }, { headers: { "Set-Cookie": await forgetDevice() } });
     return { error: problem.code === "PIN_WRONG" ? t.pinWrong(problem.triesLeft ?? 0) : problemMessage(problem.code, lang) };
   }
 
-  // Test mode only: any name is a verified test person.
+  // Test mode only: any name is a verified test person. A real session open here is ended at the API first.
   const name = String(form.get("name") ?? "").trim();
   if (!isValidName(name)) return { error: t.badName };
+  const caller = await currentCaller(request);
+  if (caller?.kind === "account") await api("POST", "/v1/auth/sign-out", { user: caller });
   return signIn(request, name, back);
 }
 

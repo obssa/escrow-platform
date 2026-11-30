@@ -74,6 +74,8 @@ export interface Actor {
   readonly userId: string;
   /** The session they signed in with, when they did so for real (not by the test-mode header). */
   readonly session?: { readonly sessionId: string; readonly provenAt: number };
+  /** True when named by the test-mode header, which exists only in test mode. */
+  readonly test?: true;
 }
 
 export type DealError =

@@ -25,6 +25,8 @@ export interface CallOptions {
   /** Who is calling: a real session (sent as a bearer token) or, in test mode, a name. None for signing in. */
   readonly user?: Caller;
   readonly body?: unknown;
+  /** The person's address, passed on so the API can limit sign-in by it (it believes it only from this server). */
+  readonly address?: string;
   /** The key that makes a repeated submission of the same form harmless. */
   readonly idempotencyKey?: string;
 }
@@ -35,6 +37,7 @@ export async function api<T>(method: "GET" | "POST", path: string, options: Call
   const headers: Record<string, string> = { accept: "application/json" };
   if (options.user?.kind === "account") headers["authorization"] = `Bearer ${options.user.token}`;
   if (options.user?.kind === "test") headers["x-test-user"] = options.user.userId;
+  if (options.address !== undefined && options.address !== "direct") headers["x-forwarded-for"] = options.address;
   if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
   if (options.body !== undefined) headers["content-type"] = "application/json";
   let response: Response;

@@ -18,7 +18,7 @@ import { birr, bothCalendars, KEY_POINTS_TEXT, problemMessage, status } from "..
 import { metaMessages, useLang, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
 import { labelOf, messagesFor } from "../lib/messages.js";
-import { requireSameOrigin, requireUser } from "../lib/session.server.js";
+import { requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
 
 /**
  * One deal, for either side, at every stage. Every action is a real form, so it works before the page
@@ -56,6 +56,7 @@ export async function loader({ request, params }: { request: Request; params: { 
   const deal = await api<DealView>("GET", `/v1/deals/${encodeURIComponent(params.id ?? "")}`, { user: userId });
   if (!deal.ok) {
     if (deal.problem.status === 404) throw data("Not found", { status: 404 });
+    await throwIfSignedOut(request, deal.problem);
     throw data(problemMessage(deal.problem.code, langOf(request)), { status: deal.problem.status });
   }
   const keys = Object.fromEntries(FORMS.map((name) => [name, randomUUID()])) as Record<(typeof FORMS)[number], string>;
@@ -90,6 +91,7 @@ export async function action({ request, params }: { request: Request; params: { 
   const pin = form.get("pin");
   if (typeof pin === "string" && userId.kind === "account") {
     const stepped = await api("POST", "/v1/auth/step-up", { user: userId, body: { pin } });
+    if (!stepped.ok) await throwIfSignedOut(request, stepped.problem);
     if (!stepped.ok)
       return {
         error:
@@ -180,6 +182,7 @@ export async function action({ request, params }: { request: Request; params: { 
       return { error: t.errors.notAvailable };
   }
   if (!result.ok) {
+    await throwIfSignedOut(request, result.problem);
     if (result.problem.code === "TERMS_CHANGED") return { error: t.errors.termsChanged };
     return { error: problemMessage(result.problem.code, lang) };
   }
@@ -369,6 +372,7 @@ export default function DealPage() {
               <input type="hidden" name="requestId" value={request.id} />
               <input type="hidden" name="agree" value="yes" />
               <input type="hidden" name="idempotencyKey" value={`${keys.answerCancel}-yes`} />
+              {usesPin ? <ConfirmPin /> : null}
               <button type="submit" className="btn btn-block" disabled={busy}>
                 {t.cancelAsked.agree}
               </button>
@@ -661,6 +665,7 @@ export default function DealPage() {
           <Form method="post" replace>
             <input type="hidden" name="intent" value="askCancel" />
             <input type="hidden" name="idempotencyKey" value={keys.askCancel} />
+            {usesPin ? <ConfirmPin /> : null}
             <button type="submit" className="btn btn-block" disabled={busy}>
               {t.askCancel.button(other)}
             </button>
@@ -863,6 +868,7 @@ function DisputeCard({
                   <input type="hidden" name="intent" value="offer" />
                   <input type="hidden" name="kind" value={kind} />
                   <input type="hidden" name="idempotencyKey" value={`${keys.offer}-${kind}`} />
+                  {usesPin ? <ConfirmPin /> : null}
                   <button type="submit" className="btn btn-block" disabled={busy}>
                     {kind === "REFUND" ? t.refundAll : t.releaseAll}
                   </button>

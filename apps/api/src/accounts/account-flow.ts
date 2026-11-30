@@ -71,6 +71,20 @@ function keys(ctx: AccountContext): readonly string[] {
   return ctx.secrets.accountsPrevious === undefined ? [ctx.secrets.accounts] : [ctx.secrets.accounts, ctx.secrets.accountsPrevious];
 }
 
+/** A short fingerprint of a key, stored beside each PIN to say which key made it. Never the key itself. */
+export function keyFingerprint(key: string): string {
+  return createHash("sha256").update(`escrow accounts key:${key}`).digest("hex").slice(0, 16);
+}
+
+/** How many PINs were not made with the current key: while any are, the previous key must stay configured. */
+export async function pinsOnOtherKeys(ctx: Pick<AccountContext, "pool" | "mode" | "secrets">): Promise<number> {
+  const found = await ctx.pool.query("SELECT count(*)::int AS n FROM app.accounts WHERE mode = $1 AND pin_hash IS NOT NULL AND pin_key IS DISTINCT FROM $2", [
+    ctx.mode,
+    keyFingerprint(ctx.secrets.accounts),
+  ]);
+  return (found.rows[0] as { n: number }).n;
+}
+
 function keyed(key: string, purpose: string, value: string): string {
   return createHmac("sha256", key).update(`${purpose}:${value}`).digest("hex");
 }
@@ -283,7 +297,11 @@ async function checkPin(tx: Queryable, ctx: AccountContext, account: AccountRow,
   if (verdict !== "wrong") {
     if (account.pin_failures > 0) await tx.query("UPDATE app.accounts SET pin_failures = 0, pin_locked_until = NULL WHERE id = $1", [account.id]);
     if (verdict === "previous")
-      await tx.query("UPDATE app.accounts SET pin_hash = $2 WHERE id = $1", [account.id, await hashPin(pin, account.pin_salt as Buffer, ctx.secrets.accounts)]);
+      await tx.query("UPDATE app.accounts SET pin_hash = $2, pin_key = $3 WHERE id = $1", [
+        account.id,
+        await hashPin(pin, account.pin_salt as Buffer, ctx.secrets.accounts),
+        keyFingerprint(ctx.secrets.accounts),
+      ]);
     return null;
   }
   const failures = account.pin_failures + 1;
@@ -354,7 +372,12 @@ export async function signInWithProof(ctx: AccountContext, input: { readonly pro
     if (account === undefined || account.pin_hash === null) {
       const problem = pinProblem(input.pin);
       if (problem !== null || fresh === null || account === undefined) return ok({ code: "WEAK_PIN", reason: problem ?? "NOT_SIX_DIGITS" });
-      await tx.query("UPDATE app.accounts SET pin_hash = $2, pin_salt = $3 WHERE id = $1", [account.id, fresh, salt]);
+      await tx.query("UPDATE app.accounts SET pin_hash = $2, pin_salt = $3, pin_key = $4 WHERE id = $1", [
+        account.id,
+        fresh,
+        salt,
+        keyFingerprint(ctx.secrets.accounts),
+      ]);
       created = Number(account.created_at) === now;
       if (created) await record(tx, ctx, account.id, "account_created");
       await record(tx, ctx, account.id, "pin_set");
@@ -393,7 +416,8 @@ export async function signInOnDevice(ctx: AccountContext, input: { readonly devi
     const locked = await tx.query(`SELECT ${ACCOUNT_COLUMNS} FROM app.accounts WHERE id = $1 FOR UPDATE`, [device.account_id]);
     const account = locked.rows[0] as AccountRow;
     // The device may have been revoked while the PIN was judged.
-    const still = await tx.query(`SELECT 1 FROM app.devices WHERE id = $1 AND revoked_at IS NULL AND expires_at > ${TS(2)}`, [device.id, ctx.now()]);
+    // Locked for share, so a revoke cannot commit between this check and the new session.
+    const still = await tx.query(`SELECT 1 FROM app.devices WHERE id = $1 AND revoked_at IS NULL AND expires_at > ${TS(2)} FOR SHARE`, [device.id, ctx.now()]);
     if (still.rows.length === 0) return ok({ code: "DEVICE_UNKNOWN" });
     const refused = await checkPin(tx, ctx, account, input.pin, judged);
     if (refused !== null) return ok(refused);

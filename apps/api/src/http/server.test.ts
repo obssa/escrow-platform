@@ -4,6 +4,7 @@ import { SIGNATURE_HEADER } from "@escrow/payments";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, START, terms } from "../../test/kit.js";
+import { ADDRESS_LIMITS, resetAddressLimits } from "../accounts/address-limits.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { setPayoutsPaused } from "../deals/release-flow.js";
 import { processInbox, processOutbox } from "../deals/worker.js";
@@ -725,6 +726,89 @@ describe("signing in over HTTP (docs/adr/0005-sign-in.md)", () => {
 
     expect((await call("POST", "/v1/auth/sign-out", { headers: bearer })).body).toEqual({ signedOut: true });
     expect((await call("GET", "/v1/auth/sessions", { headers: bearer })).status).toBe(401);
+  });
+});
+
+describe("review of #65 and #66: the PIN before every money action, and limits by address", () => {
+  /** A person signed in for real whose PIN was given more than five minutes ago. */
+  async function staleSession(): Promise<Record<string, string>> {
+    resetAddressLimits();
+    const phone = `+2519${String(20_000_000 + Math.floor(Math.random() * 70_000_000))}`;
+    clock.now += 3 * 3_600_000;
+    const sent = await call("POST", "/v1/auth/codes", { body: { phone } });
+    const proven = await call("POST", `/v1/auth/codes/${sent.body.challengeId}/verify`, { body: { code: kit.sms.lastCodeTo(phone) } });
+    const signedIn = await call("POST", "/v1/auth/pin", { body: { proof: proven.body.proof, pin: "583920" } });
+    clock.now += 6 * 60_000;
+    return { authorization: `Bearer ${signedIn.body.session}` };
+  }
+
+  const deal = "/v1/deals/01900000-0000-7000-8000-000000000000";
+  const STEP_UP_ROUTES = [
+    ["/v1/deals/:id/cancel-requests", {}],
+    ["/v1/deals/:id/cancel-requests/:requestId/answer", { agree: true }],
+    ["/v1/deals/:id/dispute-offers", { kind: "RELEASE" }],
+    ["/v1/deals/:id/dispute-offers/:offerId/answer", { accept: true }],
+    ["/v1/deals/:id/accept-delivery", undefined],
+    ["/v1/deals/:id/handover-code", undefined],
+  ] as const;
+
+  it("asks for the PIN on every action that can move money, and only those (docs/04)", async () => {
+    expect(routes.filter((route) => route.stepUp !== undefined).map((route) => route.path)).toEqual(STEP_UP_ROUTES.map(([path]) => path));
+    const bearer = await staleSession();
+    for (const [path, body] of STEP_UP_ROUTES) {
+      const url = path
+        .replace(":id", "01900000-0000-7000-8000-000000000000")
+        .replace(":requestId", "01900000-0000-7000-8000-000000000001")
+        .replace(":offerId", "01900000-0000-7000-8000-000000000002");
+      const refused = await call("POST", url, { headers: bearer, key: key(), ...(body === undefined ? {} : { body }) });
+      expect([path, refused.status, refused.body.code]).toEqual([path, 403, "STEP_UP_NEEDED"]);
+    }
+    // Declining an offer or a request to cancel moves nothing: no PIN.
+    expect(
+      (await call("POST", `${deal}/dispute-offers/01900000-0000-7000-8000-000000000002/answer`, { headers: bearer, key: key(), body: { accept: false } })).body
+        .code,
+    ).toBe("NOT_FOUND");
+    expect(
+      (await call("POST", `${deal}/cancel-requests/01900000-0000-7000-8000-000000000001/answer`, { headers: bearer, key: key(), body: { agree: false } })).body
+        .code,
+    ).toBe("NOT_FOUND");
+  });
+
+  it("fails closed: a caller with no session and not the test header is always asked", async () => {
+    const noSession = buildServer({
+      ctx: context(),
+      auth: { modes: ["test", "live"], user: () => Promise.resolve({ userId: "user_9" }), staff: () => Promise.resolve(null) },
+    });
+    const response = await noSession.inject({ method: "POST", url: `${deal}/accept-delivery`, headers: { "idempotency-key": key() } });
+    expect(JSON.parse(response.body).code).toBe("STEP_UP_NEEDED");
+  });
+
+  it("limits codes and tries by the caller's address, and believes a forwarded address only from a trusted proxy", async () => {
+    resetAddressLimits();
+    const number = () => `+2519${String(30_000_000 + Math.floor(Math.random() * 60_000_000))}`;
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1) expect((await call("POST", "/v1/auth/codes", { body: { phone: number() } })).status).toBe(202);
+    const over = await call("POST", "/v1/auth/codes", { body: { phone: number() } });
+    expect([over.status, over.body.code]).toEqual([429, "TOO_MANY_REQUESTS"]);
+    // An untrusted caller cannot choose its address by the header.
+    expect((await call("POST", "/v1/auth/codes", { body: { phone: number() }, headers: { "x-forwarded-for": "203.0.113.7" } })).status).toBe(429);
+
+    resetAddressLimits();
+    const behind = buildServer({ ctx: context(), auth: testAuthenticator(), trustProxy: ["127.0.0.1"] });
+    const from = (address: string) =>
+      behind.inject({
+        method: "POST",
+        url: "/v1/auth/codes",
+        headers: { "content-type": "application/json", "x-forwarded-for": address },
+        payload: JSON.stringify({ phone: number() }),
+      });
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1) expect((await from("203.0.113.8")).statusCode).toBe(202);
+    expect((await from("203.0.113.8")).statusCode).toBe(429);
+    expect((await from("203.0.113.9")).statusCode).toBe(202);
+
+    resetAddressLimits();
+    for (let n = 0; n < ADDRESS_LIMITS.triesPerTenMinutes; n += 1) await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } });
+    expect((await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } })).body.code).toBe("TOO_MANY_REQUESTS");
+    resetAddressLimits();
   });
 });
 

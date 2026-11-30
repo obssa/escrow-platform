@@ -7,7 +7,7 @@ import { limitMessage, problemMessage } from "../lib/format.js";
 import { metaMessages, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
 import { messagesFor } from "../lib/messages.js";
-import { requireSameOrigin, requireUser } from "../lib/session.server.js";
+import { requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
 
 export function meta({ matches }: MetaArgs) {
   return [{ title: metaMessages(matches).newDeal.title }];
@@ -63,6 +63,7 @@ export async function action({ request }: { request: Request }) {
   if (created.ok) return redirect(`/deals/${created.value.id}`);
 
   const p = created.problem;
+  await throwIfSignedOut(request, p);
   // The API writes some details itself, in English (docs/05, section 6): shown only to English readers until it sends codes.
   const english = lang === "en" ? [...(p.problems ?? []), ...(p.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`)] : [];
   const detail = [...english, ...(p.reasons ?? []).map((reason) => limitMessage(reason, lang))];

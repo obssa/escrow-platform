@@ -7,8 +7,10 @@ import { allMigrations } from "../platform/migrations.js";
 import {
   endSession,
   forgetOldCodes,
+  keyFingerprint,
   LIMITS,
   listSessions,
+  pinsOnOtherKeys,
   type SessionInfo,
   sendCode,
   sessionFor,
@@ -280,7 +282,7 @@ describe("the authenticator", () => {
     expect(await real.staff({ authorization: `Bearer ${person.session}` })).toBeNull();
     const both = either(testAuthenticator(), real);
     expect(both.modes).toEqual(["test"]);
-    expect(await both.user({ "x-test-user": "user_1" })).toEqual({ userId: "user_1" });
+    expect(await both.user({ "x-test-user": "user_1" })).toEqual({ userId: "user_1", test: true });
     expect(await both.user({ authorization: `Bearer ${person.session}` })).toMatchObject({ userId: person.accountId });
     expect(await both.staff({ "x-test-staff": "s_1:finance" })).toEqual({ staffId: "s_1", role: "finance" });
   });
@@ -361,6 +363,19 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
     );
     // A wrong PIN under rotation is only wrong.
     expect(failure(await signInOnDevice(context(rotated), { device: person.device ?? "", pin: "000001" }))).toMatchObject({ code: "PIN_WRONG" });
+  });
+
+  it("records which key made each PIN, so a rotation can be seen through before the old key is dropped", async () => {
+    const person = await account();
+    const row = async () => (await db.app.query("SELECT pin_key FROM app.accounts WHERE id = $1", [person.accountId])).rows[0].pin_key as string;
+    expect(await row()).toBe(keyFingerprint("a".repeat(64)));
+    expect(keyFingerprint("a".repeat(64))).toMatch(/^[0-9a-f]{16}$/);
+    const rotated = context({ secrets: { handoverCode: "h".repeat(32), accounts: "e".repeat(64), accountsPrevious: "a".repeat(64) } });
+    const before = await pinsOnOtherKeys(rotated);
+    expect(before).toBeGreaterThan(0);
+    value(await signInOnDevice(rotated, { device: person.device ?? "", pin: person.pin }));
+    expect(await row()).toBe(keyFingerprint("e".repeat(64)));
+    expect(await pinsOnOtherKeys(rotated)).toBe(before - 1);
   });
 
   it("ends sessions whose device is revoked or whose PIN is blocked", async () => {

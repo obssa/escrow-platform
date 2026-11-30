@@ -14,6 +14,7 @@ import {
   stepUp,
   verifyCode,
 } from "../accounts/account-flow.js";
+import { ADDRESS_LIMITS, withinLimit } from "../accounts/address-limits.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
@@ -93,6 +94,8 @@ export interface Call {
   readonly idempotencyKey: string;
   readonly actor: Actor;
   readonly staff: Staff;
+  /** The caller's address: the socket's, or behind a trusted proxy (TRUST_PROXY) the one it forwards. */
+  readonly address: string;
 }
 
 export interface RouteResponse {
@@ -113,7 +116,7 @@ export interface Route {
    * True for a money action that needs the PIN (or passkey) given again within the last few minutes (docs/04,
    * section 3: step-up). Asked of real sessions; the test-mode header, which exists only in test mode, has none.
    */
-  readonly stepUp?: boolean;
+  readonly stepUp?: boolean | ((body: unknown) => boolean);
   readonly body?: z.ZodType;
   handle(call: Call): Promise<RouteResponse>;
 }
@@ -237,6 +240,7 @@ export const routes: readonly Route[] = [
     summary: "One side asks to cancel a paid deal. If the other side agrees, the buyer gets the money back.",
     access: "user",
     idempotent: true,
+    stepUp: true,
     handle: async (call) => answer(await askToCancel(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
   },
   {
@@ -245,6 +249,7 @@ export const routes: readonly Route[] = [
     summary: "The other side agrees to cancel (the deal is cancelled and the buyer refunded) or declines.",
     access: "user",
     idempotent: true,
+    stepUp: (body) => (body as z.infer<typeof cancelAnswerBody>).agree,
     body: cancelAnswerBody,
     handle: async (call) =>
       answer(
@@ -291,6 +296,7 @@ export const routes: readonly Route[] = [
     summary: "Offer an outcome to a dispute: release everything to the seller, or refund everything to the buyer. Replaces any open offer.",
     access: "user",
     idempotent: true,
+    stepUp: true,
     body: offerBody,
     handle: async (call) =>
       answer(
@@ -303,7 +309,7 @@ export const routes: readonly Route[] = [
     summary: "The other side accepts the offer (it is carried out at once and the dispute is settled) or declines it.",
     access: "user",
     idempotent: true,
-    stepUp: true,
+    stepUp: (body) => (body as z.infer<typeof offerAnswerBody>).accept,
     body: offerAnswerBody,
     handle: async (call) =>
       answer(
@@ -413,7 +419,10 @@ export const routes: readonly Route[] = [
     summary: "Send a six-digit code by SMS to prove a phone number. The answer is the same whether or not the number has an account.",
     access: "public",
     body: phoneBody,
-    handle: async (call) => plain(await sendCode(call.ctx, { phone: (call.body as z.infer<typeof phoneBody>).phone }), 202),
+    handle: async (call) => {
+      if (!withinLimit("code", call.address, ADDRESS_LIMITS.codesPerHour, HOUR_MS)) throw new Refusal("TOO_MANY_REQUESTS");
+      return plain(await sendCode(call.ctx, { phone: (call.body as z.infer<typeof phoneBody>).phone }), 202);
+    },
   },
   {
     method: "POST",
@@ -421,7 +430,10 @@ export const routes: readonly Route[] = [
     summary: "Check the code. The right one gives a one-time proof of the number, to set or enter the PIN, and says whether it has an account.",
     access: "public",
     body: codeBody,
-    handle: async (call) => plain(await verifyCode(call.ctx, { challengeId: id(call), code: (call.body as z.infer<typeof codeBody>).code })),
+    handle: async (call) => {
+      tryFrom(call);
+      return plain(await verifyCode(call.ctx, { challengeId: id(call), code: (call.body as z.infer<typeof codeBody>).code }));
+    },
   },
   {
     method: "POST",
@@ -429,7 +441,10 @@ export const routes: readonly Route[] = [
     summary: "With the proof: make the account and set the PIN, or enter it. Trusts this device and starts a session.",
     access: "public",
     body: proofPinBody,
-    handle: async (call) => plain(await signInWithProof(call.ctx, call.body as z.infer<typeof proofPinBody>)),
+    handle: async (call) => {
+      tryFrom(call);
+      return plain(await signInWithProof(call.ctx, call.body as z.infer<typeof proofPinBody>));
+    },
   },
   {
     method: "POST",
@@ -437,7 +452,10 @@ export const routes: readonly Route[] = [
     summary: "On a device trusted before: the PIN alone starts a session.",
     access: "public",
     body: devicePinBody,
-    handle: async (call) => plain(await signInOnDevice(call.ctx, call.body as z.infer<typeof devicePinBody>)),
+    handle: async (call) => {
+      tryFrom(call);
+      return plain(await signInOnDevice(call.ctx, call.body as z.infer<typeof devicePinBody>));
+    },
   },
   {
     method: "POST",
@@ -700,6 +718,13 @@ function parseBody(route: Route, raw: Uint8Array): unknown {
 
 const NOBODY: Actor = { userId: "" };
 
+const HOUR_MS = 3_600_000;
+
+/** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */
+function tryFrom(call: Call): void {
+  if (!withinLimit("try", call.address, ADDRESS_LIMITS.triesPerTenMinutes, 10 * 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
+}
+
 /** The session of a person signed in for real. The test-mode header has none, so session routes refuse it. */
 function sessionOf(call: Call): SessionInfo {
   if (call.actor.session === undefined) throw new Refusal("NO_SESSION");
@@ -722,13 +747,20 @@ async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, re
     if (route.permission === undefined || !allowed(found, route.permission)) throw new Refusal("FORBIDDEN");
     staff = found;
   }
-  if (route.stepUp === true && actor.session !== undefined && !steppedUp(ctx, { accountId: actor.userId, ...actor.session }))
-    throw new Refusal("STEP_UP_NEEDED");
   const idempotencyKey = headers["idempotency-key"] ?? "";
   if (route.idempotent === true && idempotencyKey === "") throw new Refusal("IDEMPOTENCY_KEY_INVALID");
 
   const raw = request.body instanceof Uint8Array ? request.body : new Uint8Array();
-  return { ctx, params: request.params as Readonly<Record<string, string>>, headers, body: parseBody(route, raw), raw, idempotencyKey, actor, staff };
+  const body = parseBody(route, raw);
+  // Step-up fails closed: only the test-mode header, which exists only in test mode, is not asked (docs/04).
+  const stepUpNeeded = route.stepUp === true || (typeof route.stepUp === "function" && route.stepUp(body));
+  if (
+    stepUpNeeded &&
+    !(actor.test === true && ctx.mode === "test") &&
+    (actor.session === undefined || !steppedUp(ctx, { accountId: actor.userId, ...actor.session }))
+  )
+    throw new Refusal("STEP_UP_NEEDED");
+  return { ctx, params: request.params as Readonly<Record<string, string>>, headers, body, raw, idempotencyKey, actor, staff, address: request.ip };
 }
 
 /* ---- The API description ---- */
@@ -766,7 +798,7 @@ export function openApi(): Json {
       },
     };
     if (route.permission !== undefined) operation["x-staff-permission"] = route.permission;
-    if (route.stepUp === true) operation["x-step-up"] = true;
+    if (route.stepUp !== undefined) operation["x-step-up"] = route.stepUp === true ? "always" : "when it moves money";
     if (route.body !== undefined) {
       const { $schema: _dialect, ...schema } = z.toJSONSchema(route.body) as Record<string, Json>;
       operation["requestBody"] = { required: true, content: { "application/json": { schema } } };
@@ -794,6 +826,8 @@ export interface ServerOptions {
   readonly testRoutes?: readonly Route[];
   /** Called with anything unexpected that was turned into a 500. Never called for an ordinary refusal. */
   readonly onError?: (error: unknown) => void;
+  /** Proxies whose X-Forwarded-For is believed for the caller's address (TRUST_PROXY): the web app's server, a load balancer. */
+  readonly trustProxy?: readonly string[];
 }
 
 const BODY_LIMIT = 64 * 1024;
@@ -811,6 +845,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   };
 
   const app = Fastify({
+    trustProxy: options.trustProxy === undefined || options.trustProxy.length === 0 ? false : [...options.trustProxy],
     bodyLimit: BODY_LIMIT,
     logger: false,
     // A request the framework rejects before any route runs, such as a malformed address, gets the same kind of answer as any other.

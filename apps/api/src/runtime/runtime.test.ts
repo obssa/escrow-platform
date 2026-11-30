@@ -32,6 +32,7 @@ describe("configuration", () => {
         handoverCodeSecret: secret,
         accountsSecret: `${secret}-accounts`,
         accountsSecretPrevious: null,
+        trustProxy: [],
       },
     });
   });
@@ -48,6 +49,7 @@ describe("configuration", () => {
       HANDOVER_CODE_SECRET: secret,
       ACCOUNTS_SECRET: `${secret}-accounts`,
       ACCOUNTS_SECRET_PREVIOUS: `${secret}-before`,
+      TRUST_PROXY: "10.0.0.0/8,127.0.0.1",
     });
     expect(config).toEqual({
       ok: true,
@@ -62,6 +64,7 @@ describe("configuration", () => {
         handoverCodeSecret: secret,
         accountsSecret: `${secret}-accounts`,
         accountsSecretPrevious: `${secret}-before`,
+        trustProxy: ["10.0.0.0/8", "127.0.0.1"],
       },
     });
   });
@@ -316,6 +319,7 @@ describe("the running service in test mode", () => {
       handoverCodeSecret: "r".repeat(32),
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
+      trustProxy: [],
     };
     running = await start(config, reporter);
   });
@@ -436,6 +440,7 @@ describe("the running service in test mode", () => {
       handoverCodeSecret: "r".repeat(32),
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
+      trustProxy: [],
     };
     const seen = new Set<string>();
     const service = await start(config, { info: () => {}, error: (where) => void seen.add(where) });
@@ -496,6 +501,7 @@ describe("the running service in test mode", () => {
       handoverCodeSecret: "r".repeat(32),
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
+      trustProxy: [],
     };
     const events: string[] = [];
     const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });
