@@ -560,7 +560,7 @@ The queue never loses a live signal (review of #50):
 
 - An item cannot be marked handled while what it is about is still open (`STILL_OPEN`): a payout waiting for approval, a payout or refund needing attention or held, a dispute in review or under appeal, work the worker set aside and not yet put back. The tool that settles it closes the item: approving a payout, deciding a dispute, deciding an appeal, each recording who.
 - Work the worker set aside after failing again and again (a payout or refund not sent, a callback not handled) is an item for finance and administrators, with a retry (`POST /v1/staff/work/{id}/retry`) that puts it back for the worker; sending and settling are safe to repeat. If it fails as often again, a new item appears.
-- A note on a payout or refund that went through after all is history, not open work; a hold is always open. A deal referred to a person at the end of its checking time stays open while it is still being checked (it is never referred again); the buyer accepting, or a dispute, settles it. Deal reviews are for support, compliance and administrators.
+- A note on a payout or refund that went through after all is history, not open work; a hold is always open. A deal held up for a person stays open while the reason lasts, since each is reported once only: referred at the end of its checking time (while still being checked), stuck before expiry (while still proposed or agreed), or out of handover codes (while still active). Deal reviews are for support, compliance and administrators.
 - The worker sets work aside and raises its alert in one transaction, so neither happens without the other.
 - The list says how many items are open in all, beyond the 50 it shows.
 
@@ -570,7 +570,8 @@ The code is `apps/api/src/backoffice/cases.ts`. Both are read only; every change
 
 - **The dispute case** (`GET /v1/staff/disputes/{id}`; administrator, support, dispute handler, compliance): the agreed terms the dispute is about first, then the dispute (who opened it, about what, in their words), every offer, the decision and its note, the appeal and the final decision, every step with who took it, and how the deal was agreed (every version, confirmation and acceptance).
 - **The deal inspector** (`GET /v1/staff/deals/{id}`; every role but identity reviewer): the deal, its holdings with what the ledger holds for each, its payments, payouts and refunds (state, attempt, note, hold), disputes, history and decisions. The ledger entries of its holdings and payments, line by line, only for roles with ledger rights (administrator, finance, compliance).
-- People appear by their ids only; their personal details are not in either view.
+- Each role reads what docs/04 gives it: payouts and refunds for roles that see payouts (administrator, support, finance, compliance); what the ledger holds and its lines for ledger roles (administrator, finance, compliance). What customers and case handlers wrote (statements, notes) is free text that can hold personal details: shown to administrators, dispute handlers and compliance, hidden from support, whose view of personal details is masked.
+- People appear by their ids only.
 
 ## 10. Tests this document requires
 

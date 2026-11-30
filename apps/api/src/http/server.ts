@@ -417,7 +417,7 @@ export const routes: readonly Route[] = [
     summary: "A dispute case: the agreed terms first, then the statements, offers, decision, appeal and every step, with how the deal was agreed.",
     access: "staff",
     permission: "dispute.read",
-    handle: async (call) => plain(await getDisputeCase(call.ctx, id(call))),
+    handle: async (call) => plain(await getDisputeCase(call.ctx, call.staff, id(call))),
   },
   {
     method: "GET",

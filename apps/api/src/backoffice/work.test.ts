@@ -1,11 +1,12 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createKit, failure, START, value } from "../../test/kit.js";
+import { HANDOVER_CODES } from "../deals/handover-flow.js";
 import { acceptDelivery, approvePayout, markDelivered } from "../deals/release-flow.js";
 import type { Staff } from "../http/auth.js";
 import { allMigrations } from "../platform/migrations.js";
 import { publish } from "../platform/queue.js";
-import { handleWork, listWork, retrySetAside, topicsFor, WORK_TOPICS } from "./work.js";
+import { HANDOVER_CODE_LIMIT, handleWork, listWork, retrySetAside, topicsFor, WORK_TOPICS } from "./work.js";
 
 /** The back office's work queue (R2 step 8): messages for people, by role, each handled once with a note. */
 
@@ -146,5 +147,30 @@ describe("review of #50: the queue never loses a live signal", () => {
     const list = await listWork(context(), admin, 1);
     expect(list.items).toHaveLength(1);
     expect(list.open).toBeGreaterThan(1);
+  });
+});
+
+describe("review of #53 and #54: a held-up deal stays open for each reason", () => {
+  const support: Staff = { staffId: "support_2", role: "support" };
+
+  it("stuck before expiry, or out of handover codes, it cannot be marked handled while that lasts", async () => {
+    expect(HANDOVER_CODE_LIMIT).toBe(HANDOVER_CODES);
+    const stuck = await kit.agreed();
+    await db.owner.query("UPDATE app.deals SET expiry_flagged_at = now() WHERE id = $1", [stuck.deal.id]);
+    const stuckItem = await queue("test", "deal.review_needed", { dealId: stuck.deal.id });
+    expect(failure(await handleWork(context(), support, { idempotencyKey: key(), workId: stuckItem, note: "Told them to wait." }))).toEqual({
+      code: "STILL_OPEN",
+    });
+    await db.owner.query("UPDATE app.deals SET state = 'EXPIRED' WHERE id = $1", [stuck.deal.id]);
+    value(await handleWork(context(), support, { idempotencyKey: key(), workId: stuckItem, note: "It expired." }));
+
+    const codes = await kit.active();
+    await db.owner.query("INSERT INTO app.handover_codes (deal_id, code_hash, issued_at, issued_count) VALUES ($1, $2, now(), $3)", [
+      codes.deal.id,
+      "a".repeat(64),
+      HANDOVER_CODES,
+    ]);
+    const codesItem = await queue("test", "deal.review_needed", { dealId: codes.deal.id });
+    expect(failure(await handleWork(context(), support, { idempotencyKey: key(), workId: codesItem, note: "x" }))).toEqual({ code: "STILL_OPEN" });
   });
 });
