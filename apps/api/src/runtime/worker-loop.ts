@@ -6,6 +6,7 @@ import { pollOpenPayments } from "../deals/funding-flow.js";
 import { pollSubmittedRefunds } from "../deals/refund-flow.js";
 import { pollSubmittedPayouts, type ReleaseContext, releaseElapsedInspections } from "../deals/release-flow.js";
 import { type PassOptions, processInbox, processOutbox } from "../deals/worker.js";
+import { type AuditHead, sealAudit } from "../platform/audit.js";
 import { forgetOldStaffChallenges } from "../staff/staff-flow.js";
 import { lapseOldChanges } from "../staff/team-flow.js";
 
@@ -27,6 +28,8 @@ export interface WorkerOptions {
   readonly signal: AbortSignal;
   /** Told about anything that went wrong, with the name of the step. */
   readonly onError: (step: string, error: unknown) => void;
+  /** Told the audit log's newest hash each time records are sealed, to keep outside the database (docs/04, threat 7). */
+  readonly onSealed?: (head: AuditHead) => void;
   /** Extra work to do at the start of each round. The sandbox uses it to play the provider's part. */
   readonly beforeRound?: () => Promise<void>;
   /** How to wait. Tests replace it so they do not have to. */
@@ -48,7 +51,11 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** Does every kind of background work once. `polling` adds the steps that ask the provider about open payments and payouts. */
-export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "pass" | "onError" | "beforeRound">, polling: boolean): Promise<void> {
+export async function round(
+  ctx: ReleaseContext,
+  options: Pick<WorkerOptions, "pass" | "onError" | "beforeRound" | "onSealed">,
+  polling: boolean,
+): Promise<void> {
   const steps: readonly [name: string, run: (() => Promise<unknown>) | undefined][] = [
     ["before_round", options.beforeRound],
     ["inbox", () => processInbox(ctx, { ...options.pass, onError: (error) => options.onError("inbox", error) })],
@@ -59,6 +66,13 @@ export async function round(ctx: ReleaseContext, options: Pick<WorkerOptions, "p
     ["expire_deals", polling ? () => expireOverdueDeals(ctx, options.pass.limit, (error) => options.onError("expire_deals", error)) : undefined],
     ["disputes", polling ? () => moveDueDisputes(ctx, options.pass.limit, (error) => options.onError("disputes", error)) : undefined],
     ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
+    [
+      "audit_seal",
+      async () => {
+        const done = await sealAudit(ctx.pool, 1_000);
+        if (done.sealed > 0) options.onSealed?.(done.head);
+      },
+    ],
     [
       "forget_codes",
       polling
