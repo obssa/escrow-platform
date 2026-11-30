@@ -9,6 +9,7 @@ import {
   DISPUTE_REASONS_BY_LANG,
   DISPUTE_TERMS_LABEL,
   disputeReasonLabel,
+  newDeviceWarning,
   outcomeText,
   type PayoutView,
   payoutNote,
@@ -958,6 +959,11 @@ function PayoutStatus({ payout, now }: { readonly payout: PayoutView; readonly n
       <h2 id="payout-heading">{t.heading}</h2>
       <p className="amount">{birr(payout.amount)}</p>
       <p>{"at" in note ? <Fill text={t[note.key]} at={note.at} /> : t[note.key]}</p>
+      {newDeviceWarning(payout, note, now) ? (
+        <div className="banner danger" role="alert">
+          <span>{t.newDeviceWarning}</span>
+        </div>
+      ) : null}
     </section>
   );
 }

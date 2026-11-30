@@ -187,7 +187,9 @@ const en = {
       checking: "Our staff check large payouts before they are sent. It will be sent once they have.",
       withStaff: "Our staff are looking at it. Your money is safe with us meanwhile.",
       later: "Large payouts are sent after a wait: this one goes out after {when}.",
-      paused: "Payouts are paused for a short while. Yours goes out as soon as they start again.",
+      paused: "Payouts are paused for now. Yours goes out as soon as they start again.",
+      staffChecking: "Our staff are checking it before anything more is sent.",
+      newDeviceWarning: "You signed in on a new device or added a passkey lately. If that was not you, tell us at once.",
       newDevice:
         "You signed in on a new device or added a passkey lately, so this payout waits until {when}. If that was not you, tell us at once: the wait keeps your money safe if someone else got into your account.",
       newDeviceThenCheck:
@@ -523,7 +525,9 @@ const am: Messages = {
       checking: "ሠራተኞቻችን ትላልቅ ክፍያዎችን ከመላካቸው በፊት ያረጋግጣሉ። ካረጋገጡ በኋላ ይላካል።",
       withStaff: "ሠራተኞቻችን እየተመለከቱት ነው። እስከዚያው ገንዘብዎ በእኛ ዘንድ ደህንነቱ የተጠበቀ ነው።",
       later: "ትላልቅ ክፍያዎች ከቆይታ በኋላ ይላካሉ፤ ይህ ክፍያ ከ{when} በኋላ ይላካል።",
-      paused: "ክፍያዎች ለአጭር ጊዜ ቆመዋል። እንደገና ሲጀምሩ የእርስዎ ወዲያውኑ ይላካል።",
+      paused: "ክፍያዎች ለጊዜው ቆመዋል። እንደገና ሲጀምሩ የእርስዎ ወዲያውኑ ይላካል።",
+      staffChecking: "ተጨማሪ ነገር ከመላኩ በፊት ሠራተኞቻችን እያረጋገጡት ነው።",
+      newDeviceWarning: "በቅርቡ በአዲስ መሳሪያ ገብተዋል ወይም የይለፍ ቁልፍ አክለዋል። እርስዎ ካልሆኑ ወዲያውኑ ያሳውቁን።",
       newDevice: "በቅርቡ በአዲስ መሳሪያ ገብተዋል ወይም የይለፍ ቁልፍ አክለዋል፤ ስለዚህ ይህ ክፍያ እስከ {when} ድረስ ይቆያል። እርስዎ ካልሆኑ ወዲያውኑ ያሳውቁን፤ ሌላ ሰው ወደ መለያዎ ቢገባ ቆይታው ገንዘብዎን ይጠብቃል።",
       newDeviceThenCheck: "በቅርቡ በአዲስ መሳሪያ ገብተዋል ወይም የይለፍ ቁልፍ አክለዋል፤ ስለዚህ ይህ ክፍያ እስከ {when} ድረስ ይቆያል፤ ከዚያም ሠራተኞቻችን ከመላኩ በፊት ያረጋግጡታል። እርስዎ ካልሆኑ ወዲያውኑ ያሳውቁን።",
     },

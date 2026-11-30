@@ -827,7 +827,7 @@ describe("review of #86: the seller is told nothing more than is true; reasons k
     });
   });
 
-  it("never says a payout already handed to the provider waits after a new device", async () => {
+  it("gives the wait for a payout already handed to the provider, so the page can warn without promising it", async () => {
     const deal = await released();
     expect(await sendPayout(context(), deal.payoutId)).toBe("submitted");
     const account = await one(
@@ -842,7 +842,11 @@ describe("review of #86: the seller is told nothing more than is true; reasons k
       "INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, md5(random()::text) || md5(random()::text), to_timestamp($2 / 1000.0), now() + interval '1 day', now())",
       [accountId, clock.now],
     );
-    expect(value(await getDeal(context(), { userId: accountId }, deal.deal.id)).payout).toMatchObject({ state: "SUBMITTED", newDeviceUntil: null });
+    // Handed over: the page says it is on its way, without promising a wait, but the time is there to warn them (review of #87).
+    expect(value(await getDeal(context(), { userId: accountId }, deal.deal.id)).payout).toMatchObject({
+      state: "SUBMITTED",
+      newDeviceUntil: clock.now + PLACEHOLDER_RULE_SET.review.newDeviceHoldHours * HOUR,
+    });
   });
 
   it("books an unknown account as unknown, never as changed", async () => {
@@ -855,5 +859,39 @@ describe("review of #86: the seller is told nothing more than is true; reasons k
     await db.owner.query("UPDATE app.payouts SET unanswered_at = now() - interval '3 minutes' WHERE id = $1", [payoutId]);
     expect(await sendPayout(context(), payoutId)).toBe("refused");
     expect(await payoutRow(payoutId)).toMatchObject({ state: "NEEDS_ATTENTION", attention: "DESTINATION_UNKNOWN" });
+  });
+});
+
+describe("review of #87: marks that outlive their cause, and what the view says", () => {
+  it("clears a missing-rules mark once the rules are back, and says nothing of a pause for a payout already sent", async () => {
+    const deal = await released();
+    const account = await one(
+      `INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', '+2519' || lpad((floor(random() * 1e8))::int::text, 8, '0'), now()) RETURNING id`,
+      [],
+    );
+    const accountId = account.id as string;
+    await db.owner.query(
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.deals SET seller_id = '${accountId}' WHERE id = '${deal.deal.id}'; COMMIT;`,
+    );
+    kit.destinations.set(accountId, { kind: "bank", institution: "cbe", accountNumber: "1000555", accountName: "Back Seller" });
+    await db.owner.query(
+      "INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, md5(random()::text) || md5(random()::text), now() - interval '1000 hours', now() + interval '1 day', now())",
+      [accountId],
+    );
+    expect(await sendPayout(context({ ruleSets: [] }), deal.payoutId)).toBe("new_device");
+    expect(await payoutRow(deal.payoutId)).toMatchObject({ attention: "RULES_UNAVAILABLE" });
+    expect(await sendPayout(context(), deal.payoutId)).toBe("submitted");
+    expect(await payoutRow(deal.payoutId)).toMatchObject({ attention: null });
+    await setPayoutsPaused(context(), "finance_1", true);
+    expect(value(await getDeal(context(), { userId: accountId }, deal.deal.id)).payout).toMatchObject({ withStaff: false, paused: false });
+    await setPayoutsPaused(context(), "finance_1", false);
+  });
+
+  it("never says a paid payout is with staff", async () => {
+    const { deal, seller, payoutId } = await released();
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    await db.app.query("UPDATE app.payouts SET attention = 'AMOUNT_MISMATCH' WHERE id = $1", [payoutId]);
+    await db.owner.query("UPDATE app.payouts SET state = 'CONFIRMED' WHERE id = $1", [payoutId]);
+    expect(value(await getDeal(context(), { userId: seller }, deal.id)).payout).toMatchObject({ state: "CONFIRMED", withStaff: false });
   });
 });
