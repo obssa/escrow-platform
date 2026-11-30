@@ -8,14 +8,19 @@ export function birr(value: { readonly amount: string; readonly currency: string
   return money.ok ? formatMoney(money.value) : "—";
 }
 
-const gregorian = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  timeZone: "Africa/Addis_Ababa",
-});
+const GREGORIAN: Readonly<Record<Lang, Intl.DateTimeFormat>> = {
+  en: new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Addis_Ababa" }),
+  // In Amharic in figures only (30/11/2026, 10:00), so no Latin month name appears; the time stays on the 24-hour clock.
+  am: new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "Africa/Addis_Ababa",
+  }),
+};
 const ETHIOPIAN: Readonly<Record<Lang, Intl.DateTimeFormat>> = {
   en: new Intl.DateTimeFormat("en-GB-u-ca-ethiopic", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Addis_Ababa" }),
   am: new Intl.DateTimeFormat("am-ET-u-ca-ethiopic", { day: "numeric", month: "long", year: "numeric", timeZone: "Africa/Addis_Ababa" }),
@@ -34,7 +39,7 @@ export function bothCalendars(at: number, lang: Lang = "en"): { readonly gregori
     .map((part) => part.value)
     .join("")
     .trim();
-  return { gregorian: gregorian.format(date), ethiopian: ethiopianDate };
+  return { gregorian: GREGORIAN[lang].format(date), ethiopian: ethiopianDate };
 }
 
 export type Tone = "held" | "ok" | "danger" | "info" | "muted";
@@ -87,7 +92,7 @@ export const STATUS_LABEL: Readonly<Record<Lang, Readonly<Record<string, string>
 };
 
 export function status(state: string, lang: Lang = "en"): { readonly label: string; readonly tone: Tone } {
-  return { label: STATUS_LABEL[lang][state] ?? state, tone: TONE[state] ?? "muted" };
+  return { label: Object.hasOwn(STATUS_LABEL[lang], state) ? (STATUS_LABEL[lang][state] ?? state) : state, tone: TONE[state] ?? "muted" };
 }
 
 /** The six key points and what confirming each one means (docs/08, section 5), in each language. */

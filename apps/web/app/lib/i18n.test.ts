@@ -31,6 +31,9 @@ const SAMPLES: readonly (readonly unknown[])[] = [
   ["seller", false],
   [1, "2"],
   [3, "4"],
+  // A yes/no first and a side second, so every branch of every message is tried.
+  [true, "buyer"],
+  [false, "seller"],
 ];
 
 /** Each message as text, with sample values for those that need one, keyed by its path ("home.heading"). */
@@ -166,7 +169,7 @@ describe("every screen in every language", () => {
     expect(disputeReasonLabel("DAMAGED", "am")).toBe("ተበላሽቶ ደረሰ");
     expect(disputeReasonLabel("NEW", "am")).toBe("NEW");
     // The Ethiopian month by its Amharic name; the time stays on the international clock.
-    expect(bothCalendars(Date.UTC(2026, 10, 30, 7, 0), "am")).toEqual({ gregorian: "30 Nov 2026, 10:00", ethiopian: "21 ኅዳር 2019" });
+    expect(bothCalendars(Date.UTC(2026, 10, 30, 7, 0), "am")).toEqual({ gregorian: "30/11/2026, 10:00", ethiopian: "21 ኅዳር 2019" });
     expect([
       labelOf(MESSAGES.am.terms.delivery, "shipped"),
       labelOf(MESSAGES.am.terms.delivery, "drone"),

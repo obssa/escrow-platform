@@ -259,7 +259,12 @@ function Next({ deal, now }: { readonly deal: DealView; readonly now: number }) 
       return <p>{t.nothingBack(ended)}</p>;
     }
     default:
-      return <p>{status(deal.state, lang).label}.</p>;
+      return (
+        <p>
+          {status(deal.state, lang).label}
+          {lang === "am" ? "።" : "."}
+        </p>
+      );
   }
 }
 
@@ -551,7 +556,7 @@ export default function DealPage() {
           </div>
           <div>
             <dt>{t.terms.feeLabel}</dt>
-            <dd>{all.terms.feePayer[d.feePayer]}</dd>
+            <dd>{labelOf(all.terms.feePayer, d.feePayer)}</dd>
           </div>
           <div>
             <dt>{t.terms.ifFails}</dt>
@@ -733,7 +738,7 @@ function DisputeCard({
   const appealOpen = dispute.state === "DECIDED" && dispute.decision !== null && now < dispute.decision.appealUntil;
   // Past the time to agree the API refuses offers; the worker sends the case to review at its next round.
   const agreeing = dispute.state === "NEGOTIATING" && now < dispute.negotiationEndsAt;
-  const reasonLabel = (code: string) => DECISION_REASONS_LABEL[lang][code] ?? code;
+  const reasonLabel = (code: string) => labelOf(DECISION_REASONS_LABEL[lang], code);
   return (
     <section className="card" aria-labelledby="dispute-heading">
       <h2 id="dispute-heading">{dispute.state === "CLOSED" ? t.settledHeading : t.heading}</h2>
