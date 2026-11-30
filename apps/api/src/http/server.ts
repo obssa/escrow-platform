@@ -1,5 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
-import { isIP } from "node:net";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -17,6 +16,7 @@ import {
   verifyCode,
 } from "../accounts/account-flow.js";
 import { ADDRESS_LIMITS, withinLimit } from "../accounts/address-limits.js";
+import { plainAddress } from "../accounts/addresses.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
@@ -733,11 +733,12 @@ const HOUR_MS = 3_600_000;
  * which limits by address itself, instead of counting all its users as one. Without the secret, nothing is skipped.
  */
 function callerAddress(request: FastifyRequest, headers: RequestHeaders, webClient: string | undefined): string | null {
-  const presented = headers["x-escrow-client"] ?? "";
-  const fromWebApp = webClient !== undefined && presented.length === webClient.length && timingSafeEqual(Buffer.from(presented), Buffer.from(webClient));
-  if (!fromWebApp) return request.ip;
-  const named = headers["x-client-address"]?.trim() ?? "";
-  return isIP(named) === 0 ? null : named;
+  // Compared as digests: always 32 bytes, so nothing about the secret's length shows and no input can throw.
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  const fromWebApp = webClient !== undefined && timingSafeEqual(digest(headers["x-escrow-client"] ?? ""), digest(webClient));
+  if (fromWebApp) return plainAddress(headers["x-client-address"] ?? "");
+  // A proxy's entry may carry a port ("203.0.113.9:51234"): without the port, or else the socket's own address.
+  return plainAddress(request.ip) ?? plainAddress(request.socket.remoteAddress ?? "") ?? "unknown";
 }
 
 /** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */

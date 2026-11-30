@@ -34,15 +34,13 @@ export function readWebConfig(env: Readonly<Record<string, string | undefined>>)
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET: must be at least 32 characters");
   const publicUrl = env["PUBLIC_URL"] ?? "http://127.0.0.1:5173";
   if (!isOrigin(publicUrl)) throw new Error("PUBLIC_URL: must be the http(s) origin this app is opened at, with no path, for example http://127.0.0.1:5173");
-  return {
-    apiUrl,
-    sessionSecret,
-    mode,
-    publicUrl,
-    secureCookies: publicUrl.startsWith("https://"),
-    trustForwardedFor: env["TRUST_FORWARDED_FOR"] === "1",
-    apiClientSecret: clientSecret(env["API_CLIENT_SECRET"]),
-  };
+  const trustForwardedFor = env["TRUST_FORWARDED_FOR"] === "1";
+  const apiClientSecret = clientSecret(env["API_CLIENT_SECRET"]);
+  // Served over HTTPS, the app is deployed behind a proxy: without both settings every person would share one limit on
+  // signing in, and one person could stop everyone. It refuses to start rather than fail quietly.
+  if (publicUrl.startsWith("https://") && (!trustForwardedFor || apiClientSecret === null))
+    throw new Error("PUBLIC_URL is https: set TRUST_FORWARDED_FOR=1 (behind a proxy that adds X-Forwarded-For) and API_CLIENT_SECRET, the same as the API's");
+  return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://"), trustForwardedFor, apiClientSecret };
 }
 
 function clientSecret(value: string | undefined): string | null {
