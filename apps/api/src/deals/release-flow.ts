@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import {
   type Category,
   type DealEvent,
@@ -30,7 +31,7 @@ import { payoutConfirmed, payoutFailed, payoutSubmitted, post, type Queryable, r
 import { confirmTransfer, type Destination } from "@escrow/payments";
 import { closeWorkFor } from "../backoffice/work.js";
 import { transact } from "../platform/db.js";
-import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
+import { type Answer, canonicalJson, type IdempotencyError, idempotent, type Json, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Actor, asParty, type DealRow, type DealView, loadDeal, MS, recordEvent, TS, UUID, view } from "./agreement-flow.js";
 import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
@@ -412,6 +413,15 @@ async function flagPayout(ctx: ReleaseContext, payout: PayoutRow, code: string):
   unwrap(await transact(ctx.pool, async (tx): Promise<Result<null, never>> => ok(await needsAttention(tx, ctx.mode, payout, code))));
 }
 
+/** The same, only when nothing else is marked on it: one reason is never written over another (review of #83). */
+async function flagIfClear(ctx: ReleaseContext, payout: PayoutRow, code: string): Promise<void> {
+  await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
+    const marked = await tx.query("UPDATE app.payouts SET attention = $2 WHERE id = $1 AND attention IS NULL RETURNING 1", [payout.id, code]);
+    if (marked.rows.length === 1) await publish(tx, ctx.mode, "payout.attention", { payoutId: payout.id, dealId: payout.deal_id, code });
+    return ok(null);
+  });
+}
+
 /** Marks a payout as needing a person, once, and queues the message that tells them. Call it inside a transaction. */
 async function needsAttention(tx: Queryable, mode: ReleaseContext["mode"], payout: PayoutRow, code: string): Promise<null> {
   const marked = await tx.query(
@@ -709,21 +719,33 @@ export type Sent =
  * Test mode's named people, who are not accounts, are not held. In live mode every payee must be an account in its
  * plain form; anyone else is held (review of #81), so the exemption is never decided by how an id happens to be written.
  */
+export type HeldReason = "RULES_UNAVAILABLE" | "PAYEE_NOT_ACCOUNT";
+
 export async function payeeHeldUntil(
   ctx: ReleaseContext,
   payeeId: string,
   db: Queryable = ctx.pool,
-): Promise<{ readonly until: number; readonly rulesMissing: boolean }> {
-  if (!UUID.test(payeeId)) return { until: ctx.mode === "live" ? Number.MAX_SAFE_INTEGER : 0, rulesMissing: false };
+): Promise<{ readonly until: number; readonly reason: HeldReason | null }> {
+  if (!UUID.test(payeeId)) return ctx.mode === "live" ? { until: Number.MAX_SAFE_INTEGER, reason: "PAYEE_NOT_ACCOUNT" } : { until: 0, reason: null };
   const found = await db.query(
     `SELECT ${MS("greatest((SELECT max(trusted_at) FROM app.devices WHERE account_id = $1), (SELECT max(created_at) FROM app.passkeys WHERE account_id = $1))")} AS at`,
     [payeeId],
   );
   const at = (found.rows[0] as { at: string | null }).at;
-  if (at === null) return { until: 0, rulesMissing: false };
+  if (at === null) return { until: 0, reason: null };
   const rules = ruleSetAt(ctx.ruleSets, ctx.now(), ctx.mode);
-  if (!rules.ok) return { until: Number.MAX_SAFE_INTEGER, rulesMissing: true };
-  return { until: Number(at) + rules.value.review.newDeviceHoldHours * HOUR_MS, rulesMissing: false };
+  if (!rules.ok) return { until: Number.MAX_SAFE_INTEGER, reason: "RULES_UNAVAILABLE" };
+  return { until: Number(at) + rules.value.review.newDeviceHoldHours * HOUR_MS, reason: null };
+}
+
+/**
+ * A keyed fingerprint of where an attempt's money goes, kept with the attempt instead of the account itself (account
+ * numbers are personal data: docs/04, section 4). Bound to the reference, so it says nothing about any other attempt.
+ */
+function destinationFingerprint(ctx: ReleaseContext, reference: string, destination: Destination): string {
+  return createHmac("sha256", ctx.secrets.handoverCode)
+    .update(`payout-destination:${reference}:${canonicalJson(destination as unknown as Json)}`)
+    .digest("hex");
 }
 
 /**
@@ -745,8 +767,9 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   // released is caught too; asked again under the payout's lock below.
   const held = await payeeHeldUntil(ctx, payout.seller_id);
   if (held.until > ctx.now()) {
-    // No usable rule set: a person is told once, rather than every payout waiting in silence.
-    if (held.rulesMissing) await flagPayout(ctx, payout, "RULES_UNAVAILABLE");
+    // No usable rule set, or a payee who is not an account in live mode: a person is told once, rather than every
+    // payout waiting in silence; never over another reason already marked (review of #83).
+    if (held.reason !== null) await flagIfClear(ctx, payout, held.reason);
     return "new_device";
   }
 
@@ -778,8 +801,6 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   const sender = crypto.randomUUID();
   // The payout as it is under the lock: a person may have requeued it, with a new reference, since it was read.
   let locked = payout;
-  // Where it goes: the account it was first sent to under this reference, or the seller's account read just now.
-  let sentTo: Destination = destination;
   const go = unwrap(
     await transact(ctx.pool, async (tx): Promise<Result<Started | "paused" | "busy" | "held" | "changed" | "nothing_to_do" | "new_device", never>> => {
       const current = await lockPayout(tx, ctx, payout);
@@ -795,17 +816,17 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
       // since the first look is seen (review of #81).
       if (UUID.test(payout.seller_id)) await tx.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR SHARE", [payout.seller_id]);
       if ((await payeeHeldUntil(ctx, payout.seller_id, tx)).until > ctx.now()) return ok("new_device");
+      // Sent again under the same reference: only to the account it was first sent to (reviews of #81 and #83). If the
+      // account is no longer the same, or the first send kept no fingerprint, nothing more goes out under it: a person
+      // looks, while the provider is still asked what became of the first request.
+      const fingerprint = destinationFingerprint(ctx, current.reference, destination);
+      const sentBefore = await tx.query("SELECT destination_hash FROM app.transfer_attempts WHERE reference = $1", [current.reference]);
+      const before = sentBefore.rows[0] as { destination_hash: string | null } | undefined;
+      if (before !== undefined && before.destination_hash !== fingerprint) {
+        await needsAttention(tx, ctx.mode, current, before.destination_hash === null ? "DESTINATION_UNKNOWN" : "DESTINATION_CHANGED");
+        return ok("held");
+      }
       if (!(await claimSend(tx, "payouts", current.id, sender))) return ok("busy");
-      // Sent again under the same reference: only to the account it was first sent to (review of #81).
-      const kept = await tx.query("SELECT sent_destination, sent_destination_reference FROM app.payouts WHERE id = $1", [current.id]);
-      const keptRow = kept.rows[0] as { sent_destination: Destination | null; sent_destination_reference: string | null };
-      if (keptRow.sent_destination_reference === current.reference && keptRow.sent_destination !== null) sentTo = keptRow.sent_destination;
-      else
-        await tx.query("UPDATE app.payouts SET sent_destination = $2, sent_destination_reference = $3 WHERE id = $1", [
-          current.id,
-          JSON.stringify(destination),
-          current.reference,
-        ]);
       if (current.state !== "SUBMITTED") {
         const attempt = current.attempt + 1;
         await movePayout(tx, ctx, current, "system", "", "submit");
@@ -813,7 +834,15 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
         unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
       }
       // From here until the provider answers, the outcome of this request is unknown.
-      await recordAttempt(tx, "payout", current.id, current.reference, current.state === "SUBMITTED" ? current.attempt : current.attempt + 1, ctx.now());
+      await recordAttempt(
+        tx,
+        "payout",
+        current.id,
+        current.reference,
+        current.state === "SUBMITTED" ? current.attempt : current.attempt + 1,
+        ctx.now(),
+        fingerprint,
+      );
       return ok(await requestStarts(tx, "payouts", current.id));
     }),
   );
@@ -821,7 +850,7 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
 
   // 2. Ask the provider to make the transfer. Not in a transaction. The claim is given up however this ends.
   try {
-    return await handOver(ctx, locked, sentTo, sender, go);
+    return await handOver(ctx, locked, destination, sender, go);
   } finally {
     await releaseSend(ctx.pool, "payouts", payout.id, sender);
   }

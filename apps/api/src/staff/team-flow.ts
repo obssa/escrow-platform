@@ -501,8 +501,9 @@ async function withdrawTheirs(tx: Queryable, ctx: BaseContext, personId: string,
   const unused = await tx.query(
     `UPDATE app.staff s SET disabled_at = ${TS(3)} WHERE s.created_by = $1 AND s.mode = $2 AND s.disabled_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM app.staff_passkeys p WHERE p.staff_id = s.id)
-        AND NOT EXISTS (SELECT 1 FROM app.staff_changes later WHERE later.staff_id = s.id AND later.kind = 'passkey'
-                          AND later.outcome = 'approved' AND later.proposed_by <> $1) RETURNING s.id`,
+        AND NOT EXISTS (SELECT 1 FROM app.staff_changes later JOIN app.staff_invites li ON li.change_id = later.id
+                          WHERE later.staff_id = s.id AND later.kind = 'passkey' AND later.outcome = 'approved'
+                            AND later.proposed_by <> $1 AND li.used_at IS NULL AND li.revoked_at IS NULL) RETURNING s.id`,
     [personId, ctx.mode, now],
   );
   for (const row of unused.rows as { id: string }[]) await disabledAlong(tx, ctx, row.id, by);
@@ -531,8 +532,10 @@ async function revokeApprovedBy(tx: Queryable, ctx: BaseContext, personId: strin
     `UPDATE app.staff s SET disabled_at = ${TS(3)} FROM app.staff_changes c
       WHERE c.staff_id = s.id AND c.kind = 'invite' AND c.decided_by = $1 AND c.mode = $2 AND s.disabled_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM app.staff_passkeys p WHERE p.staff_id = s.id)
-        AND NOT EXISTS (SELECT 1 FROM app.staff_changes later WHERE later.staff_id = s.id AND later.outcome = 'approved'
-                          AND later.decided_by <> $1 AND later.id <> c.id AND later.decided_at >= c.decided_at) RETURNING s.id`,
+        AND NOT EXISTS (SELECT 1 FROM app.staff_changes later JOIN app.staff_invites li ON li.change_id = later.id
+                          WHERE later.staff_id = s.id AND later.kind = 'passkey' AND later.outcome = 'approved'
+                            AND later.decided_by <> $1 AND later.id <> c.id AND later.decided_at >= c.decided_at
+                            AND li.used_at IS NULL AND li.revoked_at IS NULL) RETURNING s.id`,
     [personId, ctx.mode, ctx.now()],
   );
   for (const row of unvetted.rows as { id: string }[]) await disabledAlong(tx, ctx, row.id, by);
