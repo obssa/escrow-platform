@@ -289,8 +289,8 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
   const payouts =
     yourSide === "seller"
       ? await tx.query(
-          `SELECT p.state, p.amount::text AS amount, ${MS("p.not_before")} AS not_before, (p.attention IS NOT NULL OR p.hold IS NOT NULL) AS with_staff,
-                  (SELECT is_on FROM app.switches WHERE name = 'payouts_paused') AS paused
+          `SELECT p.state, p.amount::text AS amount, ${MS("p.not_before")} AS not_before, (p.state <> 'CONFIRMED' AND (p.attention IS NOT NULL OR p.hold IS NOT NULL)) AS with_staff,
+                  (p.state IN ('QUEUED', 'APPROVED') AND (SELECT is_on FROM app.switches WHERE name = 'payouts_paused')) AS paused
              FROM app.payouts p WHERE p.deal_id = $1 ORDER BY p.id DESC LIMIT 1`,
           [deal.id],
         )
@@ -828,9 +828,9 @@ export async function getDeal(ctx: Context, actor: Actor, dealId: string): Promi
   const side = deal === null ? null : sideOf(deal, actor);
   if (deal === null || side === null) return err({ code: "NOT_FOUND" });
   const seen = await view(ctx.pool, deal, side);
-  // A payout not yet handed to the provider: whether, and until when, it waits after a new device on the seller's own
-  // account. One already handed over is not stopped by it, so it is never said to wait (review of #86).
-  if (seen.payout === null || !["QUEUED", "APPROVED", "AWAITING_APPROVAL"].includes(seen.payout.state)) return ok(seen);
+  // A payout not yet paid: whether, and until when, a new device on the seller's own account holds it. The page says a
+  // payout already handed over is on its way, without promising a wait, but still warns them (reviews of #86 and #87).
+  if (seen.payout === null || !["QUEUED", "APPROVED", "AWAITING_APPROVAL", "SUBMITTED"].includes(seen.payout.state)) return ok(seen);
   const held = await payeeHeldUntil(ctx, deal.seller_id);
   if (held.reason !== null) return ok({ ...seen, payout: { ...seen.payout, withStaff: true } });
   return ok({ ...seen, payout: { ...seen.payout, newDeviceUntil: held.until > ctx.now() ? held.until : null } });

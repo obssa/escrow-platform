@@ -2,7 +2,18 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.server.js";
 import { readWebConfig } from "./config.server.js";
-import { aboutText, type DealView, DISPUTE_REASON_LABEL, outcomeText, type PayoutView, payoutNote, plainWords, STEPS, stepOf } from "./deal.js";
+import {
+  aboutText,
+  type DealView,
+  DISPUTE_REASON_LABEL,
+  newDeviceWarning,
+  outcomeText,
+  type PayoutView,
+  payoutNote,
+  plainWords,
+  STEPS,
+  stepOf,
+} from "./deal.js";
 import { birr, bothCalendars, limitMessage, problemMessage, status } from "./format.js";
 
 // Obviously not a real secret: long enough for the rule, nothing else.
@@ -441,7 +452,7 @@ describe("what the seller is told about their payout", () => {
     expect(payoutNote(payout({ state: "CONFIRMED", newDeviceUntil: 99 }), 10)).toEqual({ key: "paid" });
     expect(payoutNote(payout({ state: "NEEDS_ATTENTION" }), 10)).toEqual({ key: "withStaff" });
     // Stopped or held for a person, even while handed to the provider: never "on its way".
-    expect(payoutNote(payout({ state: "SUBMITTED", withStaff: true }), 10)).toEqual({ key: "withStaff" });
+    expect(payoutNote(payout({ state: "SUBMITTED", withStaff: true }), 10)).toEqual({ key: "staffChecking" });
     expect(payoutNote(payout({ withStaff: true, newDeviceUntil: 50 }), 10)).toEqual({ key: "withStaff" });
     // Already handed over: a new device since does not stop it, so it is never said to wait.
     expect(payoutNote(payout({ state: "SUBMITTED", newDeviceUntil: 50 }), 10)).toEqual({ key: "onItsWay" });
@@ -452,5 +463,17 @@ describe("what the seller is told about their payout", () => {
     expect(payoutNote(payout({ state: "AWAITING_APPROVAL" }), 10)).toEqual({ key: "checking" });
     expect(payoutNote(payout({ notBefore: 80 }), 10)).toEqual({ key: "later", at: 80 });
     expect(payoutNote(payout({ paused: true }), 10)).toEqual({ key: "paused" });
+  });
+
+  it("warns of a new device whatever else it says, unless the note itself says so or it is paid", () => {
+    const sent = payout({ state: "SUBMITTED", newDeviceUntil: 50 });
+    expect(newDeviceWarning(sent, payoutNote(sent, 10), 10)).toBe(true);
+    const staff = payout({ withStaff: true, newDeviceUntil: 50 });
+    expect(newDeviceWarning(staff, payoutNote(staff, 10), 10)).toBe(true);
+    const waiting = payout({ newDeviceUntil: 50 });
+    expect(newDeviceWarning(waiting, payoutNote(waiting, 10), 10)).toBe(false);
+    const paid = payout({ state: "CONFIRMED", newDeviceUntil: 50 });
+    expect(newDeviceWarning(paid, payoutNote(paid, 10), 10)).toBe(false);
+    expect(newDeviceWarning(sent, payoutNote(sent, 60), 60)).toBe(false);
   });
 });

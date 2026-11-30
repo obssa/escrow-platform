@@ -740,8 +740,8 @@ async function accountChanged(ctx: ReleaseContext, payout: PayoutRow, reason: "D
     error: NO_ANSWER.error,
   });
   const neverMade = known.outcome === "failed" || (known.outcome === "retry" && known.error.code === "NOT_FOUND");
-  // Booked under the reason that was found: an unknown account (no fingerprint kept, or a key rotated) is never
-  // reported as a changed one (review of #86).
+  // Booked under the reason that was found: an account with no fingerprint kept is never reported as a changed one
+  // (review of #86). A rotated key cannot be told from a changed account until key ids are kept: it shows as changed.
   return neverMade && (await failPayout(ctx, payout, reason, null, true)) ? "refused" : "held";
 }
 
@@ -769,6 +769,10 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
     if (held.reason !== null) await flagIfClear(ctx, payout, held.reason);
     return "new_device";
   }
+  // Its cause gone (the rules are back, the payee is an account), such a mark is cleared: it never keeps saying a person
+  // must act, nor hides the warning after a new device (review of #87).
+  if (payout.attention === "RULES_UNAVAILABLE" || payout.attention === "PAYEE_NOT_ACCOUNT")
+    await ctx.pool.query("UPDATE app.payouts SET attention = NULL WHERE id = $1 AND attention = $2", [payout.id, payout.attention]);
 
   const destination = await ctx.destinations.payoutDestinationOf(payout.seller_id);
   if (destination === null) {

@@ -244,7 +244,7 @@ export interface PayoutView {
 }
 
 export type PayoutNote =
-  | { readonly key: "paid" | "onItsWay" | "checking" | "withStaff" | "sending" | "paused" }
+  | { readonly key: "paid" | "onItsWay" | "checking" | "withStaff" | "staffChecking" | "sending" | "paused" }
   | { readonly key: "newDevice" | "newDeviceThenCheck" | "later"; readonly at: number };
 
 /**
@@ -255,7 +255,9 @@ export type PayoutNote =
  */
 export function payoutNote(payout: PayoutView, now: number): PayoutNote {
   if (payout.state === "CONFIRMED") return { key: "paid" };
-  if (payout.state === "NEEDS_ATTENTION" || payout.withStaff) return { key: "withStaff" };
+  if (payout.state === "NEEDS_ATTENTION") return { key: "withStaff" };
+  // Stopped or held while it may already be with the provider: checked by staff, never "safe with us" (review of #87).
+  if (payout.withStaff) return { key: payout.state === "SUBMITTED" ? "staffChecking" : "withStaff" };
   if (payout.state === "SUBMITTED") return { key: "onItsWay" };
   const later = Math.max(payout.notBefore, payout.newDeviceUntil ?? 0);
   if (payout.newDeviceUntil !== null && payout.newDeviceUntil > now)
@@ -264,4 +266,18 @@ export function payoutNote(payout: PayoutView, now: number): PayoutNote {
   if (payout.notBefore > now) return { key: "later", at: payout.notBefore };
   if (payout.paused) return { key: "paused" };
   return { key: "sending" };
+}
+
+/**
+ * Whether to warn the seller that a device was trusted or a passkey added on their account lately, whatever else the
+ * page says about their payout: if it was not them, they must tell us at once (docs/04, threat 3; review of #87).
+ */
+export function newDeviceWarning(payout: PayoutView, note: PayoutNote, now: number): boolean {
+  return (
+    payout.state !== "CONFIRMED" &&
+    payout.newDeviceUntil !== null &&
+    payout.newDeviceUntil > now &&
+    note.key !== "newDevice" &&
+    note.key !== "newDeviceThenCheck"
+  );
 }
