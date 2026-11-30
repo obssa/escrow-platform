@@ -21,7 +21,11 @@ export interface BackofficeConfig {
    * sign-in and staff routes answer only this app (review of #74).
    */
   readonly staffClientSecret: string | null;
-  /** Believe the last X-Forwarded-For entry as the staff member's address (TRUST_FORWARDED_FOR=1), only behind a proxy that adds it. */
+  /**
+   * Believe the last X-Forwarded-For entry as the staff member's address (OFFICE_TRUST_FORWARDED_FOR=1), only behind a
+   * proxy that adds it. Its own name, apart from the web app's TRUST_FORWARDED_FOR, since the two share a .env file
+   * (review of #76). Without it, the API counts all staff at the back office's own address.
+   */
   readonly trustForwardedFor: boolean;
 }
 
@@ -38,8 +42,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): B
   if (!isOrigin(publicUrl)) throw new Error("PUBLIC_URL: must be the http(s) origin this app is opened at, with no path, for example http://localhost:5174");
   const staffClientSecret = env["STAFF_CLIENT_SECRET"] ?? null;
   if (staffClientSecret !== null && staffClientSecret.length < 32) throw new Error("STAFF_CLIENT_SECRET: must be at least 32 characters");
-  const trust = env["TRUST_FORWARDED_FOR"] ?? "0";
-  if (trust !== "0" && trust !== "1") throw new Error("TRUST_FORWARDED_FOR: must be 1 (behind a proxy that adds X-Forwarded-For) or 0");
+  const trust = env["OFFICE_TRUST_FORWARDED_FOR"] ?? "0";
+  if (trust !== "0" && trust !== "1") throw new Error("OFFICE_TRUST_FORWARDED_FOR: must be 1 (behind a proxy that adds X-Forwarded-For) or 0");
   return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://"), staffClientSecret, trustForwardedFor: trust === "1" };
 }
 

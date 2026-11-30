@@ -127,6 +127,7 @@ describe("every refusal a customer can meet has its own words", () => {
     // Staff invitations are met only in the back office.
     "INVITE_INVALID",
     "BACK_OFFICE_ONLY",
+    "INVITED_BY_THEM",
     "INVITE_PENDING",
     "OWN_CHANGE",
     "CHANGE_OPEN",

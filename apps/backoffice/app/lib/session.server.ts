@@ -117,14 +117,16 @@ export async function signOut(request: Request): Promise<Response> {
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));
   const token = session.get("token");
-  // The API's session ends too, so the token is worth nothing even if the cookie was copied. If the API could not say so,
-  // signing out has not happened: they are told, and stay signed in here to try again (review of #74). An API that no
-  // longer knows the session (401) has ended it already.
+  // The API's session ends too, so the token is worth nothing even if the cookie was copied (review of #74). The cookie
+  // goes from this browser whatever the API answered, so a walk-away machine keeps nothing (review of #76); if the API
+  // did not confirm, the sign-in page says the session may run until it times out, or until they sign in again, which
+  // ends every other session they had. An API that no longer knows the session (401) has ended it already.
+  let unconfirmed = false;
   if (typeof token === "string" && TOKEN.test(token)) {
     const ended = await api("POST", "/v1/staff-auth/sign-out", null, { bearer: token });
-    if (!ended.ok && ended.problem.status !== 401) throw new Response("Signing out did not reach the service. Try again in a moment.", { status: 503 });
+    unconfirmed = !ended.ok && ended.problem.status !== 401;
   }
-  return redirect("/sign-in", { headers: { "Set-Cookie": await store.destroySession(session) } });
+  return redirect(unconfirmed ? "/sign-in?signed-out=unconfirmed" : "/sign-in", { headers: { "Set-Cookie": await store.destroySession(session) } });
 }
 
 /**

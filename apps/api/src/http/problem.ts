@@ -37,6 +37,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   BACK_OFFICE_ONLY: [403, "This answers only the back office"],
   SAME_PERSON: [403, "Someone other than the person who put this forward must approve it"],
   OWN_CHANGE: [403, "Nobody changes or decides their own access. Another administrator must"],
+  INVITED_BY_THEM: [403, "Nobody approves for whoever invited them, or for anyone they invited"],
   ONLY_THE_BUYER_PAYS: [403, "Only the buyer can pay for this deal"],
   ONLY_THE_SELLER_DELIVERS: [403, "Only the seller can mark this deal delivered"],
   ONLY_THE_BUYER_ACCEPTS: [403, "Only the buyer can accept the delivery"],

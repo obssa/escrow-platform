@@ -43,7 +43,7 @@ import {
 } from "../deals/release-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut } from "../staff/staff-flow.js";
-import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposeRole, refuseChange } from "../staff/team-flow.js";
+import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
 import {
@@ -681,6 +681,16 @@ export const routes: readonly Route[] = [
   },
   {
     method: "POST",
+    path: "/v1/staff/team/:id/passkey",
+    summary:
+      "Put forward a new passkey for someone who lost theirs. Its one-time link is returned now, once, and works only after a second person approves; making it removes their old passkeys.",
+    access: "staff",
+    permission: "staff.manage",
+    idempotent: true,
+    handle: async (call) => answer(await proposePasskey(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, staffId: id(call) }), 201),
+  },
+  {
+    method: "POST",
     path: "/v1/staff/team/:id/disable",
     summary: "Disable a staff member at once: no more sign-in, their sessions end, and changes waiting on them are cancelled.",
     access: "staff",
@@ -951,7 +961,8 @@ const HOUR_MS = 3_600_000;
  * X-Client-Address; when it does not know the address it names none, and the API leaves the count to the web app,
  * which limits by address itself, instead of counting all its users as one. Without the secret, nothing is skipped.
  */
-let mismatchReportedAt = Number.NEGATIVE_INFINITY;
+/** When each setting's mismatch was last reported: one timer each, so one app's mistake never hides the other's. */
+const mismatchReportedAt = new Map<string, number>();
 
 /** The secrets the API's own clients show (API_CLIENT_SECRET for the web app, STAFF_CLIENT_SECRET for the back office). */
 export interface Clients {
@@ -971,14 +982,14 @@ function sameSecret(presented: string | undefined, secret: string | undefined): 
  * is refused, and the first such refusal in an hour is reported, so the mistake shows at the first sign-in.
  */
 function misconfigured(setting: string, report: (error: unknown) => void): never {
-  if (Date.now() - mismatchReportedAt > 3_600_000) {
-    mismatchReportedAt = Date.now();
+  if (Date.now() - (mismatchReportedAt.get(setting) ?? Number.NEGATIVE_INFINITY) > 3_600_000) {
+    mismatchReportedAt.set(setting, Date.now());
     report(new Error(`${setting}: a caller sent a client secret this API does not accept; set the same value in that app and the API`));
   }
   throw new Refusal("MISCONFIGURED");
 }
 
-function callerAddress(request: FastifyRequest, headers: RequestHeaders, clients: Clients, report: (error: unknown) => void): string | null {
+function callerAddress(request: FastifyRequest, headers: RequestHeaders, clients: Clients, forStaff: boolean, report: (error: unknown) => void): string | null {
   // A proxy's entry may carry a port ("203.0.113.9:51234"): without the port, or else the socket's own address.
   const own = plainAddress(request.ip) ?? plainAddress(request.socket.remoteAddress ?? "") ?? "unknown";
   const web = headers["x-escrow-client"];
@@ -987,9 +998,10 @@ function callerAddress(request: FastifyRequest, headers: RequestHeaders, clients
     misconfigured("API_CLIENT_SECRET", report);
   }
   // The back office names the staff member's address when it knows it; it keeps no limits of its own, so when it does
-  // not, its own address is counted (review of #74).
+  // not, its own address is counted (review of #74). Only on staff routes: its secret names nobody's address elsewhere,
+  // and anywhere else the header is ignored (review of #76).
   const office = headers["x-escrow-office"];
-  if (office !== undefined) {
+  if (forStaff && office !== undefined) {
     if (sameSecret(office, clients.office)) return plainAddress(headers["x-client-address"] ?? "") ?? own;
     misconfigured("STAFF_CLIENT_SECRET", report);
   }
@@ -1001,9 +1013,12 @@ function callerAddress(request: FastifyRequest, headers: RequestHeaders, clients
  * only through the private network). It proves itself with STAFF_CLIENT_SECRET, so a staff token or an invitation
  * taken elsewhere is worth nothing from the internet. Required in live mode; in test mode, once the secret is set.
  */
+function isForStaff(route: Route): boolean {
+  return route.access === "staff" || route.path.startsWith("/v1/staff-auth/");
+}
+
 function backOfficeOnly(route: Route, mode: string, clients: Clients, headers: RequestHeaders, report: (error: unknown) => void): void {
-  const forStaff = route.access === "staff" || route.path.startsWith("/v1/staff-auth/");
-  if (!forStaff || (clients.office === undefined && mode !== "live") || sameSecret(headers["x-escrow-office"], clients.office)) return;
+  if (!isForStaff(route) || (clients.office === undefined && mode !== "live") || sameSecret(headers["x-escrow-office"], clients.office)) return;
   // A secret shown that does not match is the back office set up wrongly; none at all is someone else.
   if (headers["x-escrow-office"] !== undefined) misconfigured("STAFF_CLIENT_SECRET", report);
   throw new Refusal("BACK_OFFICE_ONLY");
@@ -1072,7 +1087,7 @@ async function callFor(
     idempotencyKey,
     actor,
     staff,
-    address: callerAddress(request, headers, clients, report),
+    address: callerAddress(request, headers, clients, isForStaff(route), report),
   };
 }
 

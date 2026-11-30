@@ -210,6 +210,8 @@ describe("the invite command on the server", () => {
   const env = () => ({ DATABASE_URL: db.appUri, HANDOVER_CODE_SECRET: "h".repeat(32), ACCOUNTS_SECRET: "a".repeat(32) });
 
   it("invites the first administrator and prints a one-time link to the back office", async () => {
+    // As on a new server: no administrator yet (the earlier tests made some).
+    await db.owner.query("UPDATE app.staff SET disabled_at = now() WHERE role = 'administrator' AND disabled_at IS NULL");
     const lines: string[] = [];
     expect(await inviteCommand(["--name", "Almaz Bekele", "--role", "administrator"], env(), (line) => lines.push(line))).toBe(0);
     expect(lines[0]).toBe("Invited Almaz Bekele as administrator. This link works once, for 24 hours:");
@@ -219,15 +221,35 @@ describe("the invite command on the server", () => {
     expect(value(await enrolOptions(context(), { invite }))).toMatchObject({ name: "Almaz Bekele", role: "administrator" });
   });
 
+  it("refuses once an administrator exists, unless told it is a recovery, which is recorded (review of #74)", async () => {
+    const lines: string[] = [];
+    const print = (line: string) => lines.push(line);
+    expect(await inviteCommand(["--name", "Second Admin", "--role", "administrator"], env(), print)).toBe(3);
+    expect(await inviteCommand(["--name", "Some Support", "--role", "support"], env(), print)).toBe(3);
+    expect(lines[0]).toContain("Staff page");
+    expect(await inviteCommand(["--name", "Recovered Admin", "--role", "administrator", "--recovery"], env(), print)).toBe(0);
+    const made = await db.app.query("SELECT created_by FROM app.staff WHERE name = 'Recovered Admin'");
+    expect(made.rows.map((row) => row.created_by)).toEqual(["server-recovery"]);
+  });
+
   it("says how to use it when the name or role is missing or wrong, and what is wrong with the settings", async () => {
     const lines: string[] = [];
     const print = (line: string) => lines.push(line);
     expect(await inviteCommand(["--name", "X"], env(), print)).toBe(2);
     expect(await inviteCommand(["--name", "X", "--role", "owner"], env(), print)).toBe(2);
     expect(await inviteCommand(["--nope"], env(), print)).toBe(2);
-    expect(await inviteCommand(["--name", " ", "--role", "support"], env(), print)).toBe(2);
+    expect(await inviteCommand(["--name", " ", "--role", "support", "--recovery"], env(), print)).toBe(2);
     expect(lines.filter((line) => line.startsWith("Usage:"))).toHaveLength(3);
     expect(await inviteCommand(["--name", "X", "--role", "support"], {}, print)).toBe(1);
     expect(lines.some((line) => line.startsWith("DATABASE_URL"))).toBe(true);
+  });
+});
+
+describe("review of #76: one staff session at a time", () => {
+  it("ends the session before when they sign in again, here or on another browser", async () => {
+    const { device, signedIn: first } = await enrolled("support");
+    const again = value(await signIn(device));
+    expect(await staffSessionFor(context(), first.session)).toBeNull();
+    expect(await staffSessionFor(context(), again.session)).not.toBeNull();
   });
 });

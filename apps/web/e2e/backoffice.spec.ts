@@ -308,7 +308,10 @@ test("an administrator invites someone, a second person approves, and they are d
   await admin.getByRole("link", { name: "Staff" }).click();
   await admin.getByLabel("Their name").fill(who);
   await admin.getByLabel("Their role").selectOption({ value: "support" });
+  // The answer carrying the link is never kept by a cache (review of #75).
+  const answered = admin.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname.startsWith("/team"));
   await admin.getByRole("button", { name: "Put forward" }).click();
+  expect((await answered).headers()["cache-control"]).toContain("no-store");
   const link = await admin.getByLabel("Give it to them yourself, in person or by a private message").inputValue();
   expect(link).toMatch(new RegExp(`^${BACKOFFICE_URL}/enrol#invite=[A-Za-z0-9_-]{43}$`));
   // Whoever put it forward cannot approve it: only withdraw it.
@@ -319,20 +322,7 @@ test("an administrator invites someone, a second person approves, and they are d
   await shot(admin, "staff-admin");
 
   // The person cannot use the link yet.
-  const context = await browser.newContext();
-  const person = await context.newPage();
-  const cdp = await context.newCDPSession(person);
-  await cdp.send("WebAuthn.enable");
-  await cdp.send("WebAuthn.addVirtualAuthenticator", {
-    options: {
-      protocol: "ctap2",
-      transport: "internal",
-      hasResidentKey: true,
-      hasUserVerification: true,
-      isUserVerified: true,
-      automaticPresenceSimulation: true,
-    },
-  });
+  const person = await deviceWithPasskeys(browser);
   await person.goto(link);
   await expect(person.getByRole("alert")).toContainText("waiting for a second person");
 
@@ -352,13 +342,51 @@ test("an administrator invites someone, a second person approves, and they are d
   await person.getByRole("button", { name: "Make my passkey" }).click();
   await expect(person.getByRole("heading", { name: "Work queue" })).toBeVisible();
 
-  // The administrator disables them: the next page they open asks them to sign in.
+  // They lose their device: the administrator puts forward a new passkey, compliance approves, and the new one replaces it.
   await admin.reload();
   const row = admin.locator("tr", { hasText: who });
   await expect(row.getByRole("cell", { name: "Made" })).toBeVisible();
+  await row.getByText("New passkey", { exact: true }).click();
+  await row.getByRole("button", { name: `Put forward a new passkey for ${who}` }).click();
+  const newLink = await admin.getByLabel("Give it to them yourself, in person or by a private message").inputValue();
+  await compliance.reload();
+  await compliance
+    .locator("tr", { hasText: `New passkey for ${who}` })
+    .getByRole("button", { name: "Approve" })
+    .click();
+  await expect(compliance.getByRole("status")).toContainText("Approved");
+  const replacement = await deviceWithPasskeys(browser);
+  await replacement.goto(newLink);
+  await replacement.getByRole("button", { name: "Make my passkey" }).click();
+  await expect(replacement.getByRole("heading", { name: "Work queue" })).toBeVisible();
+  // The old device's session ended with its passkey.
+  await person.reload();
+  await expect(person).toHaveURL(/\/sign-in/);
+
+  // The administrator disables them: the next page they open asks them to sign in.
+  await admin.reload();
   await row.getByText("Disable", { exact: true }).click();
   await row.getByRole("button", { name: `Disable ${who}` }).click();
   await expect(admin.getByRole("status")).toContainText("Disabled");
-  await person.reload();
-  await expect(person).toHaveURL(/\/sign-in/);
+  await replacement.reload();
+  await expect(replacement).toHaveURL(/\/sign-in/);
 });
+
+/** A new browser with the browser's own virtual authenticator standing in for a fingerprint or face. */
+async function deviceWithPasskeys(browser: Browser): Promise<Page> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  return page;
+}

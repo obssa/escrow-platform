@@ -75,6 +75,14 @@ export default function SignIn() {
   return (
     <main>
       <h1>Sign in to the back office</h1>
+      {params.get("signed-out") === "unconfirmed" ? (
+        <div className="banner" role="status">
+          <span>
+            You are signed out on this browser, but the service could not confirm it. Your session ends by itself after 30 minutes unused, or at once when you
+            sign in again.
+          </span>
+        </div>
+      ) : null}
       <PasskeySignIn back={params.get("back")} />
       <h2>Test mode only</h2>
       <p className="muted">Sign in by a name and role you choose, to try the back office out. This does not exist in live mode.</p>

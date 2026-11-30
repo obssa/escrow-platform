@@ -27,6 +27,13 @@ type Answer = { readonly error: string } | { readonly opened: Opened & { readonl
 /** What is sent back holds who they are and a challenge: never kept by any cache. */
 const fresh = (answer: Answer) => data(answer, { headers: { "Cache-Control": "no-store" } });
 
+/** Without this, the framework sends only cookies from an action's headers, and drops "no-store" (review of #75). */
+export function headers({ actionHeaders }: { readonly actionHeaders: Headers }): Headers {
+  const sent = new Headers(actionHeaders);
+  sent.set("Cache-Control", "no-store");
+  return sent;
+}
+
 export async function action({ request }: { request: Request }) {
   requireSameOrigin(request);
   const form = await request.formData();
@@ -64,7 +71,6 @@ export default function Enrol() {
   const [supported, setSupported] = useState<boolean | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   // Once, in the browser: take the invitation from the fragment, drop it from the address bar and history, then ask.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once when the page opens; the fetcher's identity changes as it works.
   // Opening the link again in the same tab changes only the fragment, which reloads nothing: it is read again then.
   useEffect(() => {
     setSupported(browserSupportsWebAuthn());
@@ -94,7 +100,8 @@ export default function Enrol() {
       </main>
     );
   }
-  if (!answer || !("opened" in answer) || invite === null) {
+  // While an invitation is being checked (also when the link changes in the same tab), nothing of an earlier one shows.
+  if (!answer || !("opened" in answer) || invite === null || open.state !== "idle") {
     return (
       <main>
         <h1>Make your passkey</h1>
