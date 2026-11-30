@@ -316,4 +316,85 @@ describe("the audit log", { timeout: 120_000 }, () => {
     await unguarded("DELETE FROM app.switch_events WHERE changed_by = 'from_the_future_2'");
     expect(await verifyAudit(db.app)).toEqual([]);
   });
+
+  it("says a lasting problem once every ten minutes, though the rolling check finds it only when its slice comes round", async () => {
+    // A log larger than one slice of the rolling check.
+    await db.app.query(
+      "INSERT INTO app.switch_events (name, is_on, changed_by, at) SELECT 'payouts_paused', false, 'bulk_' || n, now() FROM generate_series(1, 700) n",
+    );
+    await sealAll();
+    const target = (await db.app.query("SELECT row_id FROM audit.seals WHERE source = 'app.switch_events' ORDER BY id LIMIT 1 OFFSET 5")).rows[0]
+      ?.row_id as string;
+    const before = (await db.owner.query("SELECT changed_by FROM app.switch_events WHERE id = $1", [target])).rows[0]?.changed_by as string;
+    await unguarded("UPDATE app.switch_events SET changed_by = 'lasting' WHERE id = $1", [target]);
+    const said: string[] = [];
+    const watch = newAuditWatch();
+    for (let second = 0; second < 60; second += 1)
+      await watchAudit(db.app, watch, second * 1_000, { sealed: () => {}, problem: (error) => said.push(error.message) });
+    expect(said.filter((m) => m.includes(target))).toHaveLength(1);
+    await unguarded("UPDATE app.switch_events SET changed_by = $2 WHERE id = $1", [target, before]);
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
+
+  it("keeps saying so when the newest records are cut off with their seals and the head wound back", async () => {
+    await record(db.app, "staff_tail");
+    await sealAll();
+    for (let round = 0; round < 5; round += 1) await checkAudit(db.app);
+    const last = (await db.owner.query("SELECT to_jsonb(x) AS r, row_id, prev_hash FROM audit.seals x ORDER BY id DESC LIMIT 1")).rows[0] as {
+      r: unknown;
+      row_id: string;
+      prev_hash: string;
+    };
+    const saved = (await db.owner.query("SELECT to_jsonb(s) AS r FROM app.switch_events s WHERE id = $1", [last.row_id])).rows[0]?.r;
+    const head = await auditHead(db.app);
+    await unguarded("DELETE FROM audit.seals WHERE row_id = $1", [last.row_id]);
+    await unguarded("DELETE FROM app.switch_events WHERE id = $1", [last.row_id]);
+    await unguarded("UPDATE audit.head SET hash = $1, seals = seals - 1", [last.prev_hash]);
+    for (let round = 0; round < 3; round += 1) expect((await checkAudit(db.app)).some((p) => p.includes("already checked, is gone or changed"))).toBe(true);
+    await unguarded("INSERT INTO app.switch_events SELECT * FROM jsonb_populate_record(NULL::app.switch_events, $1)", [saved]);
+    await unguarded(
+      "INSERT INTO audit.seals (id, source, row_id, row_xid, row_hash, prev_hash, hash, sealed_at, layout) OVERRIDING SYSTEM VALUE SELECT id, source, row_id, row_xid, row_hash, prev_hash, hash, sealed_at, layout FROM jsonb_populate_record(NULL::audit.seals, $1)",
+      [last.r],
+    );
+    await unguarded("UPDATE audit.head SET hash = $1, seals = $2", [head.hash, head.seals]);
+    expect((await checkAudit(db.app)).some((p) => p.includes("already checked"))).toBe(false);
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
+
+  it("ends each rolling cycle where it was when it began, however fast seals arrive", async () => {
+    for (let round = 0; round < 10; round += 1) await checkAudit(db.app);
+    const start = (await db.owner.query("SELECT rehash_id, rehash_end FROM audit.checkpoint")).rows[0] as { rehash_id: string; rehash_end: string };
+    await db.app.query(
+      "INSERT INTO app.switch_events (name, is_on, changed_by, at) SELECT 'payouts_paused', false, 'more_' || n, now() FROM generate_series(1, 400) n",
+    );
+    await sealAll();
+    await checkAudit(db.app);
+    const after = (await db.owner.query("SELECT rehash_id, rehash_end FROM audit.checkpoint")).rows[0] as { rehash_id: string; rehash_end: string };
+    // The cycle under way keeps its end; a new cycle takes the top as its end.
+    if (Number(start.rehash_id) > 0 && Number(after.rehash_id) > 0) expect(after.rehash_end).toBe(start.rehash_end);
+    const top = (await db.app.query("SELECT max(id) AS m FROM audit.seals")).rows[0]?.m as string;
+    expect(Number(after.rehash_end)).toBeLessThanOrEqual(Number(top));
+    let wrapped = false;
+    for (let round = 0; round < 50 && !wrapped; round += 1) {
+      await checkAudit(db.app);
+      wrapped = Number((await db.owner.query("SELECT rehash_id FROM audit.checkpoint")).rows[0]?.rehash_id) === 0;
+    }
+    expect(wrapped).toBe(true);
+  });
+
+  it("names every problem, twenty at a time, and none twice", async () => {
+    const ids = (await db.app.query("SELECT row_id FROM audit.seals WHERE source = 'app.switch_events' ORDER BY id LIMIT 25")).rows.map(
+      (r) => r.row_id as string,
+    );
+    const saved = (await db.owner.query("SELECT id, changed_by FROM app.switch_events WHERE id = ANY($1)", [ids])).rows as { id: string; changed_by: string }[];
+    await unguarded("UPDATE app.switch_events SET changed_by = changed_by || '_x' WHERE id = ANY($1)", [ids]);
+    const said: string[] = [];
+    const watch = newAuditWatch();
+    for (let second = 0; second < 200 && !ids.every((id) => said.some((m) => m.includes(id))); second += 1)
+      await watchAudit(db.app, watch, second * 1_000, { sealed: () => {}, problem: (error) => said.push(error.message) });
+    expect(ids.every((id) => said.some((m) => m.includes(id)))).toBe(true);
+    for (const id of ids) expect(said.join(" ").split(`${id} was changed`).length - 1).toBe(1);
+    for (const row of saved) await unguarded("UPDATE app.switch_events SET changed_by = $2 WHERE id = $1", [row.id, row.changed_by]);
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
 });
