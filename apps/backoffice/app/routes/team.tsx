@@ -4,7 +4,7 @@ import { api } from "../lib/api.server.js";
 import { config } from "../lib/config.server.js";
 import { when } from "../lib/format.js";
 import { requireSameOrigin, requireStaff } from "../lib/session.server.js";
-import { isRole, may, ROLE_LABEL, ROLES, type Role } from "../lib/staff.js";
+import { inviteLink, isRole, may, ROLE_LABEL, ROLES, type Role } from "../lib/staff.js";
 import { Back, Outcome, Section, Table } from "../ui.js";
 
 /**
@@ -83,7 +83,7 @@ export async function action({ request }: { request: Request }) {
       return once({ done: "This was already put forward. Its link is shown only once: if it was lost, withdraw the change and put it forward again." });
     return once({
       done: "Put forward. It waits for a second person to approve it.",
-      link: `${config().publicUrl}/enrol?invite=${encodeURIComponent(made.value.invite)}`,
+      link: inviteLink(config().publicUrl, made.value.invite),
     });
   }
   const call: Record<string, () => ReturnType<typeof api>> = {

@@ -213,8 +213,8 @@ describe("the invite command on the server", () => {
     const lines: string[] = [];
     expect(await inviteCommand(["--name", "Almaz Bekele", "--role", "administrator"], env(), (line) => lines.push(line))).toBe(0);
     expect(lines[0]).toBe("Invited Almaz Bekele as administrator. This link works once, for 24 hours:");
-    const invite = new URL(lines[1] ?? "").searchParams.get("invite") ?? "";
-    expect(lines[1]).toMatch(/^http:\/\/localhost:5174\/enrol\?invite=/);
+    const invite = new URLSearchParams(new URL(lines[1] ?? "").hash.slice(1)).get("invite") ?? "";
+    expect(lines[1]).toMatch(/^http:\/\/localhost:5174\/enrol#invite=[A-Za-z0-9_-]{43}$/);
     clock.now = Date.now();
     expect(value(await enrolOptions(context(), { invite }))).toMatchObject({ name: "Almaz Bekele", role: "administrator" });
   });

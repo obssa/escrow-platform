@@ -18,6 +18,7 @@ export async function action({ request }: { request: Request }): Promise<Answer>
       "POST",
       "/v1/staff-auth/options",
       null,
+      { from: request },
     );
     return options.ok ? options.value : { error: options.problem.title };
   }
@@ -29,6 +30,7 @@ export async function action({ request }: { request: Request }): Promise<Answer>
   }
   const signedIn = await api<{ readonly session: string }>("POST", "/v1/staff-auth/sign-in", null, {
     body: { challengeId: String(form.get("challengeId") ?? ""), response },
+    from: request,
   });
   if (!signedIn.ok) return { error: signedIn.problem.title };
   return signInWithSession(request, signedIn.value.session, safeBack(new URL(request.url).searchParams.get("back")));

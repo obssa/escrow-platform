@@ -47,6 +47,11 @@ const schema = z.object({
     .default("http://localhost:5174"),
   /** The secret the web app shows when it names the person's address for the sign-in limits. Optional. */
   API_CLIENT_SECRET: z.string().min(32, "must be at least 32 characters").optional(),
+  /**
+   * The secret the back office shows the API (review of #74). Set, staff sign-in and staff routes answer only callers
+   * showing it; live mode will require it. It must differ from API_CLIENT_SECRET: the public web app never holds it.
+   */
+  STAFF_CLIENT_SECRET: z.string().min(32, "must be at least 32 characters").optional(),
   /** Addresses of proxies whose X-Forwarded-For is believed (a reverse proxy, a load balancer), comma-separated. */
   TRUST_PROXY: z
     .string()
@@ -67,6 +72,7 @@ export interface Config {
   readonly accountsSecretPrevious: string | null;
   readonly trustProxy: readonly string[];
   readonly apiClientSecret: string | null;
+  readonly staffClientSecret: string | null;
   readonly passkeyOrigin: string;
   readonly staffPasskeyOrigin: string;
 }
@@ -75,6 +81,12 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
   const parsed = schema.safeParse(env);
   if (!parsed.success) return err(parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`));
   const value = parsed.data;
+  const clash: string[] = [];
+  if (value.STAFF_CLIENT_SECRET !== undefined && value.STAFF_CLIENT_SECRET === value.API_CLIENT_SECRET)
+    clash.push("STAFF_CLIENT_SECRET: must differ from API_CLIENT_SECRET, which the public web app holds");
+  // A staff passkey must never be usable on the web app, nor a customer's on the back office (review of #74).
+  if (value.STAFF_PASSKEY_ORIGIN === value.PASSKEY_ORIGIN) clash.push("STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN");
+  if (clash.length > 0) return err(clash);
   // Real money needs real sign-in and a real payment provider. Neither exists yet, so live mode cannot be started at all.
   if (value.MODE !== "test") return err(["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."]);
   return ok({
@@ -90,6 +102,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     accountsSecretPrevious: value.ACCOUNTS_SECRET_PREVIOUS ?? null,
     trustProxy: value.TRUST_PROXY === undefined ? [] : value.TRUST_PROXY.split(","),
     apiClientSecret: value.API_CLIENT_SECRET ?? null,
+    staffClientSecret: value.STAFF_CLIENT_SECRET ?? null,
     passkeyOrigin: value.PASSKEY_ORIGIN,
     staffPasskeyOrigin: value.STAFF_PASSKEY_ORIGIN,
   });

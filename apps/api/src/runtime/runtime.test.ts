@@ -34,6 +34,7 @@ describe("configuration", () => {
         accountsSecretPrevious: null,
         trustProxy: [],
         apiClientSecret: null,
+        staffClientSecret: null,
         passkeyOrigin: "http://localhost:5173",
         staffPasskeyOrigin: "http://localhost:5174",
       },
@@ -54,6 +55,7 @@ describe("configuration", () => {
       ACCOUNTS_SECRET_PREVIOUS: `${secret}-before`,
       TRUST_PROXY: "10.0.0.0/8,127.0.0.1",
       API_CLIENT_SECRET: `${secret}-client`,
+      STAFF_CLIENT_SECRET: `${secret}-office`,
       PASSKEY_ORIGIN: "https://app.example.et",
       STAFF_PASSKEY_ORIGIN: "https://office.example.et",
     });
@@ -72,6 +74,7 @@ describe("configuration", () => {
         accountsSecretPrevious: `${secret}-before`,
         trustProxy: ["10.0.0.0/8", "127.0.0.1"],
         apiClientSecret: `${secret}-client`,
+        staffClientSecret: `${secret}-office`,
         passkeyOrigin: "https://app.example.et",
         staffPasskeyOrigin: "https://office.example.et",
       },
@@ -93,6 +96,16 @@ describe("configuration", () => {
       expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, STAFF_PASSKEY_ORIGIN: bad })[0], bad).toContain(
         "STAFF_PASSKEY_ORIGIN",
       );
+    // The back office's secret: long, and never the one the public web app holds; staff and customer passkeys apart.
+    const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret };
+    expect(problems({ ...base, STAFF_CLIENT_SECRET: "short" })[0]).toContain("STAFF_CLIENT_SECRET");
+    expect(problems({ ...base, STAFF_CLIENT_SECRET: "s".repeat(32), API_CLIENT_SECRET: "s".repeat(32) })).toEqual([
+      "STAFF_CLIENT_SECRET: must differ from API_CLIENT_SECRET, which the public web app holds",
+    ]);
+    expect(problems({ ...base, PASSKEY_ORIGIN: "https://app.example.et", STAFF_PASSKEY_ORIGIN: "https://app.example.et" })).toEqual([
+      "STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN",
+    ]);
+    expect(problems({ ...base, STAFF_CLIENT_SECRET: "s".repeat(32), API_CLIENT_SECRET: "w".repeat(32) })).toEqual([]);
     expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: "short" })).toEqual([
       "ACCOUNTS_SECRET: must be at least 32 characters",
     ]);
@@ -337,6 +350,7 @@ describe("the running service in test mode", () => {
       accountsSecretPrevious: null,
       trustProxy: [],
       apiClientSecret: null,
+      staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
     };
@@ -461,6 +475,7 @@ describe("the running service in test mode", () => {
       accountsSecretPrevious: null,
       trustProxy: [],
       apiClientSecret: null,
+      staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
     };
@@ -525,6 +540,7 @@ describe("the running service in test mode", () => {
       accountsSecretPrevious: null,
       trustProxy: [],
       apiClientSecret: null,
+      staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
     };

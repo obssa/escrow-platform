@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { config } from "./config.server.js";
 import { bearerOf, type StaffSession } from "./session.server.js";
 
@@ -17,9 +18,16 @@ export async function api<T>(
   method: "GET" | "POST" | "PUT",
   path: string,
   staff: StaffSession | null,
-  options: { readonly body?: unknown; readonly idempotencyKey?: string; readonly bearer?: string } = {},
+  options: { readonly body?: unknown; readonly idempotencyKey?: string; readonly bearer?: string; readonly from?: Request } = {},
 ): Promise<ApiResult<T>> {
   const headers: Record<string, string> = { accept: "application/json" };
+  // This app proves itself to the API, and names the staff member's address for the limits on signing in.
+  const settings = config();
+  if (settings.staffClientSecret !== null) {
+    headers["x-escrow-office"] = settings.staffClientSecret;
+    const address = options.from === undefined ? null : addressOf(options.from, settings.trustForwardedFor);
+    if (address !== null) headers["x-client-address"] = address;
+  }
   // A staff member signed in with a passkey sends their API session; the test-mode sign-in, the header the API believes
   // in test mode only; signing in sends neither.
   const bearer = options.bearer ?? (staff === null ? null : bearerOf(staff));
@@ -47,4 +55,15 @@ export async function api<T>(
     return { ok: false, problem: { status: response.status, code, title } };
   }
   return { ok: false, problem: { status: response.status, code: "UNEXPECTED", title: "Something went wrong. Try again." } };
+}
+
+/**
+ * The staff member's address: the last X-Forwarded-For entry, which the proxy in front of this app adds, and only when
+ * TRUST_FORWARDED_FOR says there is one. Anything that is not an address is never named: the API then counts this
+ * app's own address.
+ */
+export function addressOf(request: Request, trust: boolean): string | null {
+  if (!trust) return null;
+  const last = (request.headers.get("x-forwarded-for") ?? "").split(",").at(-1)?.trim() ?? "";
+  return isIP(last) === 0 ? null : last;
 }

@@ -212,3 +212,17 @@ export function decidingText(point: unknown, term: unknown): string {
 export function reasonText(code: unknown): string {
   return DECISION_REASONS.find((reason) => reason.value === code)?.label ?? (typeof code === "string" ? code : "—");
 }
+
+/**
+ * A staff invitation's link. The invitation goes in the fragment, after "#", which browsers never send to a server, so
+ * it is in no request line and no access log (review of #74). The command on the server prints the same form.
+ */
+export function inviteLink(publicUrl: string, invite: string): string {
+  return `${publicUrl}/enrol#invite=${encodeURIComponent(invite)}`;
+}
+
+/** The invitation in a link's fragment ("#invite=…"), or null when there is none in the expected form. */
+export function inviteFromHash(hash: string): string | null {
+  const found = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash).get("invite");
+  return found !== null && /^[A-Za-z0-9_-]{20,100}$/.test(found) ? found : null;
+}
