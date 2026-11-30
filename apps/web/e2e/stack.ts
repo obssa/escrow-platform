@@ -5,13 +5,15 @@ import pg from "pg";
 
 /**
  * Starts the whole system for the browser tests, the same way it runs in the sandbox:
- * PostgreSQL in Docker, the API with its worker (test mode, simulated provider), and the web server.
+ * PostgreSQL in Docker, the API with its worker (test mode, simulated provider), the web server and the back office.
  */
 
 export const API_PORT = 18_080;
 export const WEB_PORT = 13_000;
 export const API_URL = `http://127.0.0.1:${API_PORT}`;
 export const WEB_URL = `http://127.0.0.1:${WEB_PORT}`;
+export const BACKOFFICE_PORT = 13_100;
+export const BACKOFFICE_URL = `http://127.0.0.1:${BACKOFFICE_PORT}`;
 
 const root = (path: string): string => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 
@@ -37,6 +39,7 @@ function start(name: string, args: readonly string[], cwd: string, env: Record<s
 
 export default async function setup(): Promise<() => Promise<void>> {
   execSync("corepack pnpm build", { cwd: root("apps/web"), stdio: "pipe", env: { ...process.env, SESSION_SECRET: "b".repeat(32) } });
+  execSync("corepack pnpm build", { cwd: root("apps/backoffice"), stdio: "pipe", env: { ...process.env, SESSION_SECRET: "b".repeat(32) } });
 
   const container: StartedPostgreSqlContainer = await new PostgreSqlContainer("postgres:18.7-alpine").start();
   const owner = container.getConnectionUri();
@@ -68,7 +71,22 @@ export default async function setup(): Promise<() => Promise<void>> {
   });
   await waitFor(WEB_URL, web, "web");
 
+  const backoffice = start(
+    "backoffice",
+    [root("apps/backoffice/node_modules/@react-router/serve/bin.cjs"), "./build/server/index.js"],
+    root("apps/backoffice"),
+    {
+      PORT: String(BACKOFFICE_PORT),
+      HOST: "127.0.0.1",
+      API_URL,
+      SESSION_SECRET: "s".repeat(32),
+      NODE_ENV: "production",
+    },
+  );
+  await waitFor(`${BACKOFFICE_URL}/sign-in`, backoffice, "backoffice");
+
   return async () => {
+    backoffice.kill();
     web.kill();
     api.kill();
     await container.stop();

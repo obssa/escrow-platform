@@ -1,0 +1,62 @@
+import { type Browser, expect, type Page, test } from "@playwright/test";
+import { confirmAndAccept, name, personIn, proposeAsSeller } from "./helpers.js";
+import { API_URL, BACKOFFICE_URL } from "./stack.js";
+
+/** The back office in a real browser: staff sign in by role and work through the queue (R2 step 8). */
+
+async function staffIn(browser: Browser, staffId: string, role: string): Promise<Page> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(`${BACKOFFICE_URL}/`);
+  await expect(page).toHaveURL(/\/sign-in/);
+  await page.getByLabel("Your name").fill(staffId);
+  await page.getByLabel("Your role").selectOption({ value: role });
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
+  return page;
+}
+
+test("staff sign in by name and role; a bad name is refused", async ({ browser }) => {
+  const page = await (await browser.newContext()).newPage();
+  await page.goto(`${BACKOFFICE_URL}/sign-in`);
+  await page.getByLabel("Your name").fill("not a name!");
+  await page.getByLabel("Your role").selectOption({ value: "finance" });
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("alert")).toContainText("Enter a name");
+  const finance = await staffIn(browser, name("finance"), "finance");
+  await expect(finance.getByText("Finance ·")).toBeVisible();
+});
+
+test("money that could not be used reaches finance's queue, and is marked handled with a note", async ({ browser, request }) => {
+  // A deal is agreed, and the buyer pays the wrong amount: the money is owed back, and finance is told.
+  const buyerName = name("buyer");
+  const seller = await personIn(browser, name("seller"));
+  const deal = await proposeAsSeller(seller, buyerName, "20,000", "Sent by courier or post");
+  const buyer = await personIn(browser, buyerName);
+  await buyer.goto(deal);
+  await confirmAndAccept(buyer);
+  const dealId = deal.split("/").pop() ?? "";
+  const payment = await (await request.post(`${API_URL}/v1/deals/${dealId}/payments`, { headers: { "x-test-user": buyerName } })).json();
+  const paid = await request.post(`${API_URL}/v1/test/payments/${payment.paymentId}/pay-amount`, {
+    headers: { "x-test-user": buyerName, "content-type": "application/json" },
+    data: { amount: { amount: "100", currency: "ETB" } },
+  });
+  expect(paid.status()).toBe(200);
+
+  const finance = await staffIn(browser, name("finance"), "finance");
+  const item = finance.locator("[data-topic='payment.unmatched']").filter({ hasText: dealId });
+  await expect(async () => {
+    await finance.reload();
+    await expect(item).toHaveCount(1, { timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+  await expect(item.getByRole("heading", { name: "Money that could not be used" })).toBeVisible();
+
+  // Support does not handle money: the item is not in its queue.
+  const support = await staffIn(browser, name("support"), "support");
+  await expect(support.locator("[data-topic='payment.unmatched']").filter({ hasText: dealId })).toHaveCount(0);
+
+  await item.getByLabel("What you did").fill("Checked: the return is on its way.");
+  await item.getByRole("button", { name: "Mark handled" }).click();
+  await expect(finance.getByRole("status")).toHaveText("Marked handled.");
+  await expect(finance.locator("[data-topic='payment.unmatched']").filter({ hasText: dealId })).toHaveCount(0);
+});

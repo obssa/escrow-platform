@@ -6,6 +6,16 @@ import "./styles/backoffice.css";
 import { currentStaff } from "./lib/session.server.js";
 import { ROLE_LABEL } from "./lib/staff.js";
 
+/** A small icon drawn inline, so no extra request is needed. */
+export function links() {
+  return [
+    {
+      rel: "icon",
+      href: "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%230f1b2d%22/%3E%3Cpath d=%22M9 16h14%22 stroke=%22%234fd1b8%22 stroke-width=%224%22 stroke-linecap=%22round%22/%3E%3C/svg%3E",
+    },
+  ];
+}
+
 export async function loader({ request }: { request: Request }) {
   return { staff: await currentStaff(request) };
 }

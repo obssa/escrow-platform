@@ -24,6 +24,9 @@ spikes/frontend-*/src/routeTree.gen.ts
 # Web app: generated route types and build output
 apps/web/.react-router/
 apps/web/build/
+# Back office: generated route types and build output
+apps/backoffice/.react-router/
+apps/backoffice/build/
 apps/web/test-results/
 apps/web/playwright-report/
 

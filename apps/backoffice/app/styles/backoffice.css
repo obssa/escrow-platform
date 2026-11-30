@@ -1,0 +1,37 @@
+/*
+  Styles for the back office, on top of the web app's (apps/web/app/styles/app.css). Every value comes from the design
+  tokens (prototype/styles/tokens.css, docs/05). Staff work on wide screens and phones alike: one column, wider.
+*/
+
+.backoffice main.wide {
+  max-width: var(--wide);
+}
+
+.queue {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-4);
+}
+
+.queue-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.queue-head > h2 {
+  margin: 0;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.handled {
+  margin-top: var(--space-3);
+}
