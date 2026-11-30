@@ -46,10 +46,13 @@ function codeValue(inviteHash: string, code: string): string {
 }
 
 /** How many open links still need the previous accounts key for their code: it may be dropped only at zero. */
-export async function linksOnOtherKeys(ctx: Pick<AccountContext, "pool" | "secrets">): Promise<number> {
+export async function linksOnOtherKeys(ctx: Pick<AccountContext, "pool" | "mode" | "secrets">): Promise<number> {
+  // Only links of this mode, for people still on the staff, that a key can open (review of #80).
   const found = await ctx.pool.query(
-    "SELECT count(*)::int AS n FROM app.staff_invites WHERE code_hash IS NOT NULL AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now() AND code_key IS DISTINCT FROM $1",
-    [keyFingerprint(ctx.secrets.accounts)],
+    `SELECT count(*)::int AS n FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
+      WHERE s.mode = $2 AND s.disabled_at IS NULL AND i.code_hash IS NOT NULL AND i.code_key IS NOT NULL
+        AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > now() AND i.code_key <> $1`,
+    [keyFingerprint(ctx.secrets.accounts), ctx.mode],
   );
   return (found.rows[0] as { n: number }).n;
 }
@@ -138,6 +141,7 @@ type InviteRow = {
   name: string;
   role: StaffRole;
   token_hash: string;
+  change_id: string | null;
   code_hash: string | null;
   code_key: string | null;
   wrong_codes: number;
@@ -147,7 +151,7 @@ type InviteRow = {
 async function openInvite(db: Queryable, ctx: AccountContext, inviteToken: string, lock: boolean): Promise<InviteRow | null> {
   if (inviteToken.length < 20 || inviteToken.length > 100) return null;
   const found = await db.query(
-    `SELECT i.id, i.staff_id, s.name, s.role, i.token_hash, i.code_hash, i.code_key, i.wrong_codes FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
+    `SELECT i.id, i.staff_id, s.name, s.role, i.token_hash, i.change_id, i.code_hash, i.code_key, i.wrong_codes FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
       WHERE i.token_hash = $1 AND s.mode = $2 AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > ${TS(3)} AND s.disabled_at IS NULL${lock ? " FOR UPDATE OF i" : ""}`,
     [sha256(inviteToken), ctx.mode, ctx.now()],
   );
@@ -230,15 +234,16 @@ async function checkCode(tx: Queryable, ctx: AccountContext, invite: InviteRow, 
   // A code made with a key no longer configured can be checked by none: the link is no longer valid, and nothing is
   // counted as a wrong try (review of #79).
   const configured = [ctx.secrets.accounts, ...(ctx.secrets.accountsPrevious === undefined ? [] : [ctx.secrets.accountsPrevious])].map(keyFingerprint);
-  if (invite.code_key !== null && !configured.includes(invite.code_key)) return { code: "INVITE_INVALID" };
+  // A code with no key recorded was made before codes were bound to their link: no key can check it (review of #80).
+  if (invite.code_key === null || !configured.includes(invite.code_key)) return { code: "INVITE_INVALID" };
   if (code === undefined || plainCode(code) === "") return { code: "CODE_NEEDED" };
   if (matchesSecretHash(ctx, "staff-code", codeValue(invite.token_hash, code), invite.code_hash)) return null;
   const wrong = invite.wrong_codes + 1;
   await tx.query("UPDATE app.staff_invites SET wrong_codes = $2 WHERE id = $1", [invite.id, wrong]);
-  await record(tx, ctx, invite.staff_id, "code_wrong");
+  await recordFor(tx, ctx, invite.staff_id, "code_wrong", invite.change_id);
   if (wrong < CODE_TRIES) return { code: "CODE_WRONG" };
   await tx.query(`UPDATE app.staff_invites SET revoked_at = ${TS(2)} WHERE id = $1`, [invite.id, ctx.now()]);
-  await record(tx, ctx, invite.staff_id, "invite_revoked");
+  await recordFor(tx, ctx, invite.staff_id, "invite_revoked", invite.change_id);
   return { code: "INVITE_INVALID" };
 }
 

@@ -102,13 +102,16 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   report.info("listening", { url, mode: config.mode });
   // While a previous accounts key is kept, say how many PINs still need it: it may be dropped only at zero.
   if (config.accountsSecretPrevious !== null)
-    try {
-      report.info("pins_on_previous_key", { count: await pinsOnOtherKeys(ctx) });
-      report.info("staff_links_on_previous_key", { count: await linksOnOtherKeys(ctx) });
-    } catch (error) {
-      // Only a report: the service is already running, and stays so.
-      report.error("pins_on_previous_key", error);
-    }
+    // Only reports: the service is already running, and stays so, whichever fails.
+    for (const [name, count] of [
+      ["pins_on_previous_key", () => pinsOnOtherKeys(ctx)],
+      ["staff_links_on_previous_key", () => linksOnOtherKeys(ctx)],
+    ] as const)
+      try {
+        report.info(name, { count: await count() });
+      } catch (error) {
+        report.error(name, error);
+      }
 
   return {
     url,
