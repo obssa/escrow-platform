@@ -732,11 +732,22 @@ const HOUR_MS = 3_600_000;
  * X-Client-Address; when it does not know the address it names none, and the API leaves the count to the web app,
  * which limits by address itself, instead of counting all its users as one. Without the secret, nothing is skipped.
  */
-function callerAddress(request: FastifyRequest, headers: RequestHeaders, webClient: string | undefined): string | null {
-  // Compared as digests: always 32 bytes, so nothing about the secret's length shows and no input can throw.
-  const digest = (value: string) => createHash("sha256").update(value).digest();
-  const fromWebApp = webClient !== undefined && timingSafeEqual(digest(headers["x-escrow-client"] ?? ""), digest(webClient));
-  if (fromWebApp) return plainAddress(headers["x-client-address"] ?? "");
+let mismatchReported = false;
+
+function callerAddress(request: FastifyRequest, headers: RequestHeaders, webClient: string | undefined, report: (error: unknown) => void): string | null {
+  const presented = headers["x-escrow-client"];
+  if (presented !== undefined) {
+    // Compared as digests: always 32 bytes, so nothing about the secret's length shows and no input can throw.
+    const digest = (value: string) => createHash("sha256").update(value).digest();
+    if (webClient !== undefined && timingSafeEqual(digest(presented), digest(webClient))) return plainAddress(headers["x-client-address"] ?? "");
+    // A secret that does not match (or none set here) is a set-up mistake, never quietly one shared limit: the request is
+    // refused, and the first such refusal is reported, so the mistake shows at the first sign-in.
+    if (!mismatchReported) {
+      mismatchReported = true;
+      report(new Error("API_CLIENT_SECRET: a caller sent a client secret this API does not accept; set the same value in the web app and the API"));
+    }
+    throw new Refusal("MISCONFIGURED");
+  }
   // A proxy's entry may carry a port ("203.0.113.9:51234"): without the port, or else the socket's own address.
   return plainAddress(request.ip) ?? plainAddress(request.socket.remoteAddress ?? "") ?? "unknown";
 }
@@ -753,7 +764,14 @@ function sessionOf(call: Call): SessionInfo {
 }
 const NO_STAFF: Staff = { staffId: "", role: "support" };
 
-async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, request: FastifyRequest, webClient: string | undefined): Promise<Call> {
+async function callFor(
+  route: Route,
+  ctx: ServerContext,
+  auth: Authenticator,
+  request: FastifyRequest,
+  webClient: string | undefined,
+  report: (error: unknown) => void,
+): Promise<Call> {
   const headers = headersOf(request);
   let actor = NOBODY;
   let staff = NO_STAFF;
@@ -790,7 +808,7 @@ async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, re
     idempotencyKey,
     actor,
     staff,
-    address: callerAddress(request, headers, webClient),
+    address: callerAddress(request, headers, webClient, report),
   };
 }
 
@@ -919,7 +937,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       method: route.method,
       url: route.path,
       handler: async (request, reply) => {
-        const response = await route.handle(await callFor(route, ctx, auth, request, options.webClientSecret));
+        const response = await route.handle(await callFor(route, ctx, auth, request, options.webClientSecret, (error) => options.onError?.(error)));
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
         return reply.code(response.status).send(response.body);
       },
