@@ -66,7 +66,7 @@ export interface AuditWatch {
   oldestSince: number | null;
   /**
    * Each problem: when it was last said, and last seen. A new one is said at once, a lasting one every ten minutes; one
-   * not seen for an hour is forgotten (the rolling check finds a problem only when its slice comes round, so a problem
+   * not seen for a day is forgotten (the rolling check finds a problem only when its slice comes round, so a problem
    * missing from one round has not gone away: reviews of #91 and #92).
    */
   reported: Map<string, { said: number | null; seen: number }>;
@@ -74,8 +74,11 @@ export interface AuditWatch {
 
 export const newAuditWatch = (): AuditWatch => ({ oldest: null, oldestSince: null, reported: new Map() });
 
+/** At most this many problems are remembered. */
+export const AUDIT_MEMORY = 5_000;
+
 /** A problem not seen for this long is forgotten: seen again after that, it is new. */
-export const AUDIT_FORGET_MS = 60 * 60_000;
+export const AUDIT_FORGET_MS = 24 * 60 * 60_000;
 
 /** A record waiting this long to be sealed raises the alarm; a lasting problem is said again this often. */
 export const AUDIT_STALL_MS = 10 * 60_000;
@@ -127,22 +130,30 @@ export async function watchAudit(
   // A problem not said before is said at once; one said before, again every ten minutes. Each is named, twenty at a
   // time; those left are said next round. How long a record has waited changes every minute, so that one is known by
   // its kind, not its words.
-  const key = (problem: string) => (problem.startsWith("a record has waited") ? "a record has waited" : problem);
+  // Problems whose words carry a number that changes are known by their kind. The memory is capped, so a mass of
+  // problems cannot fill the worker (review of #93).
+  const key = (problem: string) =>
+    problem.startsWith("a record has waited") ? "a record has waited" : /^\d+ records are stamped beyond/.test(problem) ? "stamped beyond" : problem;
   const unique = [...new Map(problems.map((problem) => [key(problem), problem])).values()];
   for (const problem of unique) {
     const known = watch.reported.get(key(problem));
     watch.reported.set(key(problem), { said: known?.said ?? null, seen: now });
   }
   for (const [known, state] of [...watch.reported]) if (now - state.seen > AUDIT_FORGET_MS) watch.reported.delete(known);
+  // Never said first, then those said longest ago: every problem is named in turn, also when a slice comes round only
+  // once a cycle (review of #93).
   const due = unique.filter((problem) => {
     const said = watch.reported.get(key(problem))?.said ?? null;
     return said === null || now - said >= AUDIT_STALL_MS;
   });
   if (due.length === 0) return;
+  due.sort((a, b) => (watch.reported.get(key(a))?.said ?? -1) - (watch.reported.get(key(b))?.said ?? -1));
+  if (watch.reported.size > AUDIT_MEMORY)
+    for (const known of [...watch.reported.keys()].slice(0, watch.reported.size - AUDIT_MEMORY)) watch.reported.delete(known);
   const named = due.slice(0, 20);
   for (const problem of named) {
     const state = watch.reported.get(key(problem));
     if (state !== undefined) state.said = now;
   }
-  tell.problem(new Error(`audit log: ${named.join("; ")}${due.length > named.length ? `; and ${due.length - named.length} more, said next` : ""}`));
+  tell.problem(new Error(`audit log: ${named.join("; ")}${due.length > named.length ? `; and ${due.length - named.length} more` : ""}`));
 }

@@ -397,4 +397,29 @@ describe("the audit log", { timeout: 120_000 }, () => {
     for (const row of saved) await unguarded("UPDATE app.switch_events SET changed_by = $2 WHERE id = $1", [row.id, row.changed_by]);
     expect(await verifyAudit(db.app)).toEqual([]);
   });
+
+  it("follows new seals faster than they are made: after a burst, one round checks them all", async () => {
+    await db.app.query(
+      "INSERT INTO app.switch_events (name, is_on, changed_by, at) SELECT 'payouts_paused', false, 'burst_' || n, now() FROM generate_series(1, 1500) n",
+    );
+    await sealAll();
+    await checkAudit(db.app);
+    const lag = (await db.owner.query("SELECT (SELECT max(id) FROM audit.seals) - chain_id AS lag FROM audit.checkpoint")).rows[0]?.lag as string;
+    expect(Number(lag)).toBe(0);
+  });
+
+  it("names every problem in turn, also when its slice comes round only once a cycle", async () => {
+    const ids = (await db.app.query("SELECT row_id FROM audit.seals WHERE source = 'app.switch_events' ORDER BY id LIMIT 25")).rows.map(
+      (r) => r.row_id as string,
+    );
+    const saved = (await db.owner.query("SELECT id, changed_by FROM app.switch_events WHERE id = ANY($1)", [ids])).rows as { id: string; changed_by: string }[];
+    await unguarded("UPDATE app.switch_events SET changed_by = changed_by || '_y' WHERE id = ANY($1)", [ids]);
+    const said: string[] = [];
+    const watch = newAuditWatch();
+    for (let round = 0; round < 60 && !ids.every((id) => said.some((m) => m.includes(id))); round += 1)
+      await watchAudit(db.app, watch, round * 10 * 60_000, { sealed: () => {}, problem: (error) => said.push(error.message) });
+    expect(ids.every((id) => said.some((m) => m.includes(id)))).toBe(true);
+    for (const row of saved) await unguarded("UPDATE app.switch_events SET changed_by = $2 WHERE id = $1", [row.id, row.changed_by]);
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
 });
