@@ -1,5 +1,5 @@
 import { config } from "./config.server.js";
-import type { StaffSession } from "./session.server.js";
+import { bearerOf, type StaffSession } from "./session.server.js";
 
 /** Calls to the escrow API as a staff member. The back office is a client like any other: no shortcut into the database. */
 
@@ -16,10 +16,15 @@ const UNAVAILABLE: Problem = { status: 503, code: "API_UNAVAILABLE", title: "The
 export async function api<T>(
   method: "GET" | "POST" | "PUT",
   path: string,
-  staff: StaffSession,
-  options: { readonly body?: unknown; readonly idempotencyKey?: string } = {},
+  staff: StaffSession | null,
+  options: { readonly body?: unknown; readonly idempotencyKey?: string; readonly bearer?: string } = {},
 ): Promise<ApiResult<T>> {
-  const headers: Record<string, string> = { accept: "application/json", "x-test-staff": `${staff.staffId}:${staff.role}` };
+  const headers: Record<string, string> = { accept: "application/json" };
+  // A staff member signed in with a passkey sends their API session; the test-mode sign-in, the header the API believes
+  // in test mode only; signing in sends neither.
+  const bearer = options.bearer ?? (staff === null ? null : bearerOf(staff));
+  if (bearer !== null) headers["authorization"] = `Bearer ${bearer}`;
+  else if (staff !== null) headers["x-test-staff"] = `${staff.staffId}:${staff.role}`;
   if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
   if (options.body !== undefined) headers["content-type"] = "application/json";
   let response: Response;

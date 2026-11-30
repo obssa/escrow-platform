@@ -35,6 +35,7 @@ describe("configuration", () => {
         trustProxy: [],
         apiClientSecret: null,
         passkeyOrigin: "http://localhost:5173",
+        staffPasskeyOrigin: "http://localhost:5174",
       },
     });
   });
@@ -54,6 +55,7 @@ describe("configuration", () => {
       TRUST_PROXY: "10.0.0.0/8,127.0.0.1",
       API_CLIENT_SECRET: `${secret}-client`,
       PASSKEY_ORIGIN: "https://app.example.et",
+      STAFF_PASSKEY_ORIGIN: "https://office.example.et",
     });
     expect(config).toEqual({
       ok: true,
@@ -71,6 +73,7 @@ describe("configuration", () => {
         trustProxy: ["10.0.0.0/8", "127.0.0.1"],
         apiClientSecret: `${secret}-client`,
         passkeyOrigin: "https://app.example.et",
+        staffPasskeyOrigin: "https://office.example.et",
       },
     });
   });
@@ -86,6 +89,10 @@ describe("configuration", () => {
     // Passkeys belong to a host name over https (http only for localhost), never an IP address.
     for (const bad of ["http://app.example.et", "https://127.0.0.1", "http://127.0.0.1:5173", "https://app.example.et/path"])
       expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PASSKEY_ORIGIN: bad })[0], bad).toContain("PASSKEY_ORIGIN");
+    for (const bad of ["http://office.example.et", "https://10.0.0.1"])
+      expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, STAFF_PASSKEY_ORIGIN: bad })[0], bad).toContain(
+        "STAFF_PASSKEY_ORIGIN",
+      );
     expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: "short" })).toEqual([
       "ACCOUNTS_SECRET: must be at least 32 characters",
     ]);
@@ -331,6 +338,7 @@ describe("the running service in test mode", () => {
       trustProxy: [],
       apiClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
     };
     running = await start(config, reporter);
   });
@@ -454,6 +462,7 @@ describe("the running service in test mode", () => {
       trustProxy: [],
       apiClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
     };
     const seen = new Set<string>();
     const service = await start(config, { info: () => {}, error: (where) => void seen.add(where) });
@@ -517,6 +526,7 @@ describe("the running service in test mode", () => {
       trustProxy: [],
       apiClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
     };
     const events: string[] = [];
     const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });

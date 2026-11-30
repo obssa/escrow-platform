@@ -1,0 +1,295 @@
+import { err, ok, type Result } from "@escrow/domain";
+import type { Queryable } from "@escrow/ledger";
+import {
+  type AuthenticationResponseJSON,
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
+  type PublicKeyCredentialCreationOptionsJSON,
+  type PublicKeyCredentialRequestOptionsJSON,
+  type RegistrationResponseJSON,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+} from "@simplewebauthn/server";
+import { type AccountContext, settled, sha256, shortLocks, token } from "../accounts/account-flow.js";
+import { MS, TS, UUID } from "../deals/agreement-flow.js";
+import { STAFF_ROLES, type StaffRole } from "../http/auth.js";
+import { transact } from "../platform/db.js";
+
+/**
+ * Staff sign-in (docs/adr/0005-sign-in.md, section 4; docs/04: operators). Passkeys only, with the person verified on
+ * their device: no PIN, no SMS, no fallback. A staff member is invited with a one-time link (by the command on the
+ * server, or later by an administrator) and makes their passkey on it. Sessions are short: 30 minutes unused, 8 hours
+ * in all. The site for staff passkeys is the back office's own host.
+ */
+
+export const STAFF_LIMITS = { inviteHours: 24, challengeMinutes: 5, sessionIdleMinutes: 30, sessionMaxHours: 8 } as const;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+type StaffEvent = "invited" | "enrolled" | "signed_in" | "signed_out" | "passkey_refused";
+
+async function record(
+  tx: Queryable,
+  ctx: Pick<AccountContext, "mode" | "now">,
+  staffId: string | null,
+  event: StaffEvent,
+  by: string | null = null,
+): Promise<void> {
+  await tx.query(`INSERT INTO app.staff_events (mode, staff_id, event, by_staff, at) VALUES ($1, $2, $3, $4, ${TS(5)})`, [
+    ctx.mode,
+    staffId,
+    event,
+    by,
+    ctx.now(),
+  ]);
+}
+
+/* ---- Inviting ---- */
+
+/**
+ * Makes a staff member and a one-time invitation, valid 24 hours, to make their passkey. `by` is who invited them:
+ * a staff id, or "server" for the command run on the server (how the first administrator is made).
+ */
+export async function inviteStaff(
+  ctx: Pick<AccountContext, "pool" | "mode" | "now">,
+  input: { readonly name: string; readonly role: StaffRole; readonly by: string },
+): Promise<Result<{ readonly staffId: string; readonly invite: string }, { readonly code: "INVALID_REQUEST" }>> {
+  const name = input.name.trim();
+  if (name.length < 1 || name.length > 100 || !(STAFF_ROLES as readonly string[]).includes(input.role)) return err({ code: "INVALID_REQUEST" });
+  const invite = token();
+  return transact(ctx.pool, async (tx): Promise<Result<{ readonly staffId: string; readonly invite: string }, never>> => {
+    const now = ctx.now();
+    const made = await tx.query(`INSERT INTO app.staff (mode, name, role, created_by, created_at) VALUES ($1, $2, $3, $4, ${TS(5)}) RETURNING id`, [
+      ctx.mode,
+      name,
+      input.role,
+      input.by,
+      now,
+    ]);
+    const staffId = (made.rows[0] as { id: string }).id;
+    await tx.query(`INSERT INTO app.staff_invites (staff_id, token_hash, expires_at, created_at) VALUES ($1, $2, ${TS(3)}, ${TS(4)})`, [
+      staffId,
+      invite.hash,
+      now + STAFF_LIMITS.inviteHours * HOUR,
+      now,
+    ]);
+    await record(tx, ctx, staffId, "invited", input.by);
+    return ok({ staffId, invite: invite.value });
+  });
+}
+
+type InviteRow = { id: string; staff_id: string; name: string; role: StaffRole };
+
+/** The invitation a token names, if it is unused, unexpired, of this mode, for someone not disabled. */
+async function openInvite(db: Queryable, ctx: AccountContext, inviteToken: string, lock: boolean): Promise<InviteRow | null> {
+  if (inviteToken.length < 20 || inviteToken.length > 100) return null;
+  const found = await db.query(
+    `SELECT i.id, i.staff_id, s.name, s.role FROM app.staff_invites i JOIN app.staff s ON s.id = i.staff_id
+      WHERE i.token_hash = $1 AND s.mode = $2 AND i.used_at IS NULL AND i.expires_at > ${TS(3)} AND s.disabled_at IS NULL${lock ? " FOR UPDATE OF i" : ""}`,
+    [sha256(inviteToken), ctx.mode, ctx.now()],
+  );
+  return (found.rows[0] as InviteRow | undefined) ?? null;
+}
+
+async function newChallenge(ctx: AccountContext, purpose: "enrol" | "sign_in", staffId: string | null, challenge: string): Promise<string> {
+  const now = ctx.now();
+  const made = await ctx.pool.query(
+    `INSERT INTO app.staff_challenges (mode, purpose, staff_id, challenge, expires_at, created_at) VALUES ($1, $2, $3, $4, ${TS(5)}, ${TS(6)}) RETURNING id`,
+    [ctx.mode, purpose, staffId, challenge, now + STAFF_LIMITS.challengeMinutes * MINUTE, now],
+  );
+  return (made.rows[0] as { id: string }).id;
+}
+
+async function takeChallenge(
+  tx: Queryable,
+  ctx: AccountContext,
+  challengeId: string,
+  purpose: "enrol" | "sign_in",
+  staffId: string | null,
+): Promise<string | null> {
+  if (!UUID.test(challengeId)) return null;
+  const found = await tx.query(
+    `SELECT id, challenge FROM app.staff_challenges
+      WHERE id = $1 AND mode = $2 AND purpose = $3 AND staff_id IS NOT DISTINCT FROM $4 AND used_at IS NULL AND expires_at > ${TS(5)} FOR UPDATE`,
+    [challengeId, ctx.mode, purpose, staffId, ctx.now()],
+  );
+  const row = found.rows[0] as { id: string; challenge: string } | undefined;
+  if (row === undefined) return null;
+  await tx.query(`UPDATE app.staff_challenges SET used_at = ${TS(2)} WHERE id = $1`, [row.id, ctx.now()]);
+  return row.challenge;
+}
+
+export type StaffSignedIn = { readonly staffId: string; readonly name: string; readonly role: StaffRole; readonly session: string };
+
+export type StaffSignInError = { readonly code: "INVITE_INVALID" } | { readonly code: "CHALLENGE_EXPIRED" } | { readonly code: "PASSKEY_REFUSED" };
+
+async function openStaffSession(tx: Queryable, ctx: AccountContext, staffId: string, passkeyId: string): Promise<string> {
+  const session = token();
+  await tx.query(`INSERT INTO app.staff_sessions (staff_id, passkey_id, token_hash, created_at, last_used_at) VALUES ($1, $2, $3, ${TS(4)}, ${TS(4)})`, [
+    staffId,
+    passkeyId,
+    session.hash,
+    ctx.now(),
+  ]);
+  await record(tx, ctx, staffId, "signed_in");
+  return session.value;
+}
+
+/* ---- Making the passkey on an invitation ---- */
+
+/** What the browser needs to make the staff member's passkey, for an open invitation. */
+export async function enrolOptions(
+  ctx: AccountContext,
+  input: { readonly invite: string },
+): Promise<
+  Result<
+    { readonly challengeId: string; readonly name: string; readonly role: StaffRole; readonly options: PublicKeyCredentialCreationOptionsJSON },
+    { readonly code: "INVITE_INVALID" }
+  >
+> {
+  const invite = await openInvite(ctx.pool, ctx, input.invite, false);
+  if (invite === null) return err({ code: "INVITE_INVALID" });
+  const options = await generateRegistrationOptions({
+    rpName: `${ctx.staffPasskeys.rpName} back office`,
+    rpID: ctx.staffPasskeys.rpID,
+    userName: invite.name,
+    userID: Buffer.from(invite.staff_id.replaceAll("-", ""), "hex"),
+    attestationType: "none",
+    authenticatorSelection: { residentKey: "required", userVerification: "required" },
+  });
+  return ok({ challengeId: await newChallenge(ctx, "enrol", invite.staff_id, options.challenge), name: invite.name, role: invite.role, options });
+}
+
+/** Keeps the passkey made on the invitation, uses the invitation up, and signs the staff member in. */
+export async function enrol(
+  ctx: AccountContext,
+  input: { readonly invite: string; readonly challengeId: string; readonly response: RegistrationResponseJSON },
+): Promise<Result<StaffSignedIn, StaffSignInError>> {
+  const outcome = await transact(ctx.pool, async (tx): Promise<Result<StaffSignedIn | StaffSignInError, never>> => {
+    await shortLocks(tx);
+    const invite = await openInvite(tx, ctx, input.invite, true);
+    if (invite === null) return ok({ code: "INVITE_INVALID" });
+    const challenge = await takeChallenge(tx, ctx, input.challengeId, "enrol", invite.staff_id);
+    if (challenge === null) return ok({ code: "CHALLENGE_EXPIRED" });
+    const checked = await verifyRegistrationResponse({
+      response: input.response,
+      expectedChallenge: challenge,
+      expectedOrigin: ctx.staffPasskeys.origin,
+      expectedRPID: ctx.staffPasskeys.rpID,
+      requireUserVerification: true,
+    }).catch(() => ({ verified: false as const }));
+    if (!checked.verified) {
+      await record(tx, ctx, invite.staff_id, "passkey_refused");
+      return ok({ code: "PASSKEY_REFUSED" });
+    }
+    const { credential, credentialBackedUp } = checked.registrationInfo;
+    const now = ctx.now();
+    const added = await tx.query(
+      `INSERT INTO app.staff_passkeys (staff_id, credential_id, public_key, counter, transports, backed_up, created_at, last_used_at)
+       VALUES ($1, $2, $3, $4, $5, $6, ${TS(7)}, ${TS(7)}) ON CONFLICT (credential_id) DO NOTHING RETURNING id`,
+      [invite.staff_id, credential.id, Buffer.from(credential.publicKey), credential.counter, credential.transports ?? [], credentialBackedUp, now],
+    );
+    const passkeyId = (added.rows[0] as { id: string } | undefined)?.id;
+    if (passkeyId === undefined) return ok({ code: "PASSKEY_REFUSED" });
+    await tx.query(`UPDATE app.staff_invites SET used_at = ${TS(2)} WHERE id = $1`, [invite.id, now]);
+    await record(tx, ctx, invite.staff_id, "enrolled");
+    const session = await openStaffSession(tx, ctx, invite.staff_id, passkeyId);
+    return ok({ staffId: invite.staff_id, name: invite.name, role: invite.role, session });
+  });
+  return settled<StaffSignedIn, StaffSignInError>(outcome);
+}
+
+/* ---- Signing in ---- */
+
+export async function staffSignInOptions(
+  ctx: AccountContext,
+): Promise<{ readonly challengeId: string; readonly options: PublicKeyCredentialRequestOptionsJSON }> {
+  const options = await generateAuthenticationOptions({ rpID: ctx.staffPasskeys.rpID, userVerification: "required" });
+  return { challengeId: await newChallenge(ctx, "sign_in", null, options.challenge), options };
+}
+
+type PasskeyRow = { id: string; staff_id: string; public_key: Buffer; counter: string; transports: string[]; name: string; role: StaffRole };
+
+/** Signs a staff member in with their passkey. Someone disabled is not signed in. */
+export async function staffSignIn(
+  ctx: AccountContext,
+  input: { readonly challengeId: string; readonly response: AuthenticationResponseJSON },
+): Promise<Result<StaffSignedIn, StaffSignInError>> {
+  const outcome = await transact(ctx.pool, async (tx): Promise<Result<StaffSignedIn | StaffSignInError, never>> => {
+    await shortLocks(tx);
+    const challenge = await takeChallenge(tx, ctx, input.challengeId, "sign_in", null);
+    if (challenge === null) return ok({ code: "CHALLENGE_EXPIRED" });
+    const found = await tx.query(
+      `SELECT p.id, p.staff_id, p.public_key, p.counter::text AS counter, p.transports, s.name, s.role
+         FROM app.staff_passkeys p JOIN app.staff s ON s.id = p.staff_id
+        WHERE p.credential_id = $1 AND p.removed_at IS NULL AND s.mode = $2 AND s.disabled_at IS NULL FOR UPDATE OF p`,
+      [String(input.response.id ?? ""), ctx.mode],
+    );
+    const passkey = found.rows[0] as PasskeyRow | undefined;
+    if (passkey === undefined) return ok({ code: "PASSKEY_REFUSED" });
+    const checked = await verifyAuthenticationResponse({
+      response: input.response,
+      expectedChallenge: challenge,
+      expectedOrigin: ctx.staffPasskeys.origin,
+      expectedRPID: ctx.staffPasskeys.rpID,
+      credential: {
+        id: String(input.response.id),
+        publicKey: new Uint8Array(passkey.public_key),
+        counter: Number(passkey.counter),
+        transports: passkey.transports,
+      },
+      requireUserVerification: true,
+    }).catch(() => null);
+    if (checked === null || !checked.verified) {
+      await record(tx, ctx, passkey.staff_id, "passkey_refused");
+      return ok({ code: "PASSKEY_REFUSED" });
+    }
+    await tx.query(`UPDATE app.staff_passkeys SET counter = $2, last_used_at = ${TS(3)} WHERE id = $1`, [
+      passkey.id,
+      checked.authenticationInfo.newCounter,
+      ctx.now(),
+    ]);
+    const session = await openStaffSession(tx, ctx, passkey.staff_id, passkey.id);
+    return ok({ staffId: passkey.staff_id, name: passkey.name, role: passkey.role, session });
+  });
+  return settled<StaffSignedIn, StaffSignInError>(outcome);
+}
+
+/* ---- Using a staff session ---- */
+
+/** The staff member a bearer token names, if its session is open (30 minutes unused, 8 hours in all) and they are not disabled. */
+export async function staffSessionFor(
+  ctx: AccountContext,
+  bearer: string,
+): Promise<{ readonly staffId: string; readonly name: string; readonly role: StaffRole; readonly sessionId: string } | null> {
+  if (bearer.length < 20 || bearer.length > 100) return null;
+  const now = ctx.now();
+  const found = await ctx.pool.query(
+    `SELECT x.id, x.staff_id, s.name, s.role, ${MS("x.last_used_at")} AS last_used_at
+       FROM app.staff_sessions x JOIN app.staff s ON s.id = x.staff_id JOIN app.staff_passkeys p ON p.id = x.passkey_id
+      WHERE x.token_hash = $1 AND s.mode = $2 AND x.ended_at IS NULL AND s.disabled_at IS NULL AND p.removed_at IS NULL
+        AND x.last_used_at > ${TS(3)} AND x.created_at > ${TS(4)}`,
+    [sha256(bearer), ctx.mode, now - STAFF_LIMITS.sessionIdleMinutes * MINUTE, now - STAFF_LIMITS.sessionMaxHours * HOUR],
+  );
+  const row = found.rows[0] as { id: string; staff_id: string; name: string; role: StaffRole; last_used_at: string } | undefined;
+  if (row === undefined) return null;
+  if (now - Number(row.last_used_at) > MINUTE) await ctx.pool.query(`UPDATE app.staff_sessions SET last_used_at = ${TS(2)} WHERE id = $1`, [row.id, now]);
+  return { staffId: row.staff_id, name: row.name, role: row.role, sessionId: row.id };
+}
+
+export async function staffSignOut(ctx: AccountContext, staff: { readonly staffId: string; readonly sessionId: string }): Promise<void> {
+  await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
+    await tx.query(`UPDATE app.staff_sessions SET ended_at = ${TS(2)} WHERE id = $1 AND ended_at IS NULL`, [staff.sessionId, ctx.now()]);
+    await record(tx, ctx, staff.staffId, "signed_out");
+    return ok(null);
+  });
+}
+
+/** Forgets staff challenges an hour after they expire. Run by the worker. */
+export async function forgetOldStaffChallenges(ctx: Pick<AccountContext, "pool" | "now">, limit: number): Promise<number> {
+  const forgotten = await ctx.pool.query(
+    `DELETE FROM app.staff_challenges WHERE id IN (SELECT id FROM app.staff_challenges WHERE expires_at < ${TS(1)} LIMIT $2) RETURNING 1`,
+    [ctx.now() - HOUR, limit],
+  );
+  return forgotten.rows.length;
+}

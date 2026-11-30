@@ -1,8 +1,8 @@
 /**
  * Settings for the back-office server, read once from the environment.
  *
- * Only test mode exists so far: real staff sign-in (passkeys, docs/04) and the private network come before live mode,
- * so the back office refuses to start in any other mode. A wrong or missing value stops the server with a message.
+ * Only test mode exists so far: the private network comes before live mode, so the back office refuses to start in any
+ * other mode. A wrong or missing value stops the server with a message.
  */
 
 export interface BackofficeConfig {
@@ -25,8 +25,10 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): B
   if (!/^https?:\/\/[^/]+$/.test(apiUrl)) throw new Error("API_URL: must be an http(s) origin with no path, for example http://127.0.0.1:8080");
   const sessionSecret = env["SESSION_SECRET"] ?? "";
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET: must be at least 32 characters");
-  const publicUrl = env["PUBLIC_URL"] ?? "http://127.0.0.1:5174";
-  if (!isOrigin(publicUrl)) throw new Error("PUBLIC_URL: must be the http(s) origin this app is opened at, with no path, for example http://127.0.0.1:5174");
+  // A host name, not an IP address: browsers make passkeys only for a name (localhost when trying it locally). It must
+  // be the API's STAFF_PASSKEY_ORIGIN, which staff passkeys belong to.
+  const publicUrl = env["PUBLIC_URL"] ?? "http://localhost:5174";
+  if (!isOrigin(publicUrl)) throw new Error("PUBLIC_URL: must be the http(s) origin this app is opened at, with no path, for example http://localhost:5174");
   return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://") };
 }
 

@@ -8,8 +8,10 @@ import { SimulatedSms } from "../accounts/sms.js";
 import type { PartyDirectory } from "../deals/agreement-flow.js";
 import { receiveProviderCallback } from "../deals/funding-flow.js";
 import type { ReleaseContext } from "../deals/release-flow.js";
+import { STAFF_ROLES } from "../http/auth.js";
 import { Refusal } from "../http/problem.js";
 import type { Call, Route, RouteResponse } from "../http/server.js";
+import { inviteStaff } from "../staff/staff-flow.js";
 
 /**
  * The sandbox: everything test mode needs in place of the outside world.
@@ -42,6 +44,7 @@ export interface Sandbox {
 // A payment of nothing is not a payment, even in the sandbox.
 const positive = z.object({ amount: z.string().regex(/^[1-9]\d{0,17}$/, "must be more than zero, in whole santim"), currency: z.literal("ETB") }).strict();
 const payAmountBody = z.object({ amount: positive }).strict();
+const staffInviteTestBody = z.object({ name: z.string().min(1).max(100), role: z.enum(STAFF_ROLES) }).strict();
 
 export function createSandbox(now: () => number): Sandbox {
   // The simulator lives in this process, so its signing secret never needs to leave it.
@@ -81,6 +84,19 @@ export function createSandbox(now: () => number): Sandbox {
       summary: "Test mode only: the customer gives up, or their bank declines.",
       access: "user",
       handle: (call) => Promise.resolve(act(provider.customerFails(paymentId(call)))),
+    },
+    {
+      method: "POST",
+      path: "/v1/test/staff-invites",
+      summary: "Test mode only: invite a staff member, as the command on the server does, and give the one-time invitation.",
+      access: "public",
+      body: staffInviteTestBody,
+      handle: async (call) => {
+        const body = call.body as z.infer<typeof staffInviteTestBody>;
+        const made = await inviteStaff(call.ctx, { name: body.name, role: body.role, by: "sandbox" });
+        if (!made.ok) throw new Refusal(made.error.code);
+        return { status: 201, body: made.value };
+      },
     },
     {
       method: "GET",

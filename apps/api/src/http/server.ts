@@ -42,6 +42,7 @@ import {
   switchPayouts,
 } from "../deals/release-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
+import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut } from "../staff/staff-flow.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
 import {
@@ -65,6 +66,8 @@ import {
   proposeBody,
   requeueBody,
   seenVersionBody,
+  staffEnrolBody,
+  staffInviteBody,
 } from "./schemas.js";
 
 /**
@@ -564,6 +567,75 @@ export const routes: readonly Route[] = [
     summary: "End one of this person's sessions, on any device.",
     access: "user",
     handle: async (call) => plain(await endSession(call.ctx, sessionOf(call), id(call))),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff-auth/invites/options",
+    summary: "For a staff invitation: what the browser needs to make the staff member's passkey, and who it is for.",
+    access: "public",
+    body: staffInviteBody,
+    handle: async (call) => {
+      tryFrom(call);
+      return plain((await enrolOptions(call.ctx, call.body as z.infer<typeof staffInviteBody>)) as unknown as Result<Json, Failure>);
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/staff-auth/invites/passkey",
+    summary: "Keep the passkey made on a staff invitation, use the invitation up, and start a staff session.",
+    access: "public",
+    body: staffEnrolBody,
+    handle: async (call) => {
+      tryFrom(call);
+      const body = call.body as z.infer<typeof staffEnrolBody>;
+      return plain(
+        await enrol(call.ctx, { invite: body.invite, challengeId: body.challengeId, response: body.response as unknown as RegistrationResponseJSON }),
+        201,
+      );
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/staff-auth/options",
+    summary: "A challenge for a staff member to sign in with their passkey.",
+    access: "public",
+    handle: async (call) => {
+      if (call.address !== null && !withinLimit("options", call.address, ADDRESS_LIMITS.triesPerTenMinutes * 2, 10 * 60_000))
+        throw new Refusal("TOO_MANY_REQUESTS");
+      return { status: 200, body: (await staffSignInOptions(call.ctx)) as unknown as Json };
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/staff-auth/sign-in",
+    summary: "Sign a staff member in with their passkey, with the person verified on their device. Starts a short staff session.",
+    access: "public",
+    body: passkeyBody,
+    handle: async (call) => {
+      tryFrom(call);
+      const body = call.body as z.infer<typeof passkeyBody>;
+      return plain(await staffSignIn(call.ctx, { challengeId: body.challengeId, response: body.response as unknown as AuthenticationResponseJSON }));
+    },
+  },
+  {
+    method: "GET",
+    path: "/v1/staff-auth/me",
+    summary: "Who this staff session belongs to: their id, name and role now.",
+    access: "staff",
+    permission: "staff.self",
+    handle: (call) => Promise.resolve({ status: 200, body: { staffId: call.staff.staffId, name: call.staff.name ?? null, role: call.staff.role } }),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff-auth/sign-out",
+    summary: "End this staff session.",
+    access: "staff",
+    permission: "staff.self",
+    handle: async (call) => {
+      if (call.staff.session === undefined) throw new Refusal("NO_SESSION");
+      await staffSignOut(call.ctx, { staffId: call.staff.staffId, sessionId: call.staff.session.sessionId });
+      return { status: 200, body: { signedOut: true } };
+    },
   },
   {
     method: "GET",

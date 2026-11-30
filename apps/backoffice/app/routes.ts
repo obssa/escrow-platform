@@ -6,5 +6,7 @@ export default [
   route("disputes/:id", "routes/dispute.tsx"),
   route("payouts", "routes/payouts.tsx"),
   route("sign-in", "routes/sign-in.tsx"),
+  route("sign-in/passkey", "routes/sign-in.passkey.tsx"),
+  route("enrol", "routes/enrol.tsx"),
   route("sign-out", "routes/sign-out.tsx"),
 ] satisfies RouteConfig;

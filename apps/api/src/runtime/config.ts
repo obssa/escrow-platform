@@ -37,6 +37,14 @@ const schema = z.object({
       "must be the web app's origin with a host name (not an IP address), over https except http://localhost",
     )
     .default("http://localhost:5173"),
+  /** The back office's own address, which staff passkeys belong to (docs/adr/0005-sign-in.md, section 4). The same rules. */
+  STAFF_PASSKEY_ORIGIN: z
+    .string()
+    .regex(
+      /^(https:\/\/(?=[A-Za-z0-9.-]*[A-Za-z])[A-Za-z0-9.-]+|http:\/\/localhost)(:\d+)?$/,
+      "must be the back office's origin with a host name (not an IP address), over https except http://localhost",
+    )
+    .default("http://localhost:5174"),
   /** The secret the web app shows when it names the person's address for the sign-in limits. Optional. */
   API_CLIENT_SECRET: z.string().min(32, "must be at least 32 characters").optional(),
   /** Addresses of proxies whose X-Forwarded-For is believed (a reverse proxy, a load balancer), comma-separated. */
@@ -60,6 +68,7 @@ export interface Config {
   readonly trustProxy: readonly string[];
   readonly apiClientSecret: string | null;
   readonly passkeyOrigin: string;
+  readonly staffPasskeyOrigin: string;
 }
 
 export function readConfig(env: Readonly<Record<string, string | undefined>>): Result<Config, readonly string[]> {
@@ -82,5 +91,6 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     trustProxy: value.TRUST_PROXY === undefined ? [] : value.TRUST_PROXY.split(","),
     apiClientSecret: value.API_CLIENT_SECRET ?? null,
     passkeyOrigin: value.PASSKEY_ORIGIN,
+    staffPasskeyOrigin: value.STAFF_PASSKEY_ORIGIN,
   });
 }

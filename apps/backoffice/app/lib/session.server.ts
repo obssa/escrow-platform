@@ -1,20 +1,35 @@
 import { createCookieSessionStorage, redirect } from "react-router";
+import { api } from "./api.server.js";
 import { config } from "./config.server.js";
 import { isRole, isStaffId, type Role } from "./staff.js";
 
 /**
- * Who is using the back office. In test mode a staff member signs in by choosing a name and a role; the session cookie
- * is signed, so it cannot be edited in the browser. Real staff sign-in (passkeys, no fallback, docs/04) replaces this
- * before live mode. The API checks the role on every request; the back office only shows what the role can do.
+ * Who is using the back office (docs/adr/0005-sign-in.md, section 4). Staff sign in with a passkey: the API starts a
+ * short staff session, and its token is kept in this app's signed, HttpOnly cookie, never shown to the page. Who it
+ * belongs to and their role are asked of the API on every request, so a role changed or a person disabled takes effect
+ * at once. In test mode a staff member may also sign in by choosing a name and a role, for trying things out; that
+ * sign-in does not exist in live mode. The API checks the role on every call; the back office only shows what it allows.
  */
 
 export interface StaffSession {
   readonly staffId: string;
   readonly role: Role;
+  /** Their name, when signed in with a passkey; null for the test-mode sign-in. */
+  readonly name: string | null;
 }
 
-type Data = { staffId: string; role: string };
+type Data = { staffId: string; role: string; token: string };
 let storage: ReturnType<typeof createCookieSessionStorage<Data>> | undefined;
+
+/**
+ * The API session behind a staff member signed in with a passkey. Kept beside the object, not in it: pages return the
+ * staff member to the browser, and the token must never go with it.
+ */
+const tokens = new WeakMap<StaffSession, string>();
+
+export function bearerOf(staff: StaffSession): string | null {
+  return tokens.get(staff) ?? null;
+}
 
 function sessions() {
   const settings = config();
@@ -26,17 +41,47 @@ function sessions() {
       path: "/",
       secure: settings.secureCookies,
       secrets: [settings.sessionSecret],
+      // The API ends a staff session after 8 hours in all; the cookie goes no further.
       maxAge: 60 * 60 * 8,
     },
   });
   return storage;
 }
 
-export async function currentStaff(request: Request): Promise<StaffSession | null> {
+const TOKEN = /^[A-Za-z0-9_-]{20,100}$/;
+
+/** Asked once per request, however many loaders ask. */
+const asked = new WeakMap<Request, Promise<StaffSession | null>>();
+
+export function currentStaff(request: Request): Promise<StaffSession | null> {
+  let found = asked.get(request);
+  if (found === undefined) {
+    found = lookUp(request);
+    asked.set(request, found);
+  }
+  return found;
+}
+
+async function lookUp(request: Request): Promise<StaffSession | null> {
   const session = await sessions().getSession(request.headers.get("cookie"));
+  const token = session.get("token");
+  if (typeof token === "string" && TOKEN.test(token)) {
+    const me = await api<{ readonly staffId: string; readonly name: string | null; readonly role: string }>("GET", "/v1/staff-auth/me", null, {
+      bearer: token,
+    });
+    if (!me.ok) {
+      // Signed out, timed out or disabled: sign in again. The API not answering is not a reason to sign anyone out.
+      if (me.problem.status === 401) return null;
+      throw new Response(me.problem.title, { status: 503 });
+    }
+    if (!isRole(me.value.role)) return null;
+    const staff: StaffSession = { staffId: me.value.staffId, role: me.value.role, name: me.value.name };
+    tokens.set(staff, token);
+    return staff;
+  }
   const staffId = session.get("staffId");
   const role = session.get("role");
-  return typeof staffId === "string" && isStaffId(staffId) && typeof role === "string" && isRole(role) ? { staffId, role } : null;
+  return typeof staffId === "string" && isStaffId(staffId) && typeof role === "string" && isRole(role) ? { staffId, role, name: null } : null;
 }
 
 export async function requireStaff(request: Request): Promise<StaffSession> {
@@ -45,17 +90,32 @@ export async function requireStaff(request: Request): Promise<StaffSession> {
   throw redirect(`/sign-in?back=${encodeURIComponent(new URL(request.url).pathname)}`);
 }
 
-export async function signIn(request: Request, staff: StaffSession, to: string): Promise<Response> {
+/** Test mode only: signs in by a chosen name and role, which the API's test header believes. */
+export async function signInForTest(request: Request, staff: { readonly staffId: string; readonly role: Role }, to: string): Promise<Response> {
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));
+  session.unset("token");
   session.set("staffId", staff.staffId);
   session.set("role", staff.role);
+  return redirect(to, { headers: { "Set-Cookie": await store.commitSession(session) } });
+}
+
+/** Keeps the API's staff session, made by a passkey, and goes on. */
+export async function signInWithSession(request: Request, token: string, to: string): Promise<Response> {
+  const store = sessions();
+  const session = await store.getSession(request.headers.get("cookie"));
+  session.unset("staffId");
+  session.unset("role");
+  session.set("token", token);
   return redirect(to, { headers: { "Set-Cookie": await store.commitSession(session) } });
 }
 
 export async function signOut(request: Request): Promise<Response> {
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));
+  const token = session.get("token");
+  // The API's session ends too, so the token is worth nothing even if the cookie was copied.
+  if (typeof token === "string" && TOKEN.test(token)) await api("POST", "/v1/staff-auth/sign-out", null, { bearer: token });
   return redirect("/sign-in", { headers: { "Set-Cookie": await store.destroySession(session) } });
 }
 
