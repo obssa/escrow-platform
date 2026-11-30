@@ -41,7 +41,7 @@ import type { Queryable } from "@escrow/ledger";
 import { type Pool, transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, type Json } from "../platform/idempotency.js";
 import { payeeHeldUntil } from "./payee-hold.js";
-import { canonicalTerms, fingerprint, price as priceOf, type Terms, termsProblems } from "./terms.js";
+import { canonicalTerms, fingerprint, price as priceOf, type Terms, type TermsCheck, termsChecks } from "./terms.js";
 
 /**
  * The agreement step of a deal. See docs/08-agreement-and-terms.md.
@@ -84,7 +84,7 @@ export type DealError =
   | { readonly code: "NOT_FOUND" }
   | { readonly code: "UNKNOWN_PARTY"; readonly side: Side }
   | { readonly code: "SAME_PARTY" }
-  | { readonly code: "INVALID_TERMS"; readonly problems: readonly string[] }
+  | { readonly code: "INVALID_TERMS"; readonly problems: readonly string[]; readonly checks: readonly Omit<TermsCheck, "text">[] }
   | { readonly code: "RULES_UNAVAILABLE"; readonly reason: RuleSetError["code"] }
   | { readonly code: "OVER_LIMITS"; readonly reasons: readonly LimitReason[] }
   | { readonly code: "QUOTE_REFUSED"; readonly reason: QuoteError["code"] }
@@ -513,8 +513,9 @@ async function assess(
   exceptDealId: string | null,
   now: number,
 ): Promise<Result<Assessed, DealError>> {
-  const problems = termsProblems(terms, rules, now);
-  if (problems.length > 0) return err({ code: "INVALID_TERMS", problems });
+  const found = termsChecks(terms, rules, now);
+  // The English for clients that show it as it is; the codes for clients that word it themselves, in any language.
+  if (found.length > 0) return err({ code: "INVALID_TERMS", problems: found.map((c) => c.text), checks: found.map(({ text: _text, ...check }) => check) });
   const price = unwrap(priceOf(terms));
 
   const buyerLevel = await ctx.parties.levelOf(buyerId);
@@ -764,7 +765,11 @@ export function requestTermsChange(
       if (deal.state === "PROPOSED" && now > Number(deal.acceptance_deadline)) return err({ code: "ACCEPTANCE_WINDOW_CLOSED" });
       if (deal.state === "AGREED" && deal.funding_deadline !== null && now > Number(deal.funding_deadline)) return err({ code: "FUNDING_WINDOW_CLOSED" });
       if (input.reason.trim().length < 1 || input.reason.length > 500)
-        return err({ code: "INVALID_TERMS", problems: ["a reason of 1 to 500 characters is needed for a change"] });
+        return err({
+          code: "INVALID_TERMS",
+          problems: ["a reason of 1 to 500 characters is needed for a change"],
+          checks: [{ code: "REASON_LENGTH", min: 1, max: 500 }],
+        });
 
       const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
       if (!rules.ok) return err({ code: "RULES_UNAVAILABLE", reason: rules.error.code });

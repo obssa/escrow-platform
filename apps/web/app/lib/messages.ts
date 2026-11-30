@@ -160,6 +160,8 @@ const en = {
     sendNote: "Sending counts as your acceptance of these terms. Nothing is paid until the other side accepts too.",
     badPrice: "Write the price in birr, for example 58,000 or 58000.50.",
     noDeadline: "Choose the delivery date.",
+    checkField: (label: string) => `Check “${label}”.`,
+    checkForm: "Check the form: something in it could not be read.",
   },
   deal: {
     title: "Your deal",
@@ -500,6 +502,8 @@ const am: Messages = {
     sendNote: "መላክ እነዚህን ውሎች እንደተቀበሉ ይቆጠራል። ሌላኛው ወገን እስኪቀበል ድረስ ምንም አይከፈልም።",
     badPrice: "ዋጋውን በብር ይጻፉ፣ ለምሳሌ 58,000 ወይም 58000.50።",
     noDeadline: "የሚደርስበትን ቀን ይምረጡ።",
+    checkField: (label: string) => `«${label}»ን ያረጋግጡ።`,
+    checkForm: "ቅጹን ያረጋግጡ፤ በውስጡ ያለ አንድ ነገር ሊነበብ አልቻለም።",
   },
   deal: {
     title: "የእርስዎ ስምምነት",

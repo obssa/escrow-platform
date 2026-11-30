@@ -6,11 +6,19 @@ import type { Caller } from "./session.server.js";
  * there is no private shortcut into the database.
  */
 
+export interface TermsCheck {
+  readonly code: string;
+  readonly min?: number;
+  readonly max?: number;
+}
+
 export interface Problem {
   readonly status: number;
   readonly code: string;
   readonly title: string;
   readonly problems?: readonly string[];
+  /** The same mistakes in the terms as codes, with the numbers their words need: worded here, in either language. */
+  readonly checks?: readonly TermsCheck[];
   readonly reasons?: readonly { readonly code: string; readonly side?: string }[];
   readonly missing?: readonly string[];
   readonly issues?: readonly { readonly path: string; readonly message: string }[];

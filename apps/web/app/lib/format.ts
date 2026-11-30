@@ -328,3 +328,61 @@ export function limitMessage(reason: { readonly code: string; readonly side?: st
   };
   return messages[reason.code] ?? "This deal is over a limit.";
 }
+
+/** A mistake in the terms, from its code, in the reader's language; null for a code this app does not know. */
+export function termsCheckMessage(check: { readonly code: string; readonly min?: number; readonly max?: number }, lang: Lang = "en"): string | null {
+  const max = String(check.max ?? "");
+  const min = String(check.min ?? "");
+  const en: Readonly<Record<string, string>> = {
+    CATEGORY_UNKNOWN: "Choose the kind of deal.",
+    TITLE_LENGTH: `Say exactly what is sold, in 1 to ${max} characters.`,
+    CONDITION_LENGTH: `Say its condition, in 1 to ${max} characters.`,
+    INCLUDED_LENGTH: `Keep what comes with it to ${max} characters.`,
+    PRICE_INVALID: "Write a price in birr, for example 58,000 or 58000.50.",
+    FEE_PAYER_UNKNOWN: "Choose who pays the escrow fee.",
+    DELIVERY_METHOD_UNKNOWN: "Choose how it is delivered.",
+    DEADLINE_PAST: "Choose a delivery date that is still ahead.",
+    CHECKING_TIME: `The time for the buyer to check it must be ${min} to ${max} hours.`,
+    POINTS_COUNT: `Write ${min} to ${max} points to check, one per line.`,
+    POINT_LENGTH: `Keep each point to ${max} characters.`,
+    POINTS_REPEAT: "Write each point only once.",
+    RETURN_RULE_UNKNOWN: "Choose what happens if a point fails.",
+    REASON_LENGTH: `Say why you change the terms, in 1 to ${max} characters.`,
+  };
+  const am: Readonly<Record<string, string>> = {
+    CATEGORY_UNKNOWN: "የስምምነቱን ዓይነት ይምረጡ።",
+    TITLE_LENGTH: `የሚሸጠውን በትክክል ከ1 እስከ ${max} ፊደላት ይግለጹ።`,
+    CONDITION_LENGTH: `ሁኔታውን ከ1 እስከ ${max} ፊደላት ይግለጹ።`,
+    INCLUDED_LENGTH: `አብሮ የሚመጣውን ከ${max} ፊደላት በማይበልጥ ይጻፉ።`,
+    PRICE_INVALID: "ዋጋውን በብር ይጻፉ፤ ለምሳሌ 58,000 ወይም 58000.50።",
+    FEE_PAYER_UNKNOWN: "የኤስክሮው ክፍያ ማን እንደሚከፍል ይምረጡ።",
+    DELIVERY_METHOD_UNKNOWN: "እንዴት እንደሚደርስ ይምረጡ።",
+    DEADLINE_PAST: "ገና ያላለፈ የማድረሻ ቀን ይምረጡ።",
+    CHECKING_TIME: `ገዢው ዕቃውን የሚያረጋግጥበት ጊዜ ከ${min} እስከ ${max} ሰዓት መሆን አለበት።`,
+    POINTS_COUNT: `የሚረጋገጡ ነጥቦችን ከ${min} እስከ ${max} ይጻፉ፤ በአንድ መስመር አንድ ነጥብ።`,
+    POINT_LENGTH: `እያንዳንዱን ነጥብ ከ${max} ፊደላት በማይበልጥ ይጻፉ።`,
+    POINTS_REPEAT: "እያንዳንዱን ነጥብ አንድ ጊዜ ብቻ ይጻፉ።",
+    RETURN_RULE_UNKNOWN: "አንድ ነጥብ ካልተሟላ ምን እንደሚሆን ይምረጡ።",
+    REASON_LENGTH: `ውሉን የሚቀይሩበትን ምክንያት ከ1 እስከ ${max} ፊደላት ይግለጹ።`,
+  };
+  return (lang === "am" ? am : en)[check.code] ?? null;
+}
+
+/** Which form field a request's path names, as the new-deal form calls it; null for one it does not know. */
+export function fieldOfPath(path: string): string | null {
+  const fields: readonly [prefix: string, field: string][] = [
+    ["counterpartyId", "otherPerson"],
+    ["side", "sideLegend"],
+    ["terms.item.title", "whatIsSold"],
+    ["terms.item.condition", "condition"],
+    ["terms.item.included", "included"],
+    ["terms.price", "price"],
+    ["terms.delivery.deadline", "deadline"],
+    ["terms.delivery.method", "method"],
+    ["terms.inspectionHours", "checkTime"],
+    ["terms.acceptancePoints", "points"],
+    ["terms.feePayer", "feeLegend"],
+    ["terms.returnRule", "returnLegend"],
+  ];
+  return fields.find(([prefix]) => path === prefix || path.startsWith(`${prefix}.`))?.[1] ?? null;
+}

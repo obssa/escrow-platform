@@ -1,6 +1,6 @@
 import { PLACEHOLDER_RULE_SET as rules } from "@escrow/domain";
 import { describe, expect, it } from "vitest";
-import { canonicalTerms, fingerprint, type Terms, termsProblems } from "./terms.js";
+import { canonicalTerms, fingerprint, type Terms, termsChecks, termsProblems } from "./terms.js";
 
 const NOW = Date.UTC(2026, 10, 29, 9, 0, 0);
 
@@ -50,6 +50,16 @@ describe("terms", () => {
 
   it.each(cases)("reports %s", (_name, change, problem) => {
     expect(termsProblems(terms(change), rules, NOW)).toContain(problem);
+  });
+
+  it("gives each mistake a code and the numbers its words need, beside the English", () => {
+    const found = termsChecks(terms({ inspectionHours: 0, acceptancePoints: [] }), rules, NOW);
+    expect(found).toContainEqual({ code: "CHECKING_TIME", text: "checking time must be 1 to 168 whole hours", min: 1, max: 168 });
+    expect(found).toContainEqual({ code: "POINTS_COUNT", text: "there must be 1 to 12 acceptance points", min: 1, max: 12 });
+    // Every English sentence has its code, and no code is used for two of them.
+    const all = cases.flatMap(([, change]) => termsChecks(terms(change), rules, NOW));
+    const byText = new Map(all.map((check) => [check.text, check.code]));
+    expect(new Set(byText.values()).size).toBe(byText.size);
   });
 
   it("keeps only the known fields, in a fixed order", () => {
