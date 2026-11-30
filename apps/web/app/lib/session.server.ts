@@ -1,3 +1,4 @@
+import { isIP, isIPv6 } from "node:net";
 import { createCookie, createCookieSessionStorage, redirect } from "react-router";
 import { webConfig } from "./config.server.js";
 
@@ -203,7 +204,9 @@ const seen = new Map<string, number[]>();
 export function addressOf(request: Request, trust = webConfig().trustForwardedFor): string {
   if (!trust) return "direct";
   // The proxy adds the address it saw at the end; anything before it the client may have written.
-  return (request.headers.get("x-forwarded-for") ?? "").split(",").at(-1)?.trim() || "direct";
+  const address = (request.headers.get("x-forwarded-for") ?? "").split(",").at(-1)?.trim() ?? "";
+  // Only a real address: anything else the client could have chosen, to dodge the limits or fill memory.
+  return isIP(address) === 0 ? "direct" : address;
 }
 
 /**
@@ -220,15 +223,32 @@ export async function throwIfSignedOut(request: Request, problem: { readonly sta
 
 /** True, and counted, while fewer than `limit` such requests came from this address in the last `windowMs`. */
 export function withinLimit(kind: string, address: string, limit: number, windowMs: number, now = Date.now()): boolean {
-  const key = `${kind}:${address}`;
+  // An IPv6 address counts by its /64 network, which one person can fill.
+  const key = `${kind}:${isIPv6(address) ? `${expandIPv6(address).slice(0, 4).join(":")}::/64` : address}`;
   const recent = (seen.get(key) ?? []).filter((at) => now - at < windowMs);
-  if (recent.length >= limit) {
-    seen.set(key, recent);
-    return false;
-  }
-  recent.push(now);
+  // Moved to the end, so the first entries are always the least recently seen: memory stays bounded.
+  seen.delete(key);
+  const allowed = recent.length < limit;
+  if (allowed) recent.push(now);
   seen.set(key, recent);
-  // Keep the map small: forget addresses not seen for a day.
-  if (seen.size > 10_000) for (const [other, times] of seen) if (times.every((at) => now - at > 86_400_000)) seen.delete(other);
-  return true;
+  while (seen.size > 50_000) {
+    const oldest = seen.keys().next().value;
+    if (oldest === undefined) break;
+    seen.delete(oldest);
+  }
+  return allowed;
+}
+
+/** The eight groups of an IPv6 address, written out. */
+function expandIPv6(address: string): string[] {
+  const [head = "", tail = ""] = address.split("::");
+  const left = head === "" ? [] : head.split(":");
+  const right = tail === "" ? [] : tail.split(":");
+  const groups = address.includes("::") ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  return groups.map((group) => group.toLowerCase().replace(/^0+(?=.)/, ""));
+}
+
+/** How many addresses are remembered. For tests. */
+export function rememberedAddresses(): number {
+  return seen.size;
 }

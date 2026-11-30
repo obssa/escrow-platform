@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { argon2Sync, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { err, type Mode, ok, type Result } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
@@ -71,9 +71,27 @@ function keys(ctx: AccountContext): readonly string[] {
   return ctx.secrets.accountsPrevious === undefined ? [ctx.secrets.accounts] : [ctx.secrets.accounts, ctx.secrets.accountsPrevious];
 }
 
-/** A short fingerprint of a key, stored beside each PIN to say which key made it. Never the key itself. */
+const fingerprints = new Map<string, string>();
+
+/**
+ * A short fingerprint of a key, stored beside each PIN to say which key made it. Never the key itself, and made with
+ * Argon2id (64 MiB, 3 passes) so a copy of the database is no quick way to test guesses of the key. Worked out once
+ * per key and process.
+ */
 export function keyFingerprint(key: string): string {
-  return createHash("sha256").update(`escrow accounts key:${key}`).digest("hex").slice(0, 16);
+  let fingerprint = fingerprints.get(key);
+  if (fingerprint === undefined) {
+    fingerprint = argon2Sync("argon2id", {
+      message: key,
+      nonce: Buffer.from("escrow accounts key fingerprint"),
+      memory: 65_536,
+      passes: 3,
+      parallelism: 1,
+      tagLength: 8,
+    }).toString("hex");
+    fingerprints.set(key, fingerprint);
+  }
+  return fingerprint;
 }
 
 /** How many PINs were not made with the current key: while any are, the previous key must stay configured. */
@@ -296,6 +314,9 @@ async function checkPin(tx: Queryable, ctx: AccountContext, account: AccountRow,
   const verdict = unchanged ? judged.verdict : await judgePin(ctx, pin, account.pin_salt, account.pin_hash);
   if (verdict !== "wrong") {
     if (account.pin_failures > 0) await tx.query("UPDATE app.accounts SET pin_failures = 0, pin_locked_until = NULL WHERE id = $1", [account.id]);
+    // A PIN made before keys were recorded, but already on the current key, is recorded now.
+    if (verdict === "current")
+      await tx.query("UPDATE app.accounts SET pin_key = $2 WHERE id = $1 AND pin_key IS DISTINCT FROM $2", [account.id, keyFingerprint(ctx.secrets.accounts)]);
     if (verdict === "previous")
       await tx.query("UPDATE app.accounts SET pin_hash = $2, pin_key = $3 WHERE id = $1", [
         account.id,

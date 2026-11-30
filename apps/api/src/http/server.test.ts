@@ -805,6 +805,31 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
     expect((await from("203.0.113.8")).statusCode).toBe(429);
     expect((await from("203.0.113.9")).statusCode).toBe(202);
 
+    // A caller that is not a trusted proxy cannot choose its address, even where proxies are trusted.
+    resetAddressLimits();
+    const elsewhere = buildServer({ ctx: context(), auth: testAuthenticator(), trustProxy: ["10.0.0.1"] });
+    const untrusted = (forwarded: string) =>
+      elsewhere.inject({
+        method: "POST",
+        url: "/v1/auth/codes",
+        remoteAddress: "198.51.100.4",
+        headers: { "content-type": "application/json", "x-forwarded-for": forwarded },
+        payload: JSON.stringify({ phone: number() }),
+      });
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1) expect((await untrusted(`203.0.113.${n}`)).statusCode).toBe(202);
+    expect((await untrusted("203.0.113.200")).statusCode).toBe(429);
+    // A trusted proxy that forwards no address limits by address itself: the API does not count all its users as one.
+    resetAddressLimits();
+    const proxyAlone = () =>
+      elsewhere.inject({
+        method: "POST",
+        url: "/v1/auth/codes",
+        remoteAddress: "10.0.0.1",
+        headers: { "content-type": "application/json" },
+        payload: JSON.stringify({ phone: number() }),
+      });
+    for (let n = 0; n <= ADDRESS_LIMITS.codesPerHour; n += 1) expect((await proxyAlone()).statusCode).toBe(202);
+
     resetAddressLimits();
     for (let n = 0; n < ADDRESS_LIMITS.triesPerTenMinutes; n += 1) await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } });
     expect((await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } })).body.code).toBe("TOO_MANY_REQUESTS");

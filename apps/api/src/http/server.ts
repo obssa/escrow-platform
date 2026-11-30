@@ -1,3 +1,4 @@
+import { BlockList, isIP, isIPv6 } from "node:net";
 import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -94,8 +95,12 @@ export interface Call {
   readonly idempotencyKey: string;
   readonly actor: Actor;
   readonly staff: Staff;
-  /** The caller's address: the socket's, or behind a trusted proxy (TRUST_PROXY) the one it forwards. */
-  readonly address: string;
+  /**
+   * The caller's address: the socket's, or behind a trusted proxy (TRUST_PROXY) the one it forwards. Null when a
+   * trusted proxy forwarded none: then it is limiting by address itself (the web app does), and the API does not
+   * count all its users as one.
+   */
+  readonly address: string | null;
 }
 
 export interface RouteResponse {
@@ -420,7 +425,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: phoneBody,
     handle: async (call) => {
-      if (!withinLimit("code", call.address, ADDRESS_LIMITS.codesPerHour, HOUR_MS)) throw new Refusal("TOO_MANY_REQUESTS");
+      if (call.address !== null && !withinLimit("code", call.address, ADDRESS_LIMITS.codesPerHour, HOUR_MS)) throw new Refusal("TOO_MANY_REQUESTS");
       return plain(await sendCode(call.ctx, { phone: (call.body as z.infer<typeof phoneBody>).phone }), 202);
     },
   },
@@ -720,9 +725,21 @@ const NOBODY: Actor = { userId: "" };
 
 const HOUR_MS = 3_600_000;
 
+/** The proxies named in TRUST_PROXY, as addresses and CIDR ranges to check a socket's address against. */
+function trustedProxies(list: readonly string[]): BlockList {
+  const proxies = new BlockList();
+  for (const entry of list) {
+    const [address = "", prefix] = entry.split("/");
+    const type = isIPv6(address) ? "ipv6" : "ipv4";
+    if (prefix === undefined) proxies.addAddress(address, type);
+    else proxies.addSubnet(address, Number(prefix), type);
+  }
+  return proxies;
+}
+
 /** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */
 function tryFrom(call: Call): void {
-  if (!withinLimit("try", call.address, ADDRESS_LIMITS.triesPerTenMinutes, 10 * 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
+  if (call.address !== null && !withinLimit("try", call.address, ADDRESS_LIMITS.triesPerTenMinutes, 10 * 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
 }
 
 /** The session of a person signed in for real. The test-mode header has none, so session routes refuse it. */
@@ -732,7 +749,7 @@ function sessionOf(call: Call): SessionInfo {
 }
 const NO_STAFF: Staff = { staffId: "", role: "support" };
 
-async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, request: FastifyRequest): Promise<Call> {
+async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, request: FastifyRequest, proxies: BlockList): Promise<Call> {
   const headers = headersOf(request);
   let actor = NOBODY;
   let staff = NO_STAFF;
@@ -760,7 +777,19 @@ async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, re
     (actor.session === undefined || !steppedUp(ctx, { accountId: actor.userId, ...actor.session }))
   )
     throw new Refusal("STEP_UP_NEEDED");
-  return { ctx, params: request.params as Readonly<Record<string, string>>, headers, body, raw, idempotencyKey, actor, staff, address: request.ip };
+  const remote = request.socket.remoteAddress ?? "";
+  const fromProxyAlone = headers["x-forwarded-for"] === undefined && isIP(remote) !== 0 && proxies.check(remote, isIPv6(remote) ? "ipv6" : "ipv4");
+  return {
+    ctx,
+    params: request.params as Readonly<Record<string, string>>,
+    headers,
+    body,
+    raw,
+    idempotencyKey,
+    actor,
+    staff,
+    address: fromProxyAlone ? null : request.ip,
+  };
 }
 
 /* ---- The API description ---- */
@@ -844,6 +873,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return (reply as PlainReply).code(status).type("application/problem+json").send(body);
   };
 
+  const proxies = trustedProxies(options.trustProxy ?? []);
   const app = Fastify({
     trustProxy: options.trustProxy === undefined || options.trustProxy.length === 0 ? false : [...options.trustProxy],
     bodyLimit: BODY_LIMIT,
@@ -886,7 +916,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       method: route.method,
       url: route.path,
       handler: async (request, reply) => {
-        const response = await route.handle(await callFor(route, ctx, auth, request));
+        const response = await route.handle(await callFor(route, ctx, auth, request, proxies));
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
         return reply.code(response.status).send(response.body);
       },

@@ -264,15 +264,22 @@ describe("signing in (test mode)", () => {
   });
 
   it("limits sign-in tries by address, behind a proxy only when told to trust it", async () => {
-    const { addressOf, withinLimit } = await import("./session.server.js");
+    const { addressOf, rememberedAddresses, withinLimit } = await import("./session.server.js");
     const kind = `test-${Math.random()}`;
     const from = (forwarded?: string) => new Request("http://web/", { headers: forwarded === undefined ? {} : { "x-forwarded-for": forwarded } });
     expect(addressOf(from("203.0.113.9, 10.0.0.1"))).toBe("direct");
     // The proxy adds the address it saw at the end; what comes before, the client may have written.
     expect([addressOf(from("6.6.6.6, 203.0.113.9"), true), addressOf(from(), true), addressOf(from(" "), true)]).toEqual(["203.0.113.9", "direct", "direct"]);
-    // Addresses not seen for a day are forgotten once many are kept.
-    for (let n = 0; n <= 10_000; n += 1) withinLimit(`many-${kind}`, `a${n}`, 1, 1_000, 0);
-    expect(withinLimit(`many-${kind}`, "a0", 1, 1_000, 2 * 86_400_000)).toBe(true);
+    // Only a real address counts: anything else the client chose is one shared bucket.
+    expect([addressOf(from("1.2.3.4, not-an-address"), true), addressOf(from(`x${"y".repeat(5000)}`), true), addressOf(from("2001:db8::1"), true)]).toEqual([
+      "direct",
+      "direct",
+      "2001:db8::1",
+    ]);
+    // An IPv6 address counts by its /64 network; at most fifty thousand are remembered.
+    expect([withinLimit(`v6-${kind}`, "2001:db8:1:2::a", 1, 1_000, 0), withinLimit(`v6-${kind}`, "2001:db8:1:2::b", 1, 1_000, 0)]).toEqual([true, false]);
+    for (let n = 0; n < 50_010; n += 1) withinLimit(`many-${kind}`, `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`, 1, 1_000, 0);
+    expect(rememberedAddresses()).toBeLessThanOrEqual(50_000);
     expect([withinLimit(kind, "a", 2, 1_000, 0), withinLimit(kind, "a", 2, 1_000, 10), withinLimit(kind, "a", 2, 1_000, 20)]).toEqual([true, true, false]);
     expect([withinLimit(kind, "b", 2, 1_000, 20), withinLimit(kind, "a", 2, 1_000, 1_001)]).toEqual([true, true]);
   });
