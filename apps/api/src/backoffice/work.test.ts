@@ -47,7 +47,7 @@ describe("the work queue", () => {
 
   it("an item is handled once, by a role that handles it, with a note; who and why is kept", async () => {
     clockAt(START + 1_000);
-    const item = await queue("test", "payout.attention", { payoutId: "p9", dealId: "d9", code: "PROVIDER_REFUSED" });
+    const item = await queue("test", "payout.attention", { payoutId: crypto.randomUUID(), dealId: "d9", code: "PROVIDER_REFUSED" });
     expect(failure(await handleWork(context(), handler, { idempotencyKey: key(), workId: item, note: "Not mine." }))).toEqual({ code: "NOT_FOUND" });
     const request = key();
     const handled = value(await handleWork(context(), finance, { idempotencyKey: request, workId: item, note: "  Asked the provider; requeued.  " }));
@@ -106,18 +106,43 @@ describe("review of #50: the queue never loses a live signal", () => {
     const other = await queue("test", "payment.unmatched", { paymentId: "m2", dealId: "d2" });
     expect(failure(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: other }))).toEqual({ code: "NOT_RETRYABLE" });
     expect(failure(await retrySetAside(context(), handler, { idempotencyKey: key(), workId: alert }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await retrySetAside(context({ mode: "live" }), finance, { idempotencyKey: key(), workId: alert }))).toEqual({ code: "NOT_FOUND" });
     expect(failure(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: "nope" }))).toEqual({ code: "NOT_FOUND" });
     expect(failure(await retrySetAside(context(), finance, { idempotencyKey: "", workId: alert }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
-    // A set-aside alert whose row was already put back some other way cannot be retried, but can be marked handled.
-    const stale = await queue("test", "worker.set_aside", { queue: "inbox", rowId: row, code: "BOOM" });
+    // A set-aside alert whose row is no longer set aside (the worker has it back) cannot be retried, but can be marked handled.
+    const stale = await queue("test", "worker.set_aside", { queue: "outbox", rowId: row, code: "BOOM" });
     expect(failure(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: stale }))).toEqual({ code: "NOT_RETRYABLE" });
     value(await handleWork(context(), finance, { idempotencyKey: key(), workId: stale, note: "Already back in the queue." }));
   });
 
-  it("reviewing a held-up deal is for compliance and administrators, not support; the list says how many are open", async () => {
-    await queue("test", "deal.review_needed", { dealId: "d-review" });
-    expect(topicsFor("support")).not.toContain("deal.review_needed");
+  it("a payout that went through after all leaves no open item; a hold always does (review of #52)", async () => {
+    const deal = await kit.active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).rows[0].id as string;
+    const item = await queue("test", "payout.attention", { payoutId, dealId: deal.deal.id, code: "NO_DESTINATION" });
+    await db.owner.query("UPDATE app.payouts SET attention = 'NO_DESTINATION' WHERE id = $1", [payoutId]);
+    expect(failure(await handleWork(context(), finance, { idempotencyKey: key(), workId: item, note: "x" }))).toEqual({ code: "STILL_OPEN" });
+    await db.owner.query("UPDATE app.payouts SET state = 'CONFIRMED' WHERE id = $1", [payoutId]);
+    await db.owner.query("UPDATE app.payouts SET hold = 'PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE', hold_reference = id, held_at = now() WHERE id = $1", [
+      payoutId,
+    ]);
+    expect(failure(await handleWork(context(), finance, { idempotencyKey: key(), workId: item, note: "x" }))).toEqual({ code: "STILL_OPEN" });
+    await db.owner.query("UPDATE app.payouts SET hold = NULL, hold_reference = NULL, held_at = NULL WHERE id = $1", [payoutId]);
+    value(await handleWork(context(), finance, { idempotencyKey: key(), workId: item, note: "Paid in the end." }));
+  });
+
+  it("a deal referred to a person while being checked stays open until it moves on; support and compliance see it", async () => {
+    const deal = await kit.active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    await db.owner.query("UPDATE app.deals SET auto_release_checked_at = now() WHERE id = $1", [deal.deal.id]);
+    const item = await queue("test", "deal.review_needed", { dealId: deal.deal.id });
+    const support: Staff = { staffId: "support_1", role: "support" };
+    expect(topicsFor("support")).toContain("deal.review_needed");
     expect(topicsFor("compliance")).toContain("deal.review_needed");
+    expect(failure(await handleWork(context(), support, { idempotencyKey: key(), workId: item, note: "Called them." }))).toEqual({ code: "STILL_OPEN" });
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await handleWork(context(), support, { idempotencyKey: key(), workId: item, note: "The buyer accepted." }));
     const list = await listWork(context(), admin, 1);
     expect(list.items).toHaveLength(1);
     expect(list.open).toBeGreaterThan(1);

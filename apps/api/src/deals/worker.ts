@@ -1,4 +1,6 @@
+import { ok } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
+import { transact } from "../platform/db.js";
 import { backoffSeconds, type Claim, failedOnce, finish, publish, type QueueName, retryLater, setAside, takeInbox, takeOutbox } from "../platform/queue.js";
 import { settlePayment } from "./funding-flow.js";
 import { sendRefund, settleRefund } from "./refund-flow.js";
@@ -80,8 +82,11 @@ async function handle(
     options.onError?.(error);
     const code = errorCode(error);
     if (row.failures + 1 >= MAX_FAILURES) {
-      // Only the worker that still holds the row sets it aside and raises the alert.
-      if (await setAside(db, queue, row, code)) await publish(db, ctx.mode, "worker.set_aside", { queue, rowId: row.id, code });
+      // Only the worker that still holds the row sets it aside and raises the alert, both or neither (review of #52).
+      await transact(ctx.pool, async (tx) => {
+        if (await setAside(tx, queue, row, code)) await publish(tx, ctx.mode, "worker.set_aside", { queue, rowId: row.id, code });
+        return ok(null);
+      });
     } else {
       await failedOnce(db, queue, row, code, backoffSeconds(row.failures, options.retrySeconds));
     }

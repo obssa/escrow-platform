@@ -25,8 +25,8 @@ export const WORK_TOPICS = {
   "payment.unmatched": ["administrator", "finance"],
   /** Work the worker failed at again and again and set aside: a payout or refund not sent, a callback not handled. */
   "worker.set_aside": ["administrator", "finance"],
-  /** A deal held up for a person: rules or risk (docs/04 gives these to compliance), a stuck expiry, many handover codes. */
-  "deal.review_needed": ["administrator", "compliance"],
+  /** A deal held up for a person: rules or risk at the end of the checking time, a stuck expiry, many handover codes. */
+  "deal.review_needed": ["administrator", "support", "compliance"],
   "deal.handover_locked": ["administrator", "support"],
   "dispute.review_needed": ["administrator", "dispute_handler"],
   "dispute.appealed": ["administrator", "dispute_handler"],
@@ -45,8 +45,21 @@ export function topicsFor(role: StaffRole): WorkTopic[] {
  */
 const STILL_OPEN: Partial<Record<WorkTopic, { readonly sql: string; readonly key: string }>> = {
   "payout.approval_needed": { sql: "SELECT 1 FROM app.payouts WHERE id = $1::uuid AND state = 'AWAITING_APPROVAL'", key: "payoutId" },
-  "payout.attention": { sql: "SELECT 1 FROM app.payouts WHERE id = $1::uuid AND (attention IS NOT NULL OR hold IS NOT NULL)", key: "payoutId" },
-  "refund.attention": { sql: "SELECT 1 FROM app.refunds WHERE id = $1::uuid AND (attention IS NOT NULL OR hold IS NOT NULL)", key: "refundId" },
+  // A note on a payout or refund that went through after all is history, not open work; a hold always is (review of #52).
+  "payout.attention": {
+    sql: "SELECT 1 FROM app.payouts WHERE id = $1::uuid AND ((state <> 'CONFIRMED' AND attention IS NOT NULL) OR hold IS NOT NULL)",
+    key: "payoutId",
+  },
+  "refund.attention": {
+    sql: "SELECT 1 FROM app.refunds WHERE id = $1::uuid AND ((state <> 'CONFIRMED' AND attention IS NOT NULL) OR hold IS NOT NULL)",
+    key: "refundId",
+  },
+  // A deal referred to a person at the end of its checking time is never referred again: while it is still being
+  // checked with its money held, the item stays open (the buyer accepting, or a dispute, settles it).
+  "deal.review_needed": {
+    sql: "SELECT 1 FROM app.deals WHERE id = $1::uuid AND state = 'INSPECTING' AND auto_release_checked_at IS NOT NULL",
+    key: "dealId",
+  },
   "dispute.review_needed": { sql: "SELECT 1 FROM app.disputes WHERE id = $1::uuid AND state = 'IN_REVIEW'", key: "disputeId" },
   "dispute.appealed": { sql: "SELECT 1 FROM app.disputes WHERE id = $1::uuid AND state = 'APPEALED'", key: "disputeId" },
   "worker.set_aside": {
