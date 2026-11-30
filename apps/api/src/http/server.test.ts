@@ -334,6 +334,16 @@ describe("who may do what", () => {
     expect([again.status, again.body.code]).toEqual([409, "ALREADY_HANDLED"]);
   });
 
+  it("the deal inspector and the dispute case are for the roles docs/04 gives them", async () => {
+    const { dealId } = await agreedOverHttp();
+    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_4:identity_reviewer" })).status).toBe(403);
+    const seen = await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_1:finance" });
+    expect([seen.status, seen.body.deal.state, Array.isArray(seen.body.ledger)]).toEqual([200, "AGREED", true]);
+    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_2:support" })).body.ledger).toBeNull();
+    expect((await call("GET", `/v1/staff/disputes/${crypto.randomUUID()}`, { staff: "staff_1:finance" })).status).toBe(403);
+    expect((await call("GET", `/v1/staff/disputes/${crypto.randomUUID()}`, { staff: "staff_2:support" })).status).toBe(404);
+  });
+
   it("either side cancels a deal not yet paid, once; a stranger cannot", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     expect((await call("POST", `/v1/deals/${dealId}/cancel`, { user: kit.person(), key: key() })).status).toBe(404);

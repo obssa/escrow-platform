@@ -1,0 +1,129 @@
+import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
+import { appealDispute, decideAppealFinally, decideDispute, reviewIfNegotiationEnded } from "../deals/case-flow.js";
+import { openDispute } from "../deals/dispute-flow.js";
+import { makeOffer } from "../deals/dispute-offer-flow.js";
+import { acceptDelivery, markDelivered } from "../deals/release-flow.js";
+import type { Staff } from "../http/auth.js";
+import { allMigrations } from "../platform/migrations.js";
+import { getDisputeCase, inspectDeal } from "./cases.js";
+
+/** What staff read when handling a case (R2 step 8): the dispute case, agreement first; the deal inspector. */
+
+let db: TestDatabase;
+const kit = createKit(() => db);
+const { clock, context, active, key } = kit;
+const finance: Staff = { staffId: "finance_1", role: "finance" };
+const support: Staff = { staffId: "support_1", role: "support" };
+
+beforeAll(async () => {
+  db = await freshDatabase({ migrations: allMigrations() });
+});
+afterAll(async () => {
+  await db.close();
+});
+
+describe("the dispute case", () => {
+  it("shows the agreed terms first, then every statement, offer, decision, appeal and step, with how the deal was agreed", async () => {
+    clock.now = START;
+    const { deal, buyer, seller } = await active();
+    const opened = value(
+      await openDispute(
+        context(),
+        { userId: buyer },
+        { idempotencyKey: key(), dealId: deal.id, reason: "NOT_DELIVERED", subject: { point: 1 }, statement: "Nothing came." },
+      ),
+    );
+    const disputeId = opened.response.dispute?.id as string;
+    value(await makeOffer(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, kind: "RELEASE" }));
+    clock.now = START + 72 * HOUR;
+    await reviewIfNegotiationEnded(context(), disputeId);
+    value(
+      await decideDispute(context(), "handler_1", {
+        idempotencyKey: key(),
+        disputeId,
+        outcome: "REFUND",
+        deciding: { point: 1 },
+        reason: "NOT_DELIVERED",
+        note: "No proof of sending.",
+      }),
+    );
+    value(await appealDispute(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, statement: "I sent it." }));
+    value(
+      await decideAppealFinally(context(), "handler_2", {
+        idempotencyKey: key(),
+        disputeId,
+        outcome: "REFUND",
+        deciding: { term: "delivery" },
+        reason: "NO_EVIDENCE",
+        note: "Still no proof.",
+      }),
+    );
+
+    const found = value(await getDisputeCase(context(), disputeId));
+    expect(found.terms).toMatchObject({ document: { acceptancePoints: ["Storage is 128 GB", "Screen has no cracks"] } });
+    expect(found.dispute).toMatchObject({
+      dealId: deal.id,
+      state: "CLOSED",
+      openedBy: "buyer",
+      openedById: buyer,
+      reason: "NOT_DELIVERED",
+      point: 1,
+      statement: "Nothing came.",
+      outcome: "REFUND",
+      decidedById: "handler_1",
+      decisionNote: "No proof of sending.",
+      openedAt: START,
+      appealUntil: START + 120 * HOUR,
+    });
+    expect(found.offers).toMatchObject([{ madeBy: "seller", kind: "RELEASE", state: "LAPSED" }]);
+    expect(found.appeal).toMatchObject({
+      by: "seller",
+      statement: "I sent it.",
+      finalOutcome: "REFUND",
+      finalById: "handler_2",
+      finalTerm: "delivery",
+      finalNote: "Still no proof.",
+    });
+    expect(found.events.map((e) => e["event"])).toEqual([
+      "open",
+      "start_negotiation",
+      "offer_made",
+      "negotiation_elapsed",
+      "offer_lapsed",
+      "decide",
+      "appeal",
+      "final_decision",
+      "close",
+    ]);
+    expect(found.agreement.versions).toHaveLength(1);
+    expect(failure(await getDisputeCase(context(), "not-a-dispute"))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await getDisputeCase(context({ mode: "live" }), disputeId))).toEqual({ code: "NOT_FOUND" });
+  });
+});
+
+describe("the deal inspector", () => {
+  it("shows where the deal's money is and what moved it; ledger entries only for roles with ledger rights", async () => {
+    clock.now = START;
+    const { deal, buyer, seller, holdingId } = await active();
+    value(await markDelivered(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id }));
+    value(await acceptDelivery(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id }));
+
+    const seen = value(await inspectDeal(context(), finance, deal.id));
+    expect(seen.deal).toMatchObject({ id: deal.id, state: "ACCEPTED", buyerId: buyer, sellerId: seller, createdAt: START });
+    expect(seen.holdings).toEqual([{ id: holdingId, state: "RELEASE_PENDING", amount: "100000", held: "0" }]);
+    expect(seen.payments).toMatchObject([{ holdingId, state: "SUCCEEDED", result: "funded" }]);
+    expect(seen.payouts).toMatchObject([{ holdingId, state: "QUEUED", attempt: 0, attention: null, hold: null }]);
+    expect(seen.refunds).toEqual([]);
+    expect(seen.events.map((e) => e["event"])).toContain("accept");
+    expect(seen.decisions.length).toBeGreaterThan(0);
+    const events = (seen.ledger ?? []).map((entry) => entry["event"]);
+    expect(events).toEqual(["funding_confirmed", "release_decided"]);
+    expect(seen.ledger?.[0]?.["lines"]).toEqual(expect.arrayContaining([expect.objectContaining({ account: `deal_held:${holdingId}`, direction: "credit" })]));
+
+    expect(value(await inspectDeal(context(), support, deal.id)).ledger).toBeNull();
+    expect(failure(await inspectDeal(context(), finance, "not-a-deal"))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await inspectDeal(context({ mode: "live" }), finance, deal.id))).toEqual({ code: "NOT_FOUND" });
+  });
+});

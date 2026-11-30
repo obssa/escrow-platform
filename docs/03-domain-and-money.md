@@ -564,6 +564,14 @@ The queue never loses a live signal (review of #50):
 - The worker sets work aside and raises its alert in one transaction, so neither happens without the other.
 - The list says how many items are open in all, beyond the 50 it shows.
 
+### 9.2 What staff read (built)
+
+The code is `apps/api/src/backoffice/cases.ts`. Both are read only; every change has its own route and rules.
+
+- **The dispute case** (`GET /v1/staff/disputes/{id}`; administrator, support, dispute handler, compliance): the agreed terms the dispute is about first, then the dispute (who opened it, about what, in their words), every offer, the decision and its note, the appeal and the final decision, every step with who took it, and how the deal was agreed (every version, confirmation and acceptance).
+- **The deal inspector** (`GET /v1/staff/deals/{id}`; every role but identity reviewer): the deal, its holdings with what the ledger holds for each, its payments, payouts and refunds (state, attempt, note, hold), disputes, history and decisions. The ledger entries of its holdings and payments, line by line, only for roles with ledger rights (administrator, finance, compliance).
+- People appear by their ids only; their personal details are not in either view.
+
 ## 10. Tests this document requires
 
 - Every allowed transition is tested; every disallowed pair is tested to be rejected.

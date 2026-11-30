@@ -1,6 +1,7 @@
 import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
+import { getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
@@ -409,6 +410,23 @@ export const routes: readonly Route[] = [
     permission: "work.handle",
     idempotent: true,
     handle: async (call) => answer(await retrySetAside(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, workId: id(call) })),
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/disputes/:id",
+    summary: "A dispute case: the agreed terms first, then the statements, offers, decision, appeal and every step, with how the deal was agreed.",
+    access: "staff",
+    permission: "dispute.read",
+    handle: async (call) => plain(await getDisputeCase(call.ctx, id(call))),
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/deals/:id",
+    summary:
+      "Everything about one deal's money: holdings, payments, payouts, refunds, disputes, history, decisions, and the ledger for roles with ledger rights.",
+    access: "staff",
+    permission: "deal.inspect",
+    handle: async (call) => plain(await inspectDeal(call.ctx, call.staff, id(call))),
   },
   {
     method: "GET",

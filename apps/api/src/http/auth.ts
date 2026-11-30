@@ -21,6 +21,12 @@ export interface Staff {
 export const STAFF_PERMISSIONS = {
   /** Read how a deal was agreed, when handling a case. */
   "agreement.read": ["administrator", "support", "dispute_handler", "compliance"],
+  /** Read a dispute case: the agreement first, then what each side said and did (docs/04: dispute cases). */
+  "dispute.read": ["administrator", "support", "dispute_handler", "compliance"],
+  /** Read everything about one deal's money: holdings, payments, payouts, refunds, history, decisions. */
+  "deal.inspect": ["administrator", "support", "dispute_handler", "finance", "compliance"],
+  /** See ledger entries (docs/04: ledger and reconciliation). */
+  "ledger.read": ["administrator", "finance", "compliance"],
   /** See the work queue, and mark an item handled. Each role sees only the items it handles (backoffice/work.ts). */
   "work.handle": ["administrator", "support", "identity_reviewer", "dispute_handler", "finance", "compliance"],
   /** Approve a payout that is waiting for a person. */
