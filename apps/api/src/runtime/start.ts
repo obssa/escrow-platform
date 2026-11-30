@@ -1,9 +1,10 @@
 import { PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import { migrate } from "@escrow/ledger";
 import pg from "pg";
-import type { ReleaseContext } from "../deals/release-flow.js";
+import { either, sessionAuthenticator } from "../accounts/authenticator.js";
+import { purposeKey } from "../accounts/keys.js";
 import { testAuthenticator } from "../http/auth.js";
-import { buildServer } from "../http/server.js";
+import { buildServer, type ServerContext } from "../http/server.js";
 import { allMigrations } from "../platform/migrations.js";
 import type { Config } from "./config.js";
 import { createSandbox } from "./sandbox.js";
@@ -58,7 +59,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
 
   const now = (): number => Date.now();
   const sandbox = createSandbox(now);
-  const ctx: ReleaseContext = {
+  const ctx: ServerContext = {
     pool,
     ruleSets: [PLACEHOLDER_RULE_SET],
     mode: config.mode,
@@ -66,10 +67,16 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     parties: sandbox.parties,
     provider: sandbox.provider,
     destinations: sandbox.destinations,
-    secrets: { handoverCode: config.handoverCodeSecret },
+    sms: sandbox.sms,
+    secrets: { handoverCode: config.handoverCodeSecret, accounts: purposeKey(config.handoverCodeSecret, "accounts") },
   };
 
-  const app = buildServer({ ctx, auth: testAuthenticator(), testRoutes: sandbox.routes, onError: (error) => report.error("request", error) });
+  const app = buildServer({
+    ctx,
+    auth: either(testAuthenticator(), sessionAuthenticator(ctx)),
+    testRoutes: sandbox.routes,
+    onError: (error) => report.error("request", error),
+  });
   const url = await app.listen({ host: config.host, port: config.port });
 
   const stopping = new AbortController();

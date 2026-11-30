@@ -1,6 +1,8 @@
 import { KEY_POINTS, type Level, PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import type { TestDatabase } from "@escrow/ledger/testing";
 import { type Destination, type PaymentProvider, Simulator } from "@escrow/payments";
+import type { AccountContext } from "../src/accounts/account-flow.js";
+import { SimulatedSms } from "../src/accounts/sms.js";
 import { acceptTerms, confirmKeyPoint, type DealView, getDeal, proposeDeal } from "../src/deals/agreement-flow.js";
 import { settlePayment, startPayment } from "../src/deals/funding-flow.js";
 import type { ReleaseContext } from "../src/deals/release-flow.js";
@@ -42,6 +44,7 @@ export function createKit(db: () => TestDatabase) {
   const levels = new Map<string, Level>();
   const destinations = new Map<string, Destination>();
   const sim = new Simulator({ secret: "kit-secret", now: () => clock.now });
+  const sms = new SimulatedSms();
 
   const person = (level: Level = "L2"): string => {
     serial += 1;
@@ -51,7 +54,7 @@ export function createKit(db: () => TestDatabase) {
     return id;
   };
   const key = (): string => `key-${++serial}`;
-  const context = (change: Partial<ReleaseContext> = {}): ReleaseContext => ({
+  const context = (change: Partial<ReleaseContext & AccountContext> = {}): ReleaseContext & AccountContext => ({
     pool: db().app,
     ruleSets: [PLACEHOLDER_RULE_SET],
     mode: "test",
@@ -59,7 +62,8 @@ export function createKit(db: () => TestDatabase) {
     parties: { levelOf: (id) => Promise.resolve(levels.get(id) ?? null) },
     provider: sim,
     destinations: { payoutDestinationOf: (id) => Promise.resolve(destinations.get(id) ?? null) },
-    secrets: { handoverCode: "h".repeat(32) },
+    sms,
+    secrets: { handoverCode: "h".repeat(32), accounts: "a".repeat(64) },
     ...change,
   });
 
@@ -113,5 +117,5 @@ export function createKit(db: () => TestDatabase) {
       },
     }) as PaymentProvider;
 
-  return { clock, sim, levels, destinations, person, key, context, proposed, agree, agreed, active, providerLike };
+  return { clock, sim, sms, levels, destinations, person, key, context, proposed, agree, agreed, active, providerLike };
 }

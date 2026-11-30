@@ -4,6 +4,7 @@ import { SIGNATURE_HEADER } from "@escrow/payments";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, START, terms } from "../../test/kit.js";
+import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { setPayoutsPaused } from "../deals/release-flow.js";
 import { processInbox, processOutbox } from "../deals/worker.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -66,7 +67,8 @@ async function agreedOverHttp(change: Parameters<typeof terms>[0] = {}) {
 
 beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
-  app = buildServer({ ctx: context(), auth: testAuthenticator(), onError: (error) => unexpected.push(error) });
+  // As in the sandbox: the test header, or a real session.
+  app = buildServer({ ctx: context(), auth: either(testAuthenticator(), sessionAuthenticator(context())), onError: (error) => unexpected.push(error) });
 });
 afterAll(async () => {
   await app.close();
@@ -667,6 +669,52 @@ describe("provider callbacks", () => {
     expect((await call("POST", url, { raw, headers: callback.headers })).status).toBe(200);
     const stored = await db.app.query("SELECT count(*)::int AS n FROM app.inbox WHERE reference = $1", [payment.body.paymentId]);
     expect(stored.rows[0].n).toBe(1);
+  });
+});
+
+describe("signing in over HTTP (docs/adr/0005-sign-in.md)", () => {
+  it("proves a number, sets a PIN, and the session it gives signs the person in", async () => {
+    clock.now = START + 400 * 24 * 3_600_000;
+    const phone = "+251911505050";
+    expect((await call("POST", "/v1/auth/codes", { body: { phone: "0811" } })).body.code).toBe("INVALID_PHONE");
+    expect((await call("POST", "/v1/auth/codes", { body: { number: phone } })).body.code).toBe("INVALID_REQUEST");
+    const sent = await call("POST", "/v1/auth/codes", { body: { phone: "0911 50 50 50" } });
+    expect(sent.status).toBe(202);
+    expect((await call("POST", "/v1/auth/codes", { body: { phone } })).status).toBe(429);
+    const wrong = await call("POST", `/v1/auth/codes/${sent.body.challengeId}/verify`, { body: { code: "000000" } });
+    expect([wrong.status, wrong.body.code, wrong.body.triesLeft]).toEqual([422, "CODE_WRONG", 4]);
+    const proven = await call("POST", `/v1/auth/codes/${sent.body.challengeId}/verify`, { body: { code: kit.sms.lastCodeTo(phone) } });
+    expect([proven.status, proven.body.hasAccount]).toEqual([200, false]);
+    expect((await call("POST", "/v1/auth/pin", { body: { proof: proven.body.proof, pin: "111111" } })).body).toMatchObject({
+      code: "WEAK_PIN",
+      reason: "TOO_EASY",
+    });
+    const signedIn = await call("POST", "/v1/auth/pin", { body: { proof: proven.body.proof, pin: "583920" } });
+    expect([signedIn.status, signedIn.body.created]).toEqual([200, true]);
+    const bearer = { authorization: `Bearer ${signedIn.body.session}` };
+
+    // The session signs the person in, like any other: they can start a deal.
+    const listed = await call("GET", "/v1/auth/sessions", { headers: bearer });
+    expect([listed.status, listed.body.sessions.length, listed.body.sessions[0].current]).toEqual([200, 1, true]);
+    expect((await call("GET", "/v1/deals/01900000-0000-7000-8000-000000000000", { headers: bearer })).status).toBe(404);
+    // The test header has no session: session routes refuse it.
+    expect((await call("GET", "/v1/auth/sessions", { user: "user_1" })).body.code).toBe("NO_SESSION");
+
+    const stepWrong = await call("POST", "/v1/auth/step-up", { headers: bearer, body: { pin: "000001" } });
+    expect([stepWrong.status, stepWrong.body.code, stepWrong.body.triesLeft]).toEqual([422, "PIN_WRONG", 4]);
+    expect((await call("POST", "/v1/auth/step-up", { headers: bearer, body: { pin: "583920" } })).status).toBe(200);
+
+    const again = await call("POST", "/v1/auth/device", { body: { device: signedIn.body.device, pin: "583920" } });
+    expect([again.status, again.body.device]).toEqual([200, null]);
+    const other = { authorization: `Bearer ${again.body.session}` };
+    const both = await call("GET", "/v1/auth/sessions", { headers: bearer });
+    const otherId = both.body.sessions.find((s: { current: boolean }) => !s.current).id;
+    expect((await call("POST", `/v1/auth/sessions/${otherId}/end`, { headers: bearer })).status).toBe(200);
+    expect((await call("GET", "/v1/auth/sessions", { headers: other })).status).toBe(401);
+    expect((await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } })).status).toBe(401);
+
+    expect((await call("POST", "/v1/auth/sign-out", { headers: bearer })).body).toEqual({ signedOut: true });
+    expect((await call("GET", "/v1/auth/sessions", { headers: bearer })).status).toBe(401);
   });
 });
 

@@ -48,6 +48,8 @@ Claim tags ([Confirmed], [Verify], [Counsel]) are defined in `01-system-overview
 
 ## 3. Sign-in and authorisation
 
+How it is built, and what still needs the owner: `docs/adr/0005-sign-in.md`.
+
 **People**
 
 - Account identifier: phone number, confirmed by SMS code. The code proves the phone number only; it never authorises a money action.

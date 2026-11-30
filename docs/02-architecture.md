@@ -201,45 +201,53 @@ The code is in `packages/payments`. Every call returns either a result or a name
 
 The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS; the reasons are in `docs/adr/0001-http-framework.md`.
 
-| Endpoint                                             | Who                    | What it does                                                             |
-| ---------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------ |
-| `POST /v1/deals`                                     | Customer               | Propose a deal                                                           |
-| `GET /v1/deals/{id}`                                 | A party to the deal    | The deal as that party sees it                                           |
-| `POST /v1/deals/{id}/key-points/{point}/confirm`     | A party                | Confirm one key point                                                    |
-| `POST /v1/deals/{id}/accept`                         | A party                | Accept the terms                                                         |
-| `POST /v1/deals/{id}/terms`                          | A party                | Ask for different terms                                                  |
-| `POST /v1/deals/{id}/cancel`                         | A party                | Cancel a deal not yet paid                                               |
-| `POST /v1/deals/{id}/cancel-requests`                | A party                | Ask to cancel a paid deal                                                |
-| `POST /v1/deals/{id}/cancel-requests/{rid}/answer`   | The other party        | Agree (the buyer is refunded) or decline                                 |
-| `POST /v1/deals/{id}/cancel-requests/{rid}/withdraw` | The party who asked    | Take the request back                                                    |
-| `POST /v1/deals/{id}/disputes`                       | A party                | Open a dispute about one agreed point or term; the money freezes         |
-| `POST /v1/deals/{id}/disputes/appeal`                | A party                | Appeal a case handler's decision before the appeal time ends             |
-| `POST /v1/deals/{id}/dispute-offers`                 | A party in the dispute | Offer to release or refund everything; replaces any open offer           |
-| `POST /v1/deals/{id}/dispute-offers/{oid}/answer`    | The other party        | Accept (carried out at once) or decline                                  |
-| `POST /v1/deals/{id}/dispute-offers/{oid}/withdraw`  | The party who made it  | Take the offer back                                                      |
-| `POST /v1/deals/{id}/payments`                       | The buyer              | Start or continue paying                                                 |
-| `POST /v1/deals/{id}/deliver`                        | The seller             | Mark delivered                                                           |
-| `POST /v1/deals/{id}/accept-delivery`                | The buyer              | Accept the delivery; the money is released                               |
-| `POST /v1/deals/{id}/handover-code`                  | The buyer              | Get the handover code (in-person deals); a new one replaces the last     |
-| `POST /v1/deals/{id}/handover`                       | The seller             | Enter the code; a correct one accepts the deal                           |
-| `POST /v1/webhooks/providers/{code}`                 | A payment provider     | Callback; the signature is checked on the raw body                       |
-| `GET /v1/staff/deals/{id}/agreement`                 | Staff with the role    | The full record of how a deal was agreed                                 |
-| `GET /v1/staff/work`                                 | Staff                  | The work queue: messages for people this role handles, oldest first      |
-| `GET /v1/staff/disputes/{id}`                        | Staff with the role    | The dispute case, the agreed terms first                                 |
-| `GET /v1/staff/deals/{id}`                           | Staff with the role    | Everything about one deal's money; ledger lines for ledger roles         |
-| `POST /v1/staff/work/{id}/handled`                   | Staff                  | Mark an item handled, with a note; moves no money                        |
-| `POST /v1/staff/disputes/{id}/decide`                | Staff with the role    | Decide a dispute in review: release or refund, what decides it, and why  |
-| `POST /v1/staff/disputes/{id}/final`                 | Staff with the role    | Decide an appeal (another case handler); carried out at once             |
-| `POST /v1/staff/payouts/{id}/approve`                | Staff with the role    | Approve a payout that is waiting for a person                            |
-| `GET /v1/staff/switches/payouts-paused`              | Staff with the role    | Whether payouts are paused, and who changed it last and when             |
-| `PUT /v1/staff/switches/payouts-paused`              | Staff with the role    | Pause or resume all payouts                                              |
-| `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role    | Send a payout again after fixing what stopped it                         |
-| `POST /v1/staff/refunds/{id}/requeue`                | Staff with the role    | Send a refund again after fixing what stopped it                         |
-| `POST /v1/staff/payouts/{id}/lift-hold`              | Staff with the role    | Lift a hold once the provider no longer says an earlier attempt was made |
-| `POST /v1/staff/refunds/{id}/lift-hold`              | Staff with the role    | The same for a refund                                                    |
-| `POST /v1/staff/payouts/{id}/resolve-hold`           | Staff with the role    | Resolve a hold as made: the earlier attempt paid the seller, once        |
-| `POST /v1/staff/refunds/{id}/resolve-hold`           | Staff with the role    | The same for a refund                                                    |
-| `GET /healthz`, `GET /readyz`, `GET /openapi.json`   | Anyone                 | Health, readiness, and the API description                               |
+| Endpoint                                             | Who                          | What it does                                                                                   |
+| ---------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------- |
+| `POST /v1/deals`                                     | Customer                     | Propose a deal                                                                                 |
+| `GET /v1/deals/{id}`                                 | A party to the deal          | The deal as that party sees it                                                                 |
+| `POST /v1/deals/{id}/key-points/{point}/confirm`     | A party                      | Confirm one key point                                                                          |
+| `POST /v1/deals/{id}/accept`                         | A party                      | Accept the terms                                                                               |
+| `POST /v1/deals/{id}/terms`                          | A party                      | Ask for different terms                                                                        |
+| `POST /v1/deals/{id}/cancel`                         | A party                      | Cancel a deal not yet paid                                                                     |
+| `POST /v1/deals/{id}/cancel-requests`                | A party                      | Ask to cancel a paid deal                                                                      |
+| `POST /v1/deals/{id}/cancel-requests/{rid}/answer`   | The other party              | Agree (the buyer is refunded) or decline                                                       |
+| `POST /v1/deals/{id}/cancel-requests/{rid}/withdraw` | The party who asked          | Take the request back                                                                          |
+| `POST /v1/deals/{id}/disputes`                       | A party                      | Open a dispute about one agreed point or term; the money freezes                               |
+| `POST /v1/deals/{id}/disputes/appeal`                | A party                      | Appeal a case handler's decision before the appeal time ends                                   |
+| `POST /v1/deals/{id}/dispute-offers`                 | A party in the dispute       | Offer to release or refund everything; replaces any open offer                                 |
+| `POST /v1/deals/{id}/dispute-offers/{oid}/answer`    | The other party              | Accept (carried out at once) or decline                                                        |
+| `POST /v1/deals/{id}/dispute-offers/{oid}/withdraw`  | The party who made it        | Take the offer back                                                                            |
+| `POST /v1/deals/{id}/payments`                       | The buyer                    | Start or continue paying                                                                       |
+| `POST /v1/deals/{id}/deliver`                        | The seller                   | Mark delivered                                                                                 |
+| `POST /v1/deals/{id}/accept-delivery`                | The buyer                    | Accept the delivery; the money is released                                                     |
+| `POST /v1/deals/{id}/handover-code`                  | The buyer                    | Get the handover code (in-person deals); a new one replaces the last                           |
+| `POST /v1/deals/{id}/handover`                       | The seller                   | Enter the code; a correct one accepts the deal                                                 |
+| `POST /v1/webhooks/providers/{code}`                 | A payment provider           | Callback; the signature is checked on the raw body                                             |
+| `POST /v1/auth/codes`                                | Anyone                       | Send a sign-in code by SMS to a phone number; the same answer whether or not it has an account |
+| `POST /v1/auth/codes/{id}/verify`                    | Anyone                       | Check the code; gives a one-time proof of the number                                           |
+| `POST /v1/auth/pin`                                  | Anyone with the proof        | Make the account and set the PIN, or enter it; trusts the device and starts a session          |
+| `POST /v1/auth/device`                               | Anyone with a trusted device | The PIN alone starts a session                                                                 |
+| `POST /v1/auth/step-up`                              | Signed in                    | Give the PIN again before a money action                                                       |
+| `POST /v1/auth/sign-out`                             | Signed in                    | End this session                                                                               |
+| `GET /v1/auth/sessions`                              | Signed in                    | Where the person is signed in                                                                  |
+| `POST /v1/auth/sessions/{id}/end`                    | Signed in                    | End one of their sessions                                                                      |
+| `GET /v1/staff/deals/{id}/agreement`                 | Staff with the role          | The full record of how a deal was agreed                                                       |
+| `GET /v1/staff/work`                                 | Staff                        | The work queue: messages for people this role handles, oldest first                            |
+| `GET /v1/staff/disputes/{id}`                        | Staff with the role          | The dispute case, the agreed terms first                                                       |
+| `GET /v1/staff/deals/{id}`                           | Staff with the role          | Everything about one deal's money; ledger lines for ledger roles                               |
+| `POST /v1/staff/work/{id}/handled`                   | Staff                        | Mark an item handled, with a note; moves no money                                              |
+| `POST /v1/staff/disputes/{id}/decide`                | Staff with the role          | Decide a dispute in review: release or refund, what decides it, and why                        |
+| `POST /v1/staff/disputes/{id}/final`                 | Staff with the role          | Decide an appeal (another case handler); carried out at once                                   |
+| `POST /v1/staff/payouts/{id}/approve`                | Staff with the role          | Approve a payout that is waiting for a person                                                  |
+| `GET /v1/staff/switches/payouts-paused`              | Staff with the role          | Whether payouts are paused, and who changed it last and when                                   |
+| `PUT /v1/staff/switches/payouts-paused`              | Staff with the role          | Pause or resume all payouts                                                                    |
+| `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role          | Send a payout again after fixing what stopped it                                               |
+| `POST /v1/staff/refunds/{id}/requeue`                | Staff with the role          | Send a refund again after fixing what stopped it                                               |
+| `POST /v1/staff/payouts/{id}/lift-hold`              | Staff with the role          | Lift a hold once the provider no longer says an earlier attempt was made                       |
+| `POST /v1/staff/refunds/{id}/lift-hold`              | Staff with the role          | The same for a refund                                                                          |
+| `POST /v1/staff/payouts/{id}/resolve-hold`           | Staff with the role          | Resolve a hold as made: the earlier attempt paid the seller, once                              |
+| `POST /v1/staff/refunds/{id}/resolve-hold`           | Staff with the role          | The same for a refund                                                                          |
+| `GET /healthz`, `GET /readyz`, `GET /openapi.json`   | Anyone                       | Health, readiness, and the API description                                                     |
 
 Every staff action that changes something takes an `Idempotency-Key`, as customer actions do, so a repeated request is carried out once.
 

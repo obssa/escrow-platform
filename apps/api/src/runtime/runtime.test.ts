@@ -256,8 +256,9 @@ describe("the running service in test mode", () => {
   const key = (): string => `e2e-${++serial}`;
   const person = (): string => `person_${++serial}`;
 
-  async function http(method: string, path: string, options: { user?: string; key?: string; body?: unknown } = {}) {
+  async function http(method: string, path: string, options: { user?: string; key?: string; body?: unknown; bearer?: string } = {}) {
     const headers: Record<string, string> = {};
+    if (options.bearer !== undefined) headers["authorization"] = `Bearer ${options.bearer}`;
     if (options.user !== undefined) headers["x-test-user"] = options.user;
     if (options.key !== undefined) headers["idempotency-key"] = options.key;
     if (options.body !== undefined) headers["content-type"] = "application/json";
@@ -364,6 +365,19 @@ describe("the running service in test mode", () => {
     expect((await http("POST", `/v1/test/payments/${gaveUp.paymentId}/fail`, { user: gaveUp.buyer })).body).toEqual({ state: "failed" });
     expect((await http("POST", "/v1/test/payments/no-such-payment/pay", { user: gaveUp.buyer })).status).toBe(404);
     expect((await http("POST", `/v1/test/payments/${gaveUp.paymentId}/pay`)).status).toBe(401);
+  });
+
+  it("signs a person in for real: the sandbox keeps the SMS code where a phone would get it", async () => {
+    const sent = await http("POST", "/v1/auth/codes", { body: { phone: "0711 22 33 44" } });
+    expect(sent.status).toBe(202);
+    const read = await http("GET", `/v1/test/sms/${encodeURIComponent("+251711223344")}`);
+    expect(read.body["code"]).toMatch(/^\d{6}$/);
+    expect((await http("GET", "/v1/test/sms/0911000999")).status).toBe(404);
+    expect((await http("GET", "/v1/test/sms/not-a-number")).status).toBe(404);
+    const proven = await http("POST", `/v1/auth/codes/${sent.body["challengeId"] as string}/verify`, { body: { code: read.body["code"] } });
+    const signedIn = await http("POST", "/v1/auth/pin", { body: { proof: proven.body["proof"], pin: "583920" } });
+    const sessions = await http("GET", "/v1/auth/sessions", { bearer: signedIn.body["session"] as string });
+    expect([sessions.status, (sessions.body["sessions"] as unknown[]).length]).toEqual([200, 1]);
   });
 
   it("in the sandbox any well-formed id is a verified person, and anything else is nobody", async () => {

@@ -1,6 +1,18 @@
 import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
+import {
+  type AccountContext,
+  endSession,
+  listSessions,
+  type SessionInfo,
+  sendCode,
+  signInOnDevice,
+  signInWithProof,
+  signOut,
+  stepUp,
+  verifyCode,
+} from "../accounts/account-flow.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
@@ -30,13 +42,18 @@ import {
   appealBody,
   cancelAnswerBody,
   changeTermsBody,
+  codeBody,
   decideBody,
+  devicePinBody,
   disputeBody,
   handledBody,
   handoverBody,
   offerAnswerBody,
   offerBody,
   pauseBody,
+  phoneBody,
+  pinBody,
+  proofPinBody,
   proposeBody,
   requeueBody,
   seenVersionBody,
@@ -61,8 +78,11 @@ type Access =
   /** A payment provider, proven by the signature on the body. */
   | "provider";
 
+/** Everything a request may need: the deal and money code's context, and the accounts'. */
+export type ServerContext = ReleaseContext & AccountContext;
+
 export interface Call {
-  readonly ctx: ReleaseContext;
+  readonly ctx: ServerContext;
   readonly params: Readonly<Record<string, string>>;
   readonly headers: RequestHeaders;
   /** The body, already checked against the route's schema. */
@@ -379,6 +399,70 @@ export const routes: readonly Route[] = [
     },
   },
   {
+    method: "POST",
+    path: "/v1/auth/codes",
+    summary: "Send a six-digit code by SMS to prove a phone number. The answer is the same whether or not the number has an account.",
+    access: "public",
+    body: phoneBody,
+    handle: async (call) => plain(await sendCode(call.ctx, { phone: (call.body as z.infer<typeof phoneBody>).phone }), 202),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/codes/:id/verify",
+    summary: "Check the code. The right one gives a one-time proof of the number, to set or enter the PIN, and says whether it has an account.",
+    access: "public",
+    body: codeBody,
+    handle: async (call) => plain(await verifyCode(call.ctx, { challengeId: id(call), code: (call.body as z.infer<typeof codeBody>).code })),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/pin",
+    summary: "With the proof: make the account and set the PIN, or enter it. Trusts this device and starts a session.",
+    access: "public",
+    body: proofPinBody,
+    handle: async (call) => plain(await signInWithProof(call.ctx, call.body as z.infer<typeof proofPinBody>)),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/device",
+    summary: "On a device trusted before: the PIN alone starts a session.",
+    access: "public",
+    body: devicePinBody,
+    handle: async (call) => plain(await signInOnDevice(call.ctx, call.body as z.infer<typeof devicePinBody>)),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/step-up",
+    summary: "Give the PIN again in this session, before a money action.",
+    access: "user",
+    body: pinBody,
+    handle: async (call) => plain(await stepUp(call.ctx, sessionOf(call), call.body as z.infer<typeof pinBody>)),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/sign-out",
+    summary: "End this session.",
+    access: "user",
+    handle: async (call) => {
+      await signOut(call.ctx, sessionOf(call));
+      return { status: 200, body: { signedOut: true } };
+    },
+  },
+  {
+    method: "GET",
+    path: "/v1/auth/sessions",
+    summary: "Where this person is signed in: their open sessions, newest first.",
+    access: "user",
+    handle: async (call) => ({ status: 200, body: { sessions: [...(await listSessions(call.ctx, sessionOf(call)))] } }),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/sessions/:id/end",
+    summary: "End one of this person's sessions, on any device.",
+    access: "user",
+    handle: async (call) => plain(await endSession(call.ctx, sessionOf(call), id(call))),
+  },
+  {
     method: "GET",
     path: "/v1/staff/work",
     summary: "The work queue: messages for people that this staff member's role handles, oldest first (at most 50).",
@@ -606,9 +690,15 @@ function parseBody(route: Route, raw: Uint8Array): unknown {
 }
 
 const NOBODY: Actor = { userId: "" };
+
+/** The session of a person signed in for real. The test-mode header has none, so session routes refuse it. */
+function sessionOf(call: Call): SessionInfo {
+  if (call.actor.session === undefined) throw new Refusal("NO_SESSION");
+  return { accountId: call.actor.userId, ...call.actor.session };
+}
 const NO_STAFF: Staff = { staffId: "", role: "support" };
 
-async function callFor(route: Route, ctx: ReleaseContext, auth: Authenticator, request: FastifyRequest): Promise<Call> {
+async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, request: FastifyRequest): Promise<Call> {
   const headers = headersOf(request);
   let actor = NOBODY;
   let staff = NO_STAFF;
@@ -686,7 +776,7 @@ export function openApi(): Json {
 /* ---- The server ---- */
 
 export interface ServerOptions {
-  readonly ctx: ReleaseContext;
+  readonly ctx: ServerContext;
   readonly auth: Authenticator;
   /** Extra endpoints that exist only in test mode, such as making the simulated customer pay. Not part of the API description. */
   readonly testRoutes?: readonly Route[];
