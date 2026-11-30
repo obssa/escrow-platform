@@ -733,14 +733,16 @@ function destinationFingerprint(ctx: ReleaseContext, reference: string, destinat
  * of the first request; if it was never made, its failure is booked, so a person can requeue the payout under a new
  * reference to the account now (review of #84). Otherwise it stays sent, and settles as the provider answers.
  */
-async function accountChanged(ctx: ReleaseContext, payout: PayoutRow): Promise<Sent> {
+async function accountChanged(ctx: ReleaseContext, payout: PayoutRow, reason: "DESTINATION_CHANGED" | "DESTINATION_UNKNOWN"): Promise<Sent> {
   if (payout.unanswered_recent) return "held";
   const known = await bounded(confirmTransfer(ctx.provider, "transfer", { reference: payout.reference, amount: birrAmount(payout.amount) }), PROVIDER_CALL_MS, {
     outcome: "retry",
     error: NO_ANSWER.error,
   });
   const neverMade = known.outcome === "failed" || (known.outcome === "retry" && known.error.code === "NOT_FOUND");
-  return neverMade && (await failPayout(ctx, payout, "DESTINATION_CHANGED", null, true)) ? "refused" : "held";
+  // Booked under the reason that was found: an unknown account (no fingerprint kept, or a key rotated) is never
+  // reported as a changed one (review of #86).
+  return neverMade && (await failPayout(ctx, payout, reason, null, true)) ? "refused" : "held";
 }
 
 /**
@@ -799,7 +801,11 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   const go = unwrap(
     await transact(
       ctx.pool,
-      async (tx): Promise<Result<Started | "paused" | "busy" | "held" | "changed" | "nothing_to_do" | "new_device" | "account_changed", never>> => {
+      async (
+        tx,
+      ): Promise<
+        Result<Started | "paused" | "busy" | "held" | "changed" | "nothing_to_do" | "new_device" | "DESTINATION_CHANGED" | "DESTINATION_UNKNOWN", never>
+      > => {
         const current = await lockPayout(tx, ctx, payout);
         locked = current;
         const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused' FOR SHARE");
@@ -820,8 +826,9 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
         const sentBefore = await tx.query("SELECT destination_hash FROM app.transfer_attempts WHERE reference = $1", [current.reference]);
         const before = sentBefore.rows[0] as { destination_hash: string | null } | undefined;
         if (before !== undefined && before.destination_hash !== fingerprint) {
-          await markIfClear(tx, ctx.mode, current, before.destination_hash === null ? "DESTINATION_UNKNOWN" : "DESTINATION_CHANGED");
-          return ok("account_changed");
+          const reason = before.destination_hash === null ? "DESTINATION_UNKNOWN" : "DESTINATION_CHANGED";
+          await markIfClear(tx, ctx.mode, current, reason);
+          return ok(reason);
         }
         if (!(await claimSend(tx, "payouts", current.id, sender))) return ok("busy");
         if (current.state !== "SUBMITTED") {
@@ -844,7 +851,7 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
       },
     ),
   );
-  if (go === "account_changed") return accountChanged(ctx, payout);
+  if (go === "DESTINATION_CHANGED" || go === "DESTINATION_UNKNOWN") return accountChanged(ctx, payout, go);
   if (typeof go === "string") return go;
 
   // 2. Ask the provider to make the transfer. Not in a transaction. The claim is given up however this ends.

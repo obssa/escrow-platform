@@ -186,9 +186,12 @@ const en = {
       sending: "Being sent to your account.",
       checking: "Our staff check large payouts before they are sent. It will be sent once they have.",
       withStaff: "Our staff are looking at it. Your money is safe with us meanwhile.",
-      later: "Large payouts are sent after a short wait: this one goes out after {when}.",
+      later: "Large payouts are sent after a wait: this one goes out after {when}.",
+      paused: "Payouts are paused for a short while. Yours goes out as soon as they start again.",
       newDevice:
-        "You signed in on a new device or added a passkey lately, so this payout waits until {when}. If that was not you, call us: it keeps your money safe if someone else got into your account.",
+        "You signed in on a new device or added a passkey lately, so this payout waits until {when}. If that was not you, tell us at once: the wait keeps your money safe if someone else got into your account.",
+      newDeviceThenCheck:
+        "You signed in on a new device or added a passkey lately, so this payout waits until {when}; then our staff check it before it is sent. If that was not you, tell us at once.",
     },
     next: {
       readConfirm: "Read the terms below, confirm each key point, then accept.",
@@ -519,8 +522,10 @@ const am: Messages = {
       sending: "ወደ ሂሳብዎ እየተላከ ነው።",
       checking: "ሠራተኞቻችን ትላልቅ ክፍያዎችን ከመላካቸው በፊት ያረጋግጣሉ። ካረጋገጡ በኋላ ይላካል።",
       withStaff: "ሠራተኞቻችን እየተመለከቱት ነው። እስከዚያው ገንዘብዎ በእኛ ዘንድ ደህንነቱ የተጠበቀ ነው።",
-      later: "ትላልቅ ክፍያዎች ከአጭር ጊዜ ቆይታ በኋላ ይላካሉ፤ ይህ ክፍያ ከ{when} በኋላ ይላካል።",
-      newDevice: "በቅርቡ በአዲስ መሣሪያ ገብተዋል ወይም ፓስኪ አክለዋል፤ ስለዚህ ይህ ክፍያ እስከ {when} ድረስ ይቆያል። እርስዎ ካልሆኑ ይደውሉልን፤ ሌላ ሰው ወደ ሂሳብዎ ቢገባ ገንዘብዎን ይጠብቃል።",
+      later: "ትላልቅ ክፍያዎች ከቆይታ በኋላ ይላካሉ፤ ይህ ክፍያ ከ{when} በኋላ ይላካል።",
+      paused: "ክፍያዎች ለአጭር ጊዜ ቆመዋል። እንደገና ሲጀምሩ የእርስዎ ወዲያውኑ ይላካል።",
+      newDevice: "በቅርቡ በአዲስ መሳሪያ ገብተዋል ወይም የይለፍ ቁልፍ አክለዋል፤ ስለዚህ ይህ ክፍያ እስከ {when} ድረስ ይቆያል። እርስዎ ካልሆኑ ወዲያውኑ ያሳውቁን፤ ሌላ ሰው ወደ መለያዎ ቢገባ ቆይታው ገንዘብዎን ይጠብቃል።",
+      newDeviceThenCheck: "በቅርቡ በአዲስ መሳሪያ ገብተዋል ወይም የይለፍ ቁልፍ አክለዋል፤ ስለዚህ ይህ ክፍያ እስከ {when} ድረስ ይቆያል፤ ከዚያም ሠራተኞቻችን ከመላኩ በፊት ያረጋግጡታል። እርስዎ ካልሆኑ ወዲያውኑ ያሳውቁን።",
     },
     next: {
       readConfirm: "ከታች ያሉትን ውሎች ያንብቡ፣ እያንዳንዱን ዋና ነጥብ ያረጋግጡ፣ ከዚያም ይቀበሉ።",

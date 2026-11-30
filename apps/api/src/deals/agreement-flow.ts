@@ -149,6 +149,10 @@ export type DealView = {
     readonly amount: MoneyView;
     readonly notBefore: number;
     readonly newDeviceUntil: number | null;
+    /** A person must act before it goes further (stopped, held, or nothing to decide by). Never which reason: that is for staff. */
+    readonly withStaff: boolean;
+    /** Every payout is paused for now. */
+    readonly paused: boolean;
   } | null;
   /** The deal's latest dispute, if it has one: what it is about, under which version of the terms, and in whose words. */
   readonly dispute: {
@@ -284,11 +288,14 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
   // The seller's own payout: what they are owed is theirs to see; the buyer is told only that the money was released.
   const payouts =
     yourSide === "seller"
-      ? await tx.query(`SELECT state, amount::text AS amount, ${MS("not_before")} AS not_before FROM app.payouts WHERE deal_id = $1 ORDER BY id DESC LIMIT 1`, [
-          deal.id,
-        ])
+      ? await tx.query(
+          `SELECT p.state, p.amount::text AS amount, ${MS("p.not_before")} AS not_before, (p.attention IS NOT NULL OR p.hold IS NOT NULL) AS with_staff,
+                  (SELECT is_on FROM app.switches WHERE name = 'payouts_paused') AS paused
+             FROM app.payouts p WHERE p.deal_id = $1 ORDER BY p.id DESC LIMIT 1`,
+          [deal.id],
+        )
       : { rows: [] };
-  const payout = payouts.rows[0] as { state: string; amount: string; not_before: string } | undefined;
+  const payout = payouts.rows[0] as { state: string; amount: string; not_before: string; with_staff: boolean; paused: boolean } | undefined;
   const offers =
     dispute === undefined
       ? { rows: [] }
@@ -341,7 +348,14 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
     payout:
       payout === undefined
         ? null
-        : { state: payout.state, amount: { amount: payout.amount, currency: "ETB" }, notBefore: Number(payout.not_before), newDeviceUntil: null },
+        : {
+            state: payout.state,
+            amount: { amount: payout.amount, currency: "ETB" },
+            notBefore: Number(payout.not_before),
+            newDeviceUntil: null,
+            withStaff: payout.with_staff,
+            paused: payout.paused,
+          },
     dispute:
       dispute === undefined
         ? null
@@ -814,11 +828,12 @@ export async function getDeal(ctx: Context, actor: Actor, dealId: string): Promi
   const side = deal === null ? null : sideOf(deal, actor);
   if (deal === null || side === null) return err({ code: "NOT_FOUND" });
   const seen = await view(ctx.pool, deal, side);
-  // A payout not yet sent: whether, and until when, it waits after a new device on the seller's own account.
-  if (seen.payout === null || seen.payout.state === "CONFIRMED") return ok(seen);
+  // A payout not yet handed to the provider: whether, and until when, it waits after a new device on the seller's own
+  // account. One already handed over is not stopped by it, so it is never said to wait (review of #86).
+  if (seen.payout === null || !["QUEUED", "APPROVED", "AWAITING_APPROVAL"].includes(seen.payout.state)) return ok(seen);
   const held = await payeeHeldUntil(ctx, deal.seller_id);
-  const until = held.until > ctx.now() && held.reason === null ? held.until : null;
-  return ok({ ...seen, payout: { ...seen.payout, newDeviceUntil: until } });
+  if (held.reason !== null) return ok({ ...seen, payout: { ...seen.payout, withStaff: true } });
+  return ok({ ...seen, payout: { ...seen.payout, newDeviceUntil: held.until > ctx.now() ? held.until : null } });
 }
 
 export type AgreementRecord = {

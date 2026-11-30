@@ -237,22 +237,31 @@ export interface PayoutView {
   readonly notBefore: number;
   /** Until when nothing goes out because a device was trusted or a passkey added on the seller's account lately. */
   readonly newDeviceUntil: number | null;
+  /** A person must act before it goes further. */
+  readonly withStaff: boolean;
+  /** Every payout is paused for now. */
+  readonly paused: boolean;
 }
 
 export type PayoutNote =
-  | { readonly key: "paid" | "onItsWay" | "checking" | "withStaff" | "sending" }
-  | { readonly key: "newDevice" | "later"; readonly at: number };
+  | { readonly key: "paid" | "onItsWay" | "checking" | "withStaff" | "sending" | "paused" }
+  | { readonly key: "newDevice" | "newDeviceThenCheck" | "later"; readonly at: number };
 
 /**
- * What the seller is told about their payout, most important first: paid; a wait after a new device on their account
- * (docs/04, threat 3), so a takeover cannot cash out at once; a wait every large payout has; a check by staff.
+ * What the seller is told about their payout, most important first: paid; with our staff (stopped, held, or anything a
+ * person must decide); on its way once handed to the provider; a wait after a new device on their account (docs/04,
+ * threat 3), named with the latest time it may go and whether staff check it after; a wait every large payout has; a
+ * check by staff; all payouts paused; being sent. Nothing claims more than is true (review of #86).
  */
 export function payoutNote(payout: PayoutView, now: number): PayoutNote {
   if (payout.state === "CONFIRMED") return { key: "paid" };
-  if (payout.state === "NEEDS_ATTENTION") return { key: "withStaff" };
-  if (payout.newDeviceUntil !== null && payout.newDeviceUntil > now) return { key: "newDevice", at: payout.newDeviceUntil };
+  if (payout.state === "NEEDS_ATTENTION" || payout.withStaff) return { key: "withStaff" };
   if (payout.state === "SUBMITTED") return { key: "onItsWay" };
+  const later = Math.max(payout.notBefore, payout.newDeviceUntil ?? 0);
+  if (payout.newDeviceUntil !== null && payout.newDeviceUntil > now)
+    return { key: payout.state === "AWAITING_APPROVAL" ? "newDeviceThenCheck" : "newDevice", at: later };
   if (payout.state === "AWAITING_APPROVAL") return { key: "checking" };
   if (payout.notBefore > now) return { key: "later", at: payout.notBefore };
+  if (payout.paused) return { key: "paused" };
   return { key: "sending" };
 }

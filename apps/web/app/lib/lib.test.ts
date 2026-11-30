@@ -433,15 +433,24 @@ describe("what the seller is told about their payout", () => {
     amount: { amount: "1000000", currency: "ETB" },
     notBefore: 0,
     newDeviceUntil: null,
+    withStaff: false,
+    paused: false,
     ...change,
   });
-  it("says paid, on its way, with staff, or why it waits, most important first", () => {
+  it("says paid, with staff, on its way, or why it waits, most important first, and nothing more than is true", () => {
     expect(payoutNote(payout({ state: "CONFIRMED", newDeviceUntil: 99 }), 10)).toEqual({ key: "paid" });
     expect(payoutNote(payout({ state: "NEEDS_ATTENTION" }), 10)).toEqual({ key: "withStaff" });
-    expect(payoutNote(payout({ newDeviceUntil: 50, notBefore: 80 }), 10)).toEqual({ key: "newDevice", at: 50 });
+    // Stopped or held for a person, even while handed to the provider: never "on its way".
+    expect(payoutNote(payout({ state: "SUBMITTED", withStaff: true }), 10)).toEqual({ key: "withStaff" });
+    expect(payoutNote(payout({ withStaff: true, newDeviceUntil: 50 }), 10)).toEqual({ key: "withStaff" });
+    // Already handed over: a new device since does not stop it, so it is never said to wait.
+    expect(payoutNote(payout({ state: "SUBMITTED", newDeviceUntil: 50 }), 10)).toEqual({ key: "onItsWay" });
+    // Overlapping waits: the latest time it may go, and whether staff check it after.
+    expect(payoutNote(payout({ newDeviceUntil: 50, notBefore: 80 }), 10)).toEqual({ key: "newDevice", at: 80 });
+    expect(payoutNote(payout({ state: "AWAITING_APPROVAL", newDeviceUntil: 50 }), 10)).toEqual({ key: "newDeviceThenCheck", at: 50 });
     expect(payoutNote(payout({ newDeviceUntil: 5 }), 10)).toEqual({ key: "sending" });
-    expect(payoutNote(payout({ state: "SUBMITTED" }), 10)).toEqual({ key: "onItsWay" });
     expect(payoutNote(payout({ state: "AWAITING_APPROVAL" }), 10)).toEqual({ key: "checking" });
     expect(payoutNote(payout({ notBefore: 80 }), 10)).toEqual({ key: "later", at: 80 });
+    expect(payoutNote(payout({ paused: true }), 10)).toEqual({ key: "paused" });
   });
 });
