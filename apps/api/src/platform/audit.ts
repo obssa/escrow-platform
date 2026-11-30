@@ -31,28 +31,52 @@ export async function verifyAudit(db: Queryable): Promise<readonly string[]> {
   return (found.rows as { problem: string }[]).map((row) => row.problem);
 }
 
-/** How many committed records wait to be sealed. Staying above zero means sealing is held back. */
-export async function pendingAudit(db: Queryable): Promise<number> {
-  const found = await db.query("SELECT audit.pending()::text AS n");
-  return Number((found.rows[0] as { n: string }).n);
+/** What waits to be sealed (review of #90). */
+export interface AuditPending {
+  /** Records past the seal. */
+  readonly waiting: number;
+  /** The oldest of them that could be sealed, as a stable key: the same key round after round means it is stuck. */
+  readonly oldest: string | null;
+  /** Records stamped with a transaction id the server has not reached: never sealed, so reported at once. */
+  readonly impossible: number;
+  /** Tables not sealed because their columns differ from their newest layout. */
+  readonly unready: readonly string[];
+}
+
+export async function pendingAudit(db: Queryable): Promise<AuditPending> {
+  const found = await db.query("SELECT waiting::text, oldest, impossible::text, unready FROM audit.pending()");
+  const row = found.rows[0] as { waiting: string; oldest: string | null; impossible: string; unready: string[] | null };
+  return { waiting: Number(row.waiting), oldest: row.oldest, impossible: Number(row.impossible), unready: row.unready ?? [] };
+}
+
+/**
+ * Checks the log a little at a time: up to `fresh` seals added since the last look, and up to `older` older seals
+ * re-hashed in turn. Returns every problem found; a broken chain is found again each time until it is put right.
+ */
+export async function checkAudit(db: Queryable, fresh: number, older: number): Promise<readonly string[]> {
+  const found = await db.query("SELECT audit.check($1, $2) AS problem", [fresh, older]);
+  return (found.rows as { problem: string }[]).map((row) => row.problem);
 }
 
 /** What the worker remembers between rounds about the audit log. */
 export interface AuditWatch {
-  /** When the whole log was last checked. */
-  lastVerified: number;
-  /** Since when records have waited with nothing sealed, or null. */
-  stalledSince: number | null;
+  /** The oldest record waiting to be sealed, and since when it has been the oldest. */
+  oldest: string | null;
+  oldestSince: number | null;
+  /** When a problem was last reported, so a lasting one is said every ten minutes, not every second. */
+  lastAlarm: number | null;
 }
 
-/** Check the whole log this often, and say so when sealing is held back longer than this. */
-export const AUDIT_CHECK_MS = 60 * 60_000;
+export const newAuditWatch = (): AuditWatch => ({ oldest: null, oldestSince: null, lastAlarm: null });
+
+/** A record waiting this long to be sealed raises the alarm; a lasting problem is said again this often. */
 export const AUDIT_STALL_MS = 10 * 60_000;
 
 /**
- * One round's audit work: seal what is committed; say when records wait with nothing sealed for too long (a transaction
- * left open somewhere holds sealing back, and records not yet sealed are not yet protected); and check the whole log
- * every hour. Problems are reported as errors, so they reach whoever watches the service (review of #89).
+ * One round's audit work, each part on its own so one failing never skips the others (review of #90):
+ * seal what is committed; check the newest seals and a slice of the older ones; and raise the alarm for a record
+ * stuck waiting (a transaction left open, a table not sealed for its layout, sealing failing), a record stamped
+ * beyond any transaction, or anything the check finds. Problems are reported as errors.
  */
 export async function watchAudit(
   db: Queryable,
@@ -60,22 +84,39 @@ export async function watchAudit(
   now: number,
   tell: { readonly sealed: (head: AuditHead) => void; readonly problem: (error: Error) => void },
 ): Promise<void> {
-  const done = await sealAudit(db, 1_000);
-  if (done.sealed > 0) {
-    tell.sealed(done.head);
-    watch.stalledSince = null;
-  } else if ((await pendingAudit(db)) > 0) {
-    watch.stalledSince ??= now;
-    if (now - watch.stalledSince >= AUDIT_STALL_MS)
-      tell.problem(
-        new Error(
-          `audit log: records have waited ${Math.round((now - watch.stalledSince) / 60_000)} minutes to be sealed; a transaction left open holds sealing back`,
-        ),
-      );
-  } else watch.stalledSince = null;
-  if (now - watch.lastVerified >= AUDIT_CHECK_MS) {
-    watch.lastVerified = now;
-    const problems = await verifyAudit(db);
-    if (problems.length > 0) tell.problem(new Error(`audit log: ${problems.length} problems, the first: ${problems[0]}`));
+  const problems: string[] = [];
+  try {
+    const done = await sealAudit(db, 1_000);
+    if (done.sealed > 0) tell.sealed(done.head);
+  } catch (error) {
+    problems.push(`sealing failed: ${error instanceof Error ? error.message : String(error)}`);
   }
+  try {
+    const waiting = await pendingAudit(db);
+    if (waiting.impossible > 0) problems.push(`${waiting.impossible} records are stamped beyond any transaction the server has reached and are never sealed`);
+    if (waiting.unready.length > 0) problems.push(`not sealed until a layout is added for their columns: ${waiting.unready.join(", ")}`);
+    if (waiting.oldest === null) {
+      watch.oldest = null;
+      watch.oldestSince = null;
+    } else if (waiting.oldest !== watch.oldest) {
+      watch.oldest = waiting.oldest;
+      watch.oldestSince = now;
+    } else if (watch.oldestSince !== null && now - watch.oldestSince >= AUDIT_STALL_MS) {
+      problems.push(`a record has waited ${Math.round((now - watch.oldestSince) / 60_000)} minutes to be sealed; a transaction left open holds sealing back`);
+    }
+  } catch (error) {
+    problems.push(`could not see what waits: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    problems.push(...(await checkAudit(db, 500, 200)));
+  } catch (error) {
+    problems.push(`the check failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (problems.length === 0) {
+    watch.lastAlarm = null;
+    return;
+  }
+  if (watch.lastAlarm !== null && now - watch.lastAlarm < AUDIT_STALL_MS) return;
+  watch.lastAlarm = now;
+  tell.problem(new Error(`audit log: ${problems.length} problems, the first: ${problems[0]}`));
 }

@@ -6,7 +6,7 @@ import { pollOpenPayments } from "../deals/funding-flow.js";
 import { pollSubmittedRefunds } from "../deals/refund-flow.js";
 import { pollSubmittedPayouts, type ReleaseContext, releaseElapsedInspections } from "../deals/release-flow.js";
 import { type PassOptions, processInbox, processOutbox } from "../deals/worker.js";
-import { type AuditHead, type AuditWatch, watchAudit } from "../platform/audit.js";
+import { type AuditHead, type AuditWatch, newAuditWatch, watchAudit } from "../platform/audit.js";
 import { forgetOldStaffChallenges } from "../staff/staff-flow.js";
 import { lapseOldChanges } from "../staff/team-flow.js";
 
@@ -55,7 +55,7 @@ export async function round(
   ctx: ReleaseContext,
   options: Pick<WorkerOptions, "pass" | "onError" | "beforeRound" | "onSealed">,
   polling: boolean,
-  audit: AuditWatch = { lastVerified: Date.now(), stalledSince: null },
+  audit: AuditWatch = newAuditWatch(),
 ): Promise<void> {
   const steps: readonly [name: string, run: (() => Promise<unknown>) | undefined][] = [
     ["before_round", options.beforeRound],
@@ -101,8 +101,8 @@ export async function round(
 export async function runWorker(ctx: ReleaseContext, options: WorkerOptions): Promise<number> {
   const wait = options.sleep ?? sleep;
   let rounds = 0;
-  // The whole audit log is checked on the first round, then every hour.
-  const audit: AuditWatch = { lastVerified: 0, stalledSince: null };
+  // What the audit log's watch remembers from round to round.
+  const audit = newAuditWatch();
   while (!options.signal.aborted) {
     await round(ctx, options, rounds % options.pollEveryRounds === 0, audit);
     rounds += 1;
