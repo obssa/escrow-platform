@@ -99,6 +99,8 @@ export const codeBody = z.object({ code: z.string().min(1).max(10) }).strict();
 export const proofPinBody = z.object({ proof: z.string().min(20).max(100), pin: z.string().min(1).max(10) }).strict();
 export const devicePinBody = z.object({ device: z.string().min(20).max(100), pin: z.string().min(1).max(10) }).strict();
 export const pinBody = z.object({ pin: z.string().min(1).max(10) }).strict();
+/** A passkey's answer, as the browser gives it: its form is checked by the passkey library, its size here. */
+export const passkeyBody = z.object({ challengeId: z.string().min(1).max(40), response: z.record(z.string(), z.unknown()) }).strict();
 
 /** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
 export const seenVersionBody = z.object({ version: z.number().int().min(1) }).strict();

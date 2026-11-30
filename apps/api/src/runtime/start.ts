@@ -73,6 +73,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       accounts: config.accountsSecret,
       ...(config.accountsSecretPrevious === null ? {} : { accountsPrevious: config.accountsSecretPrevious }),
     },
+    passkeys: { origin: config.passkeyOrigin, rpID: new URL(config.passkeyOrigin).hostname, rpName: "Escrow" },
   };
 
   const app = buildServer({

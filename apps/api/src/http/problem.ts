@@ -26,6 +26,8 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   PIN_BLOCKED: [423, "Your PIN is blocked after too many wrong tries"],
   NO_SESSION: [409, "This needs a real sign-in, not the test one"],
   STEP_UP_NEEDED: [403, "Give your PIN again to do this"],
+  PASSKEY_REFUSED: [401, "That passkey could not be checked"],
+  CHALLENGE_EXPIRED: [410, "That took too long or was already used. Try again"],
   TOO_MANY_REQUESTS: [429, "Too many tries from this address. Wait a few minutes"],
   MISCONFIGURED: [503, "This service is set up wrongly and cannot do this now. The operator has been told"],
   CALLBACK_REJECTED: [401, "The callback could not be verified"],

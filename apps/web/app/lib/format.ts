@@ -42,6 +42,12 @@ export function bothCalendars(at: number, lang: Lang = "en"): { readonly gregori
   return { gregorian: GREGORIAN[lang].format(date), ethiopian: ethiopianDate };
 }
 
+/** A date as one line of text, in both calendars: in English the Gregorian first, in Amharic the Ethiopian first. */
+export function whenText(at: number, lang: Lang = "en"): string {
+  const both = bothCalendars(at, lang);
+  return lang === "am" ? `${both.ethiopian} (${both.gregorian})` : `${both.gregorian} (${both.ethiopian})`;
+}
+
 export type Tone = "held" | "ok" | "danger" | "info" | "muted";
 
 const TONE: Readonly<Record<string, Tone>> = {
@@ -199,6 +205,8 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     PIN_BLOCKED: "Your PIN is blocked after too many wrong tries. Contact support to unblock it.",
     NO_SESSION: "Sign in with your phone number and PIN to do this.",
     STEP_UP_NEEDED: "Enter your PIN to confirm this.",
+    PASSKEY_REFUSED: "That passkey could not be checked. Try again, or sign in with your phone number.",
+    CHALLENGE_EXPIRED: "That took too long. Try again.",
     TOO_MANY_REQUESTS: "Too many tries from here. Wait a few minutes, then try again.",
     MISCONFIGURED: "Signing in is not working just now. Try again later.",
   },
@@ -278,6 +286,8 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     PIN_BLOCKED: "በብዙ የተሳሳቱ ሙከራዎች ምክንያት ፒንዎ ታግዷል። ለማስከፈት ድጋፍ ሰጪን ያግኙ።",
     NO_SESSION: "ይህን ለማድረግ በስልክ ቁጥርዎና በፒንዎ ይግቡ።",
     STEP_UP_NEEDED: "ይህን ለማረጋገጥ ፒንዎን ያስገቡ።",
+    PASSKEY_REFUSED: "ያንን የይለፍ ቁልፍ ማረጋገጥ አልተቻለም። እንደገና ይሞክሩ፣ ወይም በስልክ ቁጥርዎ ይግቡ።",
+    CHALLENGE_EXPIRED: "በጣም ብዙ ጊዜ ወስዷል። እንደገና ይሞክሩ።",
     TOO_MANY_REQUESTS: "ከዚህ በጣም ብዙ ሙከራዎች ተደርገዋል። ጥቂት ደቂቃዎች ጠብቀው እንደገና ይሞክሩ።",
     MISCONFIGURED: "መግባት አሁን እየሰራ አይደለም። ቆይተው እንደገና ይሞክሩ።",
   },

@@ -750,6 +750,9 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
     ["/v1/deals/:id/dispute-offers/:offerId/answer", { accept: true }],
     ["/v1/deals/:id/accept-delivery", undefined],
     ["/v1/deals/:id/handover-code", undefined],
+    // Adding or removing a passkey changes how the person signs in.
+    ["/v1/auth/passkeys/options", undefined],
+    ["/v1/auth/passkeys/:id/remove", undefined],
   ] as const;
 
   it("asks for the PIN on every action that can move money, and only those (docs/04)", async () => {

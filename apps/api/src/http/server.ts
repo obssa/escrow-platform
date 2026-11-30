@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { Result } from "@escrow/domain";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
@@ -17,6 +18,7 @@ import {
 } from "../accounts/account-flow.js";
 import { ADDRESS_LIMITS, withinLimit } from "../accounts/address-limits.js";
 import { plainAddress } from "../accounts/addresses.js";
+import { addPasskey, listPasskeys, passkeyRegistrationOptions, passkeySignInOptions, removePasskey, signInWithPasskey } from "../accounts/passkey-flow.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
@@ -54,6 +56,7 @@ import {
   handoverBody,
   offerAnswerBody,
   offerBody,
+  passkeyBody,
   pauseBody,
   phoneBody,
   pinBody,
@@ -461,6 +464,65 @@ export const routes: readonly Route[] = [
     handle: async (call) => {
       tryFrom(call);
       return plain(await signInOnDevice(call.ctx, call.body as z.infer<typeof devicePinBody>));
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/passkeys/options",
+    summary: "What the browser needs to make a passkey for this account. Asks for the PIN given in the last few minutes.",
+    access: "user",
+    stepUp: true,
+    handle: async (call) => ({ status: 200, body: (await passkeyRegistrationOptions(call.ctx, sessionOf(call))) as unknown as Json }),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/passkeys",
+    summary: "Add the passkey the browser made, checked against the challenge from the options.",
+    access: "user",
+    body: passkeyBody,
+    handle: async (call) => {
+      const body = call.body as z.infer<typeof passkeyBody>;
+      return plain(
+        await addPasskey(call.ctx, sessionOf(call), { challengeId: body.challengeId, response: body.response as unknown as RegistrationResponseJSON }),
+        201,
+      );
+    },
+  },
+  {
+    method: "GET",
+    path: "/v1/auth/passkeys",
+    summary: "This person's passkeys.",
+    access: "user",
+    handle: async (call) => ({ status: 200, body: { passkeys: [...(await listPasskeys(call.ctx, sessionOf(call)))] } }),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/passkeys/:id/remove",
+    summary: "Remove one of this person's passkeys. Asks for the PIN given in the last few minutes.",
+    access: "user",
+    stepUp: true,
+    handle: async (call) => plain(await removePasskey(call.ctx, sessionOf(call), id(call))),
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/passkey/options",
+    summary: "A challenge to sign in with a passkey, for any passkey of this site.",
+    access: "public",
+    handle: async (call) => {
+      tryFrom(call);
+      return { status: 200, body: (await passkeySignInOptions(call.ctx)) as unknown as Json };
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/auth/passkey",
+    summary: "Sign in with a passkey: its signature over the challenge, with the person verified on their device. Trusts this device.",
+    access: "public",
+    body: passkeyBody,
+    handle: async (call) => {
+      tryFrom(call);
+      const body = call.body as z.infer<typeof passkeyBody>;
+      return plain(await signInWithPasskey(call.ctx, { challengeId: body.challengeId, response: body.response as unknown as AuthenticationResponseJSON }));
     },
   },
   {

@@ -32,8 +32,9 @@ export function readWebConfig(env: Readonly<Record<string, string | undefined>>)
   if (!/^https?:\/\/[^/]+$/.test(apiUrl)) throw new Error("API_URL: must be an http(s) origin with no path, for example http://127.0.0.1:8080");
   const sessionSecret = env["SESSION_SECRET"] ?? "";
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET: must be at least 32 characters");
-  const publicUrl = env["PUBLIC_URL"] ?? "http://127.0.0.1:5173";
-  if (!isOrigin(publicUrl)) throw new Error("PUBLIC_URL: must be the http(s) origin this app is opened at, with no path, for example http://127.0.0.1:5173");
+  // A host name, not an IP address: browsers make passkeys only for a name (localhost when trying it locally).
+  const publicUrl = env["PUBLIC_URL"] ?? "http://localhost:5173";
+  if (!isOrigin(publicUrl)) throw new Error("PUBLIC_URL: must be the http(s) origin this app is opened at, with no path, for example http://localhost:5173");
   const trustForwardedFor = env["TRUST_FORWARDED_FOR"] === "1";
   const apiClientSecret = clientSecret(env["API_CLIENT_SECRET"]);
   // Served over HTTPS, the app is deployed behind a proxy: without both settings every person would share one limit on

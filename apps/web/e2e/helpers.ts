@@ -11,7 +11,7 @@ export async function personIn(browser: Browser, who: string, javaScript = true)
   const page = await context.newPage();
   await page.goto("/sign-in");
   await page.getByLabel("Your name").fill(who);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByText(`Signed in as ${who}`)).toBeVisible();
   return page;
 }

@@ -12,7 +12,7 @@ test("screens", async ({ browser }, info) => {
     const p = await context.newPage();
     await p.goto("/sign-in");
     await p.getByLabel("Your name").fill(who);
-    await p.getByRole("button", { name: "Sign in" }).click();
+    await p.getByRole("button", { name: "Sign in", exact: true }).click();
     return p;
   };
   const seller = await page(sellerName, "light");

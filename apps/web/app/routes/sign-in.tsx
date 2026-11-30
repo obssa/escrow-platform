@@ -1,4 +1,6 @@
-import { data, Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useSearchParams } from "react-router";
+import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
+import { useEffect, useState } from "react";
+import { data, Form, Link, type MetaArgs, redirect, useActionData, useFetcher, useLoaderData, useSearchParams } from "react-router";
 import { api } from "../lib/api.server.js";
 import { webConfig } from "../lib/config.server.js";
 import { problemMessage } from "../lib/format.js";
@@ -84,6 +86,54 @@ export async function action({ request }: { request: Request }) {
   return signIn(request, name, back);
 }
 
+/**
+ * Signing in with a passkey: shown only where the browser can use one, once the page's script runs. The challenge
+ * comes from this server, the device signs it, and this server's answer signs the person in and goes on.
+ */
+function PasskeySignIn({ back }: { readonly back: string | null }) {
+  const t = useMessages().signIn;
+  const options = useFetcher<{
+    readonly error?: string;
+    readonly challengeId?: string;
+    readonly options?: Parameters<typeof startAuthentication>[0]["optionsJSON"];
+  }>();
+  const verify = useFetcher<{ readonly error?: string }>();
+  const [supported, setSupported] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const action = `/sign-in/passkey${back === null ? "" : `?back=${encodeURIComponent(back)}`}`;
+  useEffect(() => setSupported(browserSupportsWebAuthn()), []);
+  useEffect(() => {
+    const data = options.data;
+    if (data?.options === undefined || data.challengeId === undefined) return;
+    const challengeId = data.challengeId;
+    setProblem(null);
+    startAuthentication({ optionsJSON: data.options })
+      .then((response) => verify.submit({ intent: "verify", challengeId, response: JSON.stringify(response) }, { method: "post", action }))
+      .catch(() => setProblem(t.passkeyCancelled));
+    // Only when new options arrive.
+  }, [options.data]);
+  if (!supported) return null;
+  const message = problem ?? verify.data?.error ?? options.data?.error ?? null;
+  return (
+    <section className="card" aria-labelledby="passkey-heading">
+      {message ? (
+        <div className="banner danger" role="alert">
+          <span>{message}</span>
+        </div>
+      ) : null}
+      <button
+        id="passkey-heading"
+        type="button"
+        className="btn btn-primary btn-block"
+        disabled={options.state !== "idle" || verify.state !== "idle"}
+        onClick={() => options.submit({ intent: "options" }, { method: "post", action })}
+      >
+        {t.passkey}
+      </button>
+    </section>
+  );
+}
+
 export default function SignIn() {
   const { device } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
@@ -95,6 +145,7 @@ export default function SignIn() {
   return (
     <main>
       <h1>{t.heading}</h1>
+      <PasskeySignIn back={back} />
       {error ? (
         <div className="banner danger" role="alert">
           <span>{error}</span>

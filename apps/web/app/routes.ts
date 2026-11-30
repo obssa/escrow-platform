@@ -5,6 +5,8 @@ export default [
   route("sign-in", "routes/sign-in.tsx"),
   route("sign-in/code", "routes/sign-in.code.tsx"),
   route("sign-in/pin", "routes/sign-in.pin.tsx"),
+  route("sign-in/passkey", "routes/sign-in.passkey.tsx"),
+  route("account", "routes/account.tsx"),
   route("sign-out", "routes/sign-out.tsx"),
   route("language", "routes/language.tsx"),
   route("deals/new", "routes/deals.new.tsx"),

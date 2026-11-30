@@ -64,6 +64,7 @@ export function createKit(db: () => TestDatabase) {
     destinations: { payoutDestinationOf: (id) => Promise.resolve(destinations.get(id) ?? null) },
     sms,
     secrets: { handoverCode: "h".repeat(32), accounts: "a".repeat(64) },
+    passkeys: { origin: "http://localhost:5173", rpID: "localhost", rpName: "Escrow" },
     ...change,
   });
 

@@ -106,3 +106,37 @@ test("releasing the money asks for the PIN of someone signed in for real", async
   // The test-mode seller is never asked for a PIN.
   await expect(seller.getByLabel("Your PIN, to confirm")).toHaveCount(0);
 });
+
+test("a passkey is added after the PIN, and then signs in alone, with no code and no PIN", async ({ browser }) => {
+  const number = newNumber();
+  const label = `${number.slice(0, 2)}•• ••• ${number.slice(-3)}`;
+  const page = await signUp(browser, number);
+  // The browser's own virtual authenticator stands in for the phone's fingerprint or face.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+
+  await page.getByRole("link", { name: "Your account" }).click();
+  await expect(page.getByText("You have no passkey yet.")).toBeVisible();
+  await page.getByLabel("Your PIN, to confirm").fill("111111");
+  await page.getByRole("button", { name: "Add a passkey" }).click();
+  await expect(page.getByRole("alert")).toContainText("That PIN is not right");
+  await page.getByLabel("Your PIN, to confirm").fill("583920");
+  await page.getByRole("button", { name: "Add a passkey" }).click();
+  await expect(page.getByRole("status")).toHaveText("Passkey added. Next time, sign in with it.");
+  await expect(page.locator("[data-passkey]")).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.goto("/sign-in");
+  await page.getByRole("button", { name: "Sign in with a passkey" }).click();
+  await expect(page.getByText(`Signed in as ${label}`)).toBeVisible();
+});
