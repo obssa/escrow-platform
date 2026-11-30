@@ -100,7 +100,7 @@ Rules that hold for every role, including Administrator:
 - Nobody can approve an action they created.
 - Large payouts, dispute decisions above the threshold, manual ledger entries, rule changes, limit overrides and role changes need a second person.
 - Viewing unmasked personal data needs a stated reason and is recorded.
-- The audit log's records refuse changes and deletions; an edit to a sealed record made by switching the guards off shows when the log is checked, which the worker does continually (docs/03, section 9, says what shows and what does not).
+- The audit log's records refuse changes and deletions; an edit to a sealed record or its seal made by switching the guards off shows, as the worker goes over the whole log again and again (docs/03, section 9, says what shows and what does not).
 - Permissions are enforced in the API for every request; hiding a button is never the control.
 
 ## 4. Data protection

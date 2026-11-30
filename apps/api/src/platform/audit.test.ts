@@ -192,12 +192,12 @@ describe("the audit log", { timeout: 120_000 }, () => {
     }
     await sealAll();
     // The check catches up with every seal, then finds a record changed by the rolling re-hash, and again until put right.
-    while ((await checkAudit(db.app, 10_000, 0)).length > 0);
+    for (let round = 0; round < 200; round += 1) await checkAudit(db.app);
     const target = (await db.app.query("SELECT row_id FROM audit.seals WHERE source = 'app.switch_events' ORDER BY id LIMIT 1")).rows[0]?.row_id as string;
     const original = (await db.app.query("SELECT changed_by FROM app.switch_events WHERE id = $1", [target])).rows[0]?.changed_by as string;
     await unguarded("UPDATE app.switch_events SET changed_by = 'altered' WHERE id = $1", [target]);
     let found: readonly string[] = [];
-    for (let round = 0; round < 1_000 && !found.some((p) => p.includes(target)); round += 1) found = await checkAudit(db.app, 0, 50);
+    for (let round = 0; round < 1_000 && !found.some((p) => p.includes(target)); round += 1) found = await checkAudit(db.app);
     expect(found.some((p) => p.includes(target) && p.includes("was changed"))).toBe(true);
     problems.length = 0;
     const fresh = newAuditWatch();
@@ -236,5 +236,84 @@ describe("the audit log", { timeout: 120_000 }, () => {
     // A changed type, with no new name, is noticed too.
     await db.owner.query("ALTER TABLE app.switch_events ALTER COLUMN note TYPE varchar(200)");
     expect((await pendingAudit(db.app)).unready).toEqual(["app.switch_events"]);
+    await db.owner.query(
+      `INSERT INTO audit.layouts (source, version, columns, types)
+       SELECT 'app.switch_events', 3, columns, types FROM audit.columns_now('app.switch_events')`,
+    );
+    expect((await pendingAudit(db.app)).unready).toEqual([]);
+  });
+
+  /** Runs the check until a problem naming `what` comes round, or gives up. */
+  async function checkUntil(what: string): Promise<readonly string[]> {
+    for (let round = 0; round < 500; round += 1) {
+      const found = await checkAudit(db.app);
+      if (found.some((p) => p.includes(what))) return found;
+    }
+    return [];
+  }
+
+  it("finds a record and its seal changed together by the owner: the chain no longer links", async () => {
+    await record(db.app, "staff_sealed_pair");
+    await sealAll();
+    const seal = (await db.app.query("SELECT id, row_id FROM audit.seals ORDER BY id DESC LIMIT 1 OFFSET 1")).rows[0] as { id: string; row_id: string };
+    const before = (await db.owner.query("SELECT changed_by FROM app.switch_events WHERE id = $1", [seal.row_id])).rows[0]?.changed_by as string;
+    const kept = (await db.owner.query("SELECT row_hash FROM audit.seals WHERE id = $1", [seal.id])).rows[0]?.row_hash as string;
+    await unguarded("UPDATE app.switch_events SET changed_by = 'forged' WHERE id = $1", [seal.row_id]);
+    await unguarded("UPDATE audit.seals SET row_hash = audit.row_hash(source, row_id, layout) WHERE id = $1", [seal.id]);
+    expect((await checkUntil(`seal ${seal.id}: the chain is broken`)).length).toBeGreaterThan(0);
+    await unguarded("UPDATE app.switch_events SET changed_by = $2 WHERE id = $1", [seal.row_id, before]);
+    await unguarded("UPDATE audit.seals SET row_hash = $2 WHERE id = $1", [seal.id, kept]);
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
+
+  it("finds a record deleted with its seal, and one added behind the seal, and keeps checking after a lasting problem", async () => {
+    const first = (await record(db.app, "staff_deleted_pair")).rows[0]?.id as string;
+    await record(db.app, "staff_after");
+    await sealAll();
+    const saved = (await db.owner.query("SELECT to_jsonb(s) AS r FROM app.switch_events s WHERE id = $1", [first])).rows[0]?.r;
+    const seal = (await db.owner.query("SELECT to_jsonb(x) AS r FROM audit.seals x WHERE row_id = $1", [first])).rows[0]?.r;
+    await unguarded("DELETE FROM audit.seals WHERE row_id = $1", [first]);
+    await unguarded("DELETE FROM app.switch_events WHERE id = $1", [first]);
+    expect((await checkUntil("the chain is broken")).length).toBeGreaterThan(0);
+    // A lasting problem does not stop the check: a later change is still found.
+    const later = (await db.app.query("SELECT row_id FROM audit.seals WHERE source = 'app.switch_events' ORDER BY id DESC LIMIT 1")).rows[0]?.row_id as string;
+    await unguarded("UPDATE app.switch_events SET changed_by = 'also_altered' WHERE id = $1", [later]);
+    expect((await checkUntil(`${later} was changed`)).length).toBeGreaterThan(0);
+    await unguarded("UPDATE app.switch_events SET changed_by = 'staff_after' WHERE id = $1", [later]);
+    await unguarded("INSERT INTO app.switch_events SELECT * FROM jsonb_populate_record(NULL::app.switch_events, $1)", [saved]);
+    await unguarded(
+      "INSERT INTO audit.seals (id, source, row_id, row_xid, row_hash, prev_hash, hash, sealed_at, layout) OVERRIDING SYSTEM VALUE SELECT id, source, row_id, row_xid, row_hash, prev_hash, hash, sealed_at, layout FROM jsonb_populate_record(NULL::audit.seals, $1)",
+      [seal],
+    );
+    expect(await verifyAudit(db.app)).toEqual([]);
+    // A record added behind the seal, with the guards off, is found by the rolling scan of records.
+    const mark = (await db.owner.query("SELECT last_xid::text AS x FROM audit.marks WHERE source = 'app.switch_events'")).rows[0]?.x as string;
+    await unguarded(
+      "INSERT INTO app.switch_events (id, name, is_on, changed_by, at, created_xid) VALUES ('00000000-0000-7000-8000-000000000001', 'payouts_paused', true, 'backdated', now(), $1::xid8)",
+      [mark],
+    );
+    expect((await checkUntil("behind the seal but never sealed")).length).toBeGreaterThan(0);
+    await unguarded("DELETE FROM app.switch_events WHERE changed_by = 'backdated'");
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
+
+  it("says a new problem at once and by name, even while another lasts", async () => {
+    const problems: string[] = [];
+    const tell = { sealed: () => {}, problem: (error: Error) => problems.push(error.message) };
+    const watch = newAuditWatch();
+    await unguarded(
+      "INSERT INTO app.switch_events (name, is_on, changed_by, at, created_xid) VALUES ('payouts_paused', true, 'from_the_future_2', now(), '9000000000000000000'::xid8)",
+    );
+    await watchAudit(db.app, watch, 0, tell);
+    expect(problems).toHaveLength(1);
+    // Another problem comes while that one lasts: said at once, by name.
+    const target = (await db.app.query("SELECT row_id FROM audit.seals WHERE source = 'app.switch_events' ORDER BY id LIMIT 1")).rows[0]?.row_id as string;
+    const before = (await db.owner.query("SELECT changed_by FROM app.switch_events WHERE id = $1", [target])).rows[0]?.changed_by as string;
+    await unguarded("UPDATE app.switch_events SET changed_by = 'changed_meanwhile' WHERE id = $1", [target]);
+    for (let round = 1; round < 500 && !problems.some((p) => p.includes(target)); round += 1) await watchAudit(db.app, watch, round, tell);
+    expect(problems.some((p) => p.includes(target) && p.includes("was changed"))).toBe(true);
+    await unguarded("UPDATE app.switch_events SET changed_by = $2 WHERE id = $1", [target, before]);
+    await unguarded("DELETE FROM app.switch_events WHERE changed_by = 'from_the_future_2'");
+    expect(await verifyAudit(db.app)).toEqual([]);
   });
 });
