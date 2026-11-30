@@ -121,6 +121,8 @@ const LATER_DELAY_SECONDS: Readonly<Record<string, number>> = {
   EARLIER_REQUEST_MAY_STILL_HAPPEN: SEND_CLAIM_MS / 1000,
   // A person has to act first (add the seller's account, reconcile with the provider); no point asking every few seconds.
   HELD_FOR_A_PERSON: 300,
+  // The person to be paid trusted a new device lately: hours, not seconds.
+  NEW_DEVICE_HOLD: 600,
 };
 
 /** Waits that are not failures. */
@@ -133,6 +135,7 @@ const LATER: Readonly<Record<string, string>> = {
   in_flight: "EARLIER_REQUEST_MAY_STILL_HAPPEN",
   held: "HELD_FOR_A_PERSON",
   changed: "CHANGED_SINCE_READ",
+  new_device: "NEW_DEVICE_HOLD",
 };
 
 /**

@@ -1,4 +1,4 @@
-import { err, ok } from "@escrow/domain";
+import { err, ok, PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import type { PaymentProvider, TransferStatus } from "@escrow/payments";
@@ -13,6 +13,7 @@ import {
   approvePayout,
   checkElapsedInspection,
   markDelivered,
+  payeeHeldUntil,
   payoutsPaused,
   pollSubmittedPayouts,
   releaseElapsedInspections,
@@ -527,5 +528,70 @@ describe("the end of the checking time", () => {
     // Skipped deals stay due, so they are picked up once the problem is fixed.
     expect((await releaseElapsedInspections(context(), 100)).released).toBe(1);
     expect(await dealState(deal.id, buyer)).toBe("ACCEPTED");
+  });
+});
+
+describe("a payout waits after the person to be paid trusts a new device (docs/04, threat 3)", () => {
+  /**
+   * A released deal whose seller is a real account: the deal's seller is moved to a new account, as the database owner
+   * with triggers off, since the kit's people are named test identities. `trustedAgo` is when their device was trusted.
+   */
+  async function releasedToAccount(trustedAgo: number) {
+    const deal = await released();
+    const account = await one(
+      `INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', '+2519' || lpad((floor(random() * 1e8))::int::text, 8, '0'), now()) RETURNING id`,
+      [],
+    );
+    const accountId = account.id as string;
+    kit.destinations.set(accountId, { kind: "bank", institution: "cbe", accountNumber: "1000999", accountName: "Account Seller" });
+    await db.owner.query(
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.deals SET seller_id = '${accountId}' WHERE id = '${deal.deal.id}'; COMMIT;`,
+    );
+    await db.owner.query(
+      "INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, md5(random()::text) || md5(random()::text), to_timestamp($2 / 1000.0), to_timestamp($2 / 1000.0) + interval '180 days', now())",
+      [accountId, clock.now - trustedAgo],
+    );
+    return { ...deal, accountId };
+  }
+
+  it("holds the payout until the rule's hours after the device, then sends it", async () => {
+    const { payoutId, accountId } = await releasedToAccount(HOUR);
+    const hold = PLACEHOLDER_RULE_SET.review.newDeviceHoldHours;
+    expect(await payeeHeldUntil(context(), accountId)).toBe(clock.now - HOUR + hold * HOUR);
+    expect(await sendPayout(context(), payoutId)).toBe("new_device");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "QUEUED" });
+    clock.now += (hold - 1) * HOUR + 1;
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+  });
+
+  it("catches a device trusted after the money was released, and a passkey added", async () => {
+    const { payoutId, accountId } = await releasedToAccount(1000 * HOUR);
+    await db.owner.query(
+      "INSERT INTO app.passkeys (account_id, credential_id, public_key, backed_up, created_at, last_used_at) VALUES ($1, $2, '\\x00', true, to_timestamp($3 / 1000.0), now())",
+      [accountId, `cred_${accountId.replaceAll("-", "")}`, clock.now],
+    );
+    expect(await sendPayout(context(), payoutId)).toBe("new_device");
+  });
+
+  it("is not shortened by revoking the device, and holds when no rule set can be used", async () => {
+    const { payoutId, accountId } = await releasedToAccount(HOUR);
+    await db.owner.query("UPDATE app.devices SET revoked_at = now() WHERE account_id = $1", [accountId]);
+    expect(await sendPayout(context(), payoutId)).toBe("new_device");
+    const none = context({ ruleSets: [] });
+    expect(await payeeHeldUntil(none, accountId)).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it("does not touch people who are not accounts, nor payouts already sent", async () => {
+    const { payoutId, seller } = await released();
+    expect(await payeeHeldUntil(context(), seller)).toBe(0);
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+  });
+
+  it("the worker tries it again later, not as a failure", async () => {
+    const { payoutId } = await releasedToAccount(HOUR);
+    await processOutbox(context(), { limit: 50, leaseSeconds: 60, retrySeconds: 0 });
+    const message = await one("SELECT failures, last_error FROM app.outbox WHERE topic = 'payout.send' AND payload ->> 'payoutId' = $1", [payoutId]);
+    expect(message).toMatchObject({ failures: 0 });
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "QUEUED" });
   });
 });
