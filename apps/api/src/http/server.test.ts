@@ -1015,3 +1015,36 @@ describe("staff sign-in over HTTP (docs/adr/0005-sign-in.md, section 4)", () => 
     expect(refused.body.code).toBe("PASSKEY_REFUSED");
   });
 });
+
+describe("managing staff over HTTP (docs/04: staff roles and second-person approvals)", () => {
+  it("invites, approves, changes a role and disables, each by the roles allowed", async () => {
+    const admin = "admin_1:administrator";
+    const invited = await call("POST", "/v1/staff/team/invites", { staff: admin, key: key(), body: { name: "Bethlehem Asfaw", role: "support" } });
+    expect(invited.status).toBe(201);
+    const { changeId, invite } = invited.body as { changeId: string; invite: string };
+    expect(typeof invite).toBe("string");
+    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite } })).body.code).toBe("INVITE_PENDING");
+    // Only administrators manage staff; approvers see what waits.
+    expect((await call("POST", "/v1/staff/team/invites", { staff: "f_1:finance", key: key(), body: { name: "X", role: "support" } })).status).toBe(403);
+    expect((await call("GET", "/v1/staff/team/changes", { staff: "s_1:support" })).status).toBe(403);
+    expect((await call("GET", "/v1/staff/team/changes", { staff: "c_1:compliance" })).body.changes).toContainEqual(expect.objectContaining({ changeId }));
+    expect((await call("POST", `/v1/staff/team/changes/${changeId}/approve`, { staff: admin, key: key() })).body.code).toBe("SAME_PERSON");
+    const approved = await call("POST", `/v1/staff/team/changes/${changeId}/approve`, { staff: "f_1:finance", key: key() });
+    expect(approved.status).toBe(200);
+    const staffId = approved.body.staffId as string;
+    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite } })).status).toBe(200);
+
+    const role = await call("POST", `/v1/staff/team/${staffId}/role`, { staff: admin, key: key(), body: { role: "dispute_handler" } });
+    expect(role.status).toBe(201);
+    expect((await call("POST", `/v1/staff/team/${staffId}/role`, { staff: admin, key: key(), body: { role: "finance" } })).body.code).toBe("CHANGE_OPEN");
+    expect((await call("POST", `/v1/staff/team/changes/${role.body.changeId}/refuse`, { staff: "c_1:compliance", key: key() })).body.outcome).toBe("refused");
+
+    expect((await call("GET", "/v1/staff/team", { staff: "f_1:finance" })).status).toBe(403);
+    expect((await call("GET", "/v1/staff/team", { staff: admin })).body.members).toContainEqual(
+      expect.objectContaining({ staffId, name: "Bethlehem Asfaw", role: "support", enrolled: false, disabledAt: null }),
+    );
+    expect((await call("POST", `/v1/staff/team/${staffId}/disable`, { staff: admin })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+    expect((await call("POST", `/v1/staff/team/${staffId}/disable`, { staff: admin, key: key() })).status).toBe(200);
+    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite } })).body.code).toBe("INVITE_INVALID");
+  });
+});

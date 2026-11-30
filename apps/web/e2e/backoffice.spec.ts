@@ -286,3 +286,64 @@ test("a staff member makes their passkey on a one-time invitation, then signs in
   await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
   await expect(page.getByText("Hana Tesfaye · Finance")).toBeVisible();
 });
+
+test("an administrator invites someone, a second person approves, and they are disabled at once", async ({ browser }) => {
+  const who = `Dawit ${randomUUID().slice(0, 6)}`;
+  const admin = await staffIn(browser, `admin_${randomUUID().slice(0, 8)}`, "administrator");
+  await admin.getByRole("link", { name: "Staff" }).click();
+  await admin.getByLabel("Their name").fill(who);
+  await admin.getByLabel("Their role").selectOption({ value: "support" });
+  await admin.getByRole("button", { name: "Put forward" }).click();
+  const link = await admin.getByLabel("Give it to them yourself, in person or by a private message").inputValue();
+  expect(link).toContain(`${BACKOFFICE_URL}/enrol`);
+  // Whoever put it forward cannot approve it: only withdraw it.
+  const mine = admin.locator("tr", { hasText: `Invite ${who}` });
+  await expect(mine.getByRole("button", { name: "Withdraw" })).toBeVisible();
+  await expect(mine.getByRole("button", { name: "Approve" })).toHaveCount(0);
+  await fitsScreen(admin);
+  await shot(admin, "staff-admin");
+
+  // The person cannot use the link yet.
+  const context = await browser.newContext();
+  const person = await context.newPage();
+  const cdp = await context.newCDPSession(person);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+  await person.goto(link);
+  await expect(person.getByRole("alert")).toContainText("waiting for a second person");
+
+  // Compliance approves it, from the work queue to the staff page.
+  const compliance = await staffIn(browser, `comp_${randomUUID().slice(0, 8)}`, "compliance");
+  await compliance.getByRole("link", { name: "Staff" }).click();
+  await compliance
+    .locator("tr", { hasText: `Invite ${who}` })
+    .getByRole("button", { name: "Approve" })
+    .click();
+  await expect(compliance.getByRole("status")).toContainText("Approved");
+  // Compliance approves, but does not manage staff.
+  await expect(compliance.getByRole("heading", { name: "Invite someone" })).toHaveCount(0);
+
+  await person.goto(link);
+  await expect(person.getByRole("heading", { name: `${who} · Support` })).toBeVisible();
+  await person.getByRole("button", { name: "Make my passkey" }).click();
+  await expect(person.getByRole("heading", { name: "Work queue" })).toBeVisible();
+
+  // The administrator disables them: the next page they open asks them to sign in.
+  await admin.reload();
+  const row = admin.locator("tr", { hasText: who });
+  await expect(row.getByRole("cell", { name: "Made" })).toBeVisible();
+  await row.getByText("Disable", { exact: true }).click();
+  await row.getByRole("button", { name: `Disable ${who}` }).click();
+  await expect(admin.getByRole("status")).toContainText("Disabled");
+  await person.reload();
+  await expect(person).toHaveURL(/\/sign-in/);
+});

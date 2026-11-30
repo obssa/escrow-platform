@@ -34,6 +34,7 @@ export const TOPIC: Readonly<Record<string, { readonly title: string; readonly t
   "deal.handover_locked": { title: "Handover code locked", todo: "Help the buyer get a new code if they need one." },
   "dispute.review_needed": { title: "Dispute to decide", todo: "Read the case, agreement first, and decide." },
   "dispute.appealed": { title: "Appeal to decide", todo: "Another case handler decides, not whoever decided first." },
+  "staff.change_proposed": { title: "Change to staff access", todo: "Check who it is and why, then approve it or turn it down." },
 };
 
 export function topicOf(topic: string): { readonly title: string; readonly todo: string } {
@@ -49,6 +50,7 @@ export function subjects(payload: Readonly<Record<string, unknown>>): { readonly
     refundId: "Refund",
     paymentId: "Payment",
     rowId: "Queued work",
+    changeId: "Staff change",
   };
   return Object.entries(names).flatMap(([key, label]) => {
     const id = payload[key];
@@ -78,6 +80,8 @@ export const MAY = {
   "payout.requeue": ["administrator", "finance"],
   "refund.requeue": ["administrator", "finance"],
   "transfer.lift_hold": ["administrator", "finance"],
+  "staff.manage": ["administrator"],
+  "staff.approve": ["administrator", "finance", "compliance"],
 } as const satisfies Readonly<Record<string, readonly Role[]>>;
 
 export type Permission = keyof typeof MAY;
@@ -86,11 +90,12 @@ export function may(role: Role, permission: Permission): boolean {
   return (MAY[permission] as readonly Role[]).includes(role);
 }
 
-/** The page about a work item's subject, if this role may open it: the dispute case first, else the deal. */
+/** The page about a work item's subject, if this role may open it: the dispute case first, else the deal, else staff. */
 export function pageFor(role: Role, payload: Readonly<Record<string, unknown>>): string | null {
-  const { disputeId, dealId } = payload;
+  const { disputeId, dealId, changeId } = payload;
   if (typeof disputeId === "string" && may(role, "dispute.read")) return `/disputes/${encodeURIComponent(disputeId)}`;
   if (typeof dealId === "string" && may(role, "deal.inspect")) return `/deals/${encodeURIComponent(dealId)}`;
+  if (typeof changeId === "string" && may(role, "staff.approve")) return "/team";
   return null;
 }
 

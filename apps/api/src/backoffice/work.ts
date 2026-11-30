@@ -30,6 +30,8 @@ export const WORK_TOPICS = {
   "deal.handover_locked": ["administrator", "support"],
   "dispute.review_needed": ["administrator", "dispute_handler"],
   "dispute.appealed": ["administrator", "dispute_handler"],
+  /** A change to who has access (an invitation, a new role) waiting for a second person (docs/04: second-person approvals). */
+  "staff.change_proposed": ["administrator", "finance", "compliance"],
 } as const satisfies Record<string, readonly StaffRole[]>;
 
 export type WorkTopic = keyof typeof WORK_TOPICS;
@@ -70,6 +72,7 @@ const STILL_OPEN: Partial<Record<WorkTopic, { readonly sql: string; readonly key
   },
   "dispute.review_needed": { sql: "SELECT 1 FROM app.disputes WHERE id = $1::uuid AND state = 'IN_REVIEW'", key: "disputeId" },
   "dispute.appealed": { sql: "SELECT 1 FROM app.disputes WHERE id = $1::uuid AND state = 'APPEALED'", key: "disputeId" },
+  "staff.change_proposed": { sql: "SELECT 1 FROM app.staff_changes WHERE id = $1::uuid AND outcome IS NULL", key: "changeId" },
   "worker.set_aside": {
     sql: "SELECT 1 FROM app.outbox WHERE id = $1::uuid AND dead_at IS NOT NULL UNION ALL SELECT 1 FROM app.inbox WHERE id = $1::uuid AND dead_at IS NOT NULL",
     key: "rowId",
@@ -132,7 +135,7 @@ async function lockItem(tx: Queryable, ctx: Context, staff: Staff, workId: strin
   return (found.rows[0] as ItemRow | undefined) ?? null;
 }
 
-async function markHandled(tx: Queryable, ctx: Context, itemId: string, staffId: string, role: string, note: string): Promise<number> {
+async function markHandled(tx: Queryable, ctx: Pick<Context, "now">, itemId: string, staffId: string, role: string, note: string): Promise<number> {
   const now = ctx.now();
   await tx.query(`INSERT INTO app.work_handled (outbox_id, staff_id, staff_role, note, at) VALUES ($1, $2, $3, $4, ${TS(5)})`, [
     itemId,
@@ -215,7 +218,7 @@ export async function retrySetAside(
  */
 export async function closeWorkFor(
   tx: Queryable,
-  ctx: Context,
+  ctx: Pick<Context, "mode" | "now">,
   p: { readonly topic: WorkTopic; readonly key: string; readonly subject: string; readonly staffId: string; readonly note: string },
 ): Promise<void> {
   const open = await tx.query("SELECT id FROM app.outbox WHERE mode = $1 AND topic = $2 AND payload ->> $3 = $4 AND done_at IS NULL FOR UPDATE", [

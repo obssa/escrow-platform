@@ -178,3 +178,29 @@
   font-weight: 600;
   margin-bottom: var(--space-2);
 }
+
+/* An action that takes access away: outlined in the danger colour, never filled, so it is never the main action. */
+.btn-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+/* The tools in a table row, side by side, wrapping on a phone. */
+.row-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.row-tools details summary {
+  cursor: pointer;
+  color: var(--danger);
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+}
+
+tr.muted td {
+  color: var(--text-2);
+}

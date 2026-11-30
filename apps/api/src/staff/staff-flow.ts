@@ -22,7 +22,7 @@ import { transact } from "../platform/db.js";
  * in all. The site for staff passkeys is the back office's own host.
  */
 
-export const STAFF_LIMITS = { inviteHours: 24, challengeMinutes: 5, sessionIdleMinutes: 30, sessionMaxHours: 8 } as const;
+export const STAFF_LIMITS = { inviteHours: 24, changeHours: 72, challengeMinutes: 5, sessionIdleMinutes: 30, sessionMaxHours: 8 } as const;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
@@ -91,6 +91,19 @@ async function openInvite(db: Queryable, ctx: AccountContext, inviteToken: strin
   return (found.rows[0] as InviteRow | undefined) ?? null;
 }
 
+/**
+ * Whether a link names an invitation put forward from the back office that still waits for its second person
+ * (team-flow.ts), so the person opening it is told to wait rather than to ask again.
+ */
+async function invitePending(ctx: AccountContext, inviteToken: string): Promise<boolean> {
+  const found = await ctx.pool.query(`SELECT 1 FROM app.staff_changes WHERE invite_hash = $1 AND mode = $2 AND outcome IS NULL AND proposed_at > ${TS(3)}`, [
+    sha256(inviteToken),
+    ctx.mode,
+    ctx.now() - STAFF_LIMITS.changeHours * HOUR,
+  ]);
+  return found.rows.length > 0;
+}
+
 async function newChallenge(ctx: AccountContext, purpose: "enrol" | "sign_in", staffId: string | null, challenge: string): Promise<string> {
   const now = ctx.now();
   const made = await ctx.pool.query(
@@ -144,11 +157,11 @@ export async function enrolOptions(
 ): Promise<
   Result<
     { readonly challengeId: string; readonly name: string; readonly role: StaffRole; readonly options: PublicKeyCredentialCreationOptionsJSON },
-    { readonly code: "INVITE_INVALID" }
+    { readonly code: "INVITE_INVALID" } | { readonly code: "INVITE_PENDING" }
   >
 > {
   const invite = await openInvite(ctx.pool, ctx, input.invite, false);
-  if (invite === null) return err({ code: "INVITE_INVALID" });
+  if (invite === null) return err({ code: (await invitePending(ctx, input.invite)) ? "INVITE_PENDING" : "INVITE_INVALID" });
   const options = await generateRegistrationOptions({
     rpName: `${ctx.staffPasskeys.rpName} back office`,
     rpID: ctx.staffPasskeys.rpID,

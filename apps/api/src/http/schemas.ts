@@ -113,5 +113,10 @@ export const staffEnrolBody = z
   .object({ invite: z.string().min(20).max(100), challengeId: z.string().min(1).max(40), response: z.record(z.string(), z.unknown()) })
   .strict();
 
+/** An administrator puts forward a new staff member: their name and role. */
+export const teamInviteBody = z.object({ name: z.string().trim().min(1).max(100), role: z.string().min(1).max(40) }).strict();
+/** An administrator puts forward a new role for a staff member. */
+export const teamRoleBody = z.object({ role: z.string().min(1).max(40) }).strict();
+
 /** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
 export const seenVersionBody = z.object({ version: z.number().int().min(1) }).strict();

@@ -49,6 +49,10 @@ export const STAFF_PERMISSIONS = {
   "refund.requeue": ["administrator", "finance"],
   /** Lift or resolve the hold on a payout or refund, once reconciled with the provider. */
   "transfer.lift_hold": ["administrator", "finance"],
+  /** See the staff, put forward invitations and role changes, and disable someone at once (docs/04: staff and roles). */
+  "staff.manage": ["administrator"],
+  /** See changes to who has access, and approve or turn them down: never one's own (docs/04: second-person approvals). */
+  "staff.approve": ["administrator", "finance", "compliance"],
 } as const satisfies Record<string, readonly StaffRole[]>;
 
 export type StaffPermission = keyof typeof STAFF_PERMISSIONS;
