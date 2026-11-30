@@ -6,7 +6,17 @@ import { createKit, failure, HOUR, value } from "../../test/kit.js";
 import { handleWork, listWork } from "../backoffice/work.js";
 import type { Staff, StaffRole } from "../http/auth.js";
 import { allMigrations } from "../platform/migrations.js";
-import { CODE_TRIES, enrol, enrolOptions, inviteStaff, STAFF_LIMITS, staffSessionFor, staffSignIn, staffSignInOptions } from "./staff-flow.js";
+import {
+  CODE_TRIES,
+  enrol,
+  enrolOptions,
+  inviteStaff,
+  linksOnOtherKeys,
+  STAFF_LIMITS,
+  staffSessionFor,
+  staffSignIn,
+  staffSignInOptions,
+} from "./staff-flow.js";
 import { approveChange, disableStaff, lapseOldChanges, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "./team-flow.js";
 
 /** Managing staff from the back office (R2 step 9, docs/04: staff roles and second-person approvals). */
@@ -634,5 +644,44 @@ describe("review of #78: the code kept safe, and links that never outlive their 
         "f".repeat(64),
       ]),
     ).rejects.toThrow(/never had a passkey/);
+  });
+});
+
+describe("review of #79: keys rotate without false alarms, codes bound to their link, nobody left unvetted", () => {
+  async function approvedInvite(name: string, approver?: Staff) {
+    const admin = await member("administrator");
+    const { changeId, invite } = value(await proposeInvite(context(), admin, { idempotencyKey: key(), name, role: "administrator" })).response;
+    const by = approver ?? (await member("finance"));
+    const done = value(await approveChange(context(), by, { idempotencyKey: key(), changeId })).response;
+    return { admin, invite: invite as string, code: done.code as string, staffId: done.staffId };
+  }
+
+  it("keeps a link working through a key rotation, and refuses it plainly once its key is gone, counting no wrong codes", async () => {
+    clock.now += HOUR;
+    const { invite, code, staffId } = await approvedInvite("Through Rotation");
+    const old = context().secrets.accounts;
+    const rotated = { ...context(), secrets: { accounts: "n".repeat(32), accountsPrevious: old } };
+    expect(await linksOnOtherKeys(rotated)).toBeGreaterThanOrEqual(1);
+    value(await enrolOptions(rotated, { invite, code }));
+    const dropped = { ...context(), secrets: { accounts: "n".repeat(32) } };
+    expect(failure(await enrolOptions(dropped, { invite, code }))).toEqual({ code: "INVITE_INVALID" });
+    const wrong = await db.app.query("SELECT count(*)::int AS n FROM app.staff_events WHERE staff_id = $1 AND event = 'code_wrong'", [staffId]);
+    expect(wrong.rows[0]?.n).toBe(0);
+  });
+
+  it("binds the code to its own link: a stored hash copied to another link opens nothing", async () => {
+    const first = await approvedInvite("Bound One");
+    const second = await approvedInvite("Bound Two");
+    await bypass(
+      `UPDATE app.staff_invites SET code_hash = (SELECT code_hash FROM app.staff_invites WHERE staff_id = '${first.staffId}') WHERE staff_id = '${second.staffId}'`,
+    );
+    expect(failure(await enrolOptions(context(), { invite: second.invite, code: first.code }))).toEqual({ code: "CODE_WRONG" });
+  });
+
+  it("disables someone let in by an approver since removed, if they never made a passkey", async () => {
+    const approver = await member("finance", "Removed Approver");
+    const { staffId } = await approvedInvite("Never Vetted Admin", approver);
+    value(await disableStaff(context(), await member("administrator"), { idempotencyKey: key(), staffId: approver.staffId }));
+    expect((await listTeam(context())).members.find((m) => m.staffId === staffId)?.disabledAt).not.toBeNull();
   });
 });

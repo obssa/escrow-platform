@@ -1,6 +1,6 @@
 import { err, ok, type Result } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
-import { type AccountContext, token } from "../accounts/account-flow.js";
+import { type AccountContext, keyFingerprint, token } from "../accounts/account-flow.js";
 import { closeWorkFor } from "../backoffice/work.js";
 import { type Context, MS, TS, UUID } from "../deals/agreement-flow.js";
 import { STAFF_ROLES, type Staff, type StaffRole } from "../http/auth.js";
@@ -466,8 +466,16 @@ async function openLink(tx: Queryable, ctx: TeamContext, staffId: string, change
   );
   for (const row of older.rows as { change_id: string | null }[]) await record(tx, ctx, staffId, "invite_revoked", "system", row.change_id);
   await tx.query(
-    `INSERT INTO app.staff_invites (staff_id, token_hash, change_id, code_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, ${TS(5)}, ${TS(6)})`,
-    [staffId, change.invite_hash, change.id, codeHash(ctx, code), now + STAFF_LIMITS.inviteHours * HOUR, now],
+    `INSERT INTO app.staff_invites (staff_id, token_hash, change_id, code_hash, code_key, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, ${TS(6)}, ${TS(7)})`,
+    [
+      staffId,
+      change.invite_hash,
+      change.id,
+      codeHash(ctx, change.invite_hash as string, code),
+      keyFingerprint(ctx.secrets.accounts),
+      now + STAFF_LIMITS.inviteHours * HOUR,
+      now,
+    ],
   );
 }
 
@@ -514,6 +522,14 @@ async function revokeApprovedBy(tx: Queryable, ctx: BaseContext, personId: strin
     [personId, ctx.mode, ctx.now()],
   );
   for (const link of links.rows as { staff_id: string; change_id: string }[]) await record(tx, ctx, link.staff_id, "invite_revoked", by, link.change_id);
+  // Someone they let in who never made a passkey is disabled too: nobody else vetted them (review of #79).
+  const unvetted = await tx.query(
+    `UPDATE app.staff s SET disabled_at = ${TS(3)} FROM app.staff_changes c
+      WHERE c.staff_id = s.id AND c.kind = 'invite' AND c.decided_by = $1 AND c.mode = $2 AND s.disabled_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM app.staff_passkeys p WHERE p.staff_id = s.id) RETURNING s.id`,
+    [personId, ctx.mode, ctx.now()],
+  );
+  for (const row of unvetted.rows as { id: string }[]) await record(tx, ctx, row.id, "disabled", by);
 }
 
 /**
