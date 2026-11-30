@@ -64,6 +64,7 @@ export interface Authenticator {
 }
 
 const ID = /^[A-Za-z0-9_-]{1,100}$/;
+const ACCOUNT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * For tests and test mode only: trusts a header naming the caller.
@@ -75,7 +76,8 @@ export function testAuthenticator(): Authenticator {
     modes: ["test"],
     user: (headers) => {
       const id = headers["x-test-user"];
-      return Promise.resolve(id !== undefined && ID.test(id) ? { userId: id } : null);
+      // Never the id of a real account (a UUID): the test header cannot act as someone who signed up.
+      return Promise.resolve(id !== undefined && ID.test(id) && !ACCOUNT_ID.test(id) ? { userId: id } : null);
     },
     staff: (headers) => {
       const [staffId, role, extra] = (headers["x-test-staff"] ?? "").split(":");

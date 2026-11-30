@@ -1,3 +1,4 @@
+import { argon2Sync, createHmac } from "node:crypto";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
@@ -5,6 +6,7 @@ import { testAuthenticator } from "../http/auth.js";
 import { allMigrations } from "../platform/migrations.js";
 import {
   endSession,
+  forgetOldCodes,
   LIMITS,
   listSessions,
   type SessionInfo,
@@ -18,9 +20,8 @@ import {
   verifyCode,
 } from "./account-flow.js";
 import { either, sessionAuthenticator } from "./authenticator.js";
-import { purposeKey } from "./keys.js";
 import { normalizePhone } from "./phone.js";
-import { pinProblem } from "./pin.js";
+import { hashPin, pinProblem } from "./pin.js";
 import { codeMessage, SimulatedSms } from "./sms.js";
 
 /** People's accounts and sessions (R2 step 9, docs/adr/0005-sign-in.md), on a real PostgreSQL. */
@@ -78,8 +79,6 @@ describe("the small parts", () => {
 
   it("writes the code in both languages, keeps a key per purpose, and can fail like a provider", async () => {
     expect(codeMessage("012345")).toMatch(/^012345 is your Escrow code[\s\S]*012345 የEscrow ኮድዎ ነው/);
-    expect(purposeKey("s".repeat(32), "accounts")).not.toBe(purposeKey("s".repeat(32), "handover"));
-    expect(purposeKey("s".repeat(32), "accounts")).toMatch(/^[0-9a-f]{64}$/);
     const broken = new SimulatedSms();
     broken.failing = true;
     expect(failure(await broken.send("+251911000000", "x"))).toEqual({ code: "SMS_UNAVAILABLE" });
@@ -284,5 +283,132 @@ describe("the authenticator", () => {
     expect(await both.user({ "x-test-user": "user_1" })).toEqual({ userId: "user_1" });
     expect(await both.user({ authorization: `Bearer ${person.session}` })).toMatchObject({ userId: person.accountId });
     expect(await both.staff({ "x-test-staff": "s_1:finance" })).toEqual({ staffId: "s_1", role: "finance" });
+  });
+});
+
+describe("review of #64: limits across codes, keys, races and least privilege", () => {
+  it("hashes the PIN with Argon2id as configured: 19 MiB, two passes, one lane, the server secret", async () => {
+    const salt = Buffer.alloc(16, 7);
+    const expected = argon2Sync("argon2id", {
+      message: "583920",
+      nonce: salt,
+      secret: Buffer.from("k".repeat(32)),
+      memory: 19_456,
+      passes: 2,
+      parallelism: 1,
+      tagLength: 32,
+    });
+    expect((await hashPin("583920", salt, "k".repeat(32))).equals(expected)).toBe(true);
+    expect((await hashPin("583920", salt, "j".repeat(32))).equals(expected)).toBe(false);
+  });
+
+  it("counts wrong PINs sent at the same moment one by one, so a burst cannot get more tries", async () => {
+    const person = await account();
+    const burst = await Promise.all(Array.from({ length: 5 }, () => signInOnDevice(context(), { device: person.device ?? "", pin: "000001" })));
+    expect(burst.filter((r) => !r.ok && r.error.code === "PIN_LOCKED")).toHaveLength(1);
+    const row = (await db.app.query("SELECT pin_failures FROM app.accounts WHERE id = $1", [person.accountId])).rows[0];
+    expect(row.pin_failures).toBe(5);
+  });
+
+  it("counts wrong codes sent at the same moment, and stops a number after ten wrong in a day across its codes", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    const first = value(await sendCode(context(), { phone: number }));
+    const wrong = sms.lastCodeTo(number) === "000000" ? "000001" : "000000";
+    await Promise.all(Array.from({ length: 5 }, () => verifyCode(context(), { challengeId: first.challengeId, code: wrong })));
+    expect((await db.app.query("SELECT tries FROM app.phone_codes WHERE id = $1", [first.challengeId])).rows[0].tries).toBe(5);
+    clock.now += 2 * MINUTE;
+    const second = value(await sendCode(context(), { phone: number }));
+    for (let n = 0; n < 5; n += 1) await verifyCode(context(), { challengeId: second.challengeId, code: wrong });
+    // Ten wrong today: no new code, and a code already sent cannot be tried either.
+    clock.now += 2 * MINUTE;
+    expect(failure(await sendCode(context(), { phone: number }))).toEqual({ code: "TOO_MANY_CODES" });
+    // A fresh code, made as sendCode would (keyed with the kit's accounts key), still cannot be tried today.
+    const fresh = await db.owner.query(
+      "INSERT INTO app.phone_codes (mode, phone, code_hash, expires_at, created_at) VALUES ('test', $1, $2, to_timestamp($3 / 1000.0), to_timestamp($4 / 1000.0)) RETURNING id",
+      [number, createHmac("sha256", "a".repeat(64)).update("code:135790").digest("hex"), clock.now + 10 * MINUTE, clock.now],
+    );
+    expect(failure(await verifyCode(context(), { challengeId: fresh.rows[0].id, code: "135790" }))).toEqual({ code: "TOO_MANY_CODES" });
+  });
+
+  it("sends at most ten codes a day to a number, and a ceiling an hour for all numbers together", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    for (let n = 0; n < LIMITS.codesPerDay; n += 1) {
+      value(await sendCode(context(), { phone: number }));
+      clock.now += 13 * MINUTE;
+    }
+    expect(failure(await sendCode(context(), { phone: number }))).toEqual({ code: "TOO_MANY_CODES" });
+    clock.now += 2 * HOUR;
+    await db.owner.query(
+      `INSERT INTO app.phone_codes (mode, phone, code_hash, expires_at, created_at)
+       SELECT 'test', '+2519' || lpad(n::text, 8, '0'), repeat('a', 64), to_timestamp($1 / 1000.0), to_timestamp($1 / 1000.0) FROM generate_series(1, $2) n`,
+      [clock.now, LIMITS.codesPerHourAll],
+    );
+    expect(failure(await sendCode(context(), { phone: phone() }))).toEqual({ code: "TOO_MANY_CODES" });
+    clock.now += 2 * HOUR;
+  });
+
+  it("rotates the accounts key without locking anyone out: the old key is accepted and the PIN made again", async () => {
+    const person = await account();
+    const rotated = { secrets: { handoverCode: "h".repeat(32), accounts: "b".repeat(64), accountsPrevious: "a".repeat(64) } };
+    const stored = async () => (await db.app.query("SELECT pin_hash FROM app.accounts WHERE id = $1", [person.accountId])).rows[0].pin_hash as Buffer;
+    const before = await stored();
+    value(await signInOnDevice(context(rotated), { device: person.device ?? "", pin: person.pin }));
+    expect((await stored()).equals(before)).toBe(false);
+    value(
+      await signInOnDevice(context({ secrets: { handoverCode: "h".repeat(32), accounts: "b".repeat(64) } }), { device: person.device ?? "", pin: person.pin }),
+    );
+    // A wrong PIN under rotation is only wrong.
+    expect(failure(await signInOnDevice(context(rotated), { device: person.device ?? "", pin: "000001" }))).toMatchObject({ code: "PIN_WRONG" });
+  });
+
+  it("ends sessions whose device is revoked or whose PIN is blocked", async () => {
+    const person = await account();
+    expect(await sessionFor(context(), person.session)).not.toBeNull();
+    await db.owner.query("UPDATE app.devices SET revoked_at = now() WHERE account_id = $1", [person.accountId]);
+    expect(await sessionFor(context(), person.session)).toBeNull();
+    const other = await account();
+    await db.owner.query("UPDATE app.accounts SET pin_blocked = true WHERE id = $1", [other.accountId]);
+    expect(await sessionFor(context(), other.session)).toBeNull();
+  });
+
+  it("makes the account once when two first sign-ins for a new number arrive together", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    const one = await prove(number);
+    clock.now += 2 * MINUTE;
+    const two = await prove(number);
+    const both = await Promise.all([
+      signInWithProof(context(), { proof: one.proof, pin: "583920" }),
+      signInWithProof(context(), { proof: two.proof, pin: "583920" }),
+    ]);
+    expect(both.map((r) => r.ok)).toEqual([true, true]);
+    const ids = both.map((r) => (r.ok ? r.value.accountId : ""));
+    expect(ids[0]).toBe(ids[1]);
+    expect(both.filter((r) => r.ok && r.value.created)).toHaveLength(1);
+  });
+
+  it("forgets codes after thirty days, and the application cannot change who an account, device or session is", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    value(await sendCode(context(), { phone: number }));
+    clock.now += LIMITS.keepCodesDays * 24 * HOUR + 1;
+    expect(await forgetOldCodes(context(), 10_000)).toBeGreaterThan(0);
+    expect((await db.app.query("SELECT count(*)::int AS n FROM app.phone_codes WHERE phone = $1", [number])).rows[0].n).toBe(0);
+    const person = await account();
+    for (const sql of [
+      "UPDATE app.accounts SET phone = '+251911000000' WHERE id = $1",
+      "UPDATE app.sessions SET account_id = account_id WHERE account_id = $1",
+      "UPDATE app.devices SET token_hash = token_hash WHERE account_id = $1",
+    ])
+      await expect(db.app.query(sql, [person.accountId]), sql).rejects.toThrow(/permission denied/);
+  });
+
+  it("takes a real session before the test header, and the test header never names a real account", async () => {
+    const person = await account();
+    const both = either(testAuthenticator(), sessionAuthenticator(context()));
+    expect(await both.user({ "x-test-user": "user_1", authorization: `Bearer ${person.session}` })).toMatchObject({ userId: person.accountId });
+    expect(await both.user({ "x-test-user": person.accountId })).toBeNull();
   });
 });

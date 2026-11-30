@@ -22,6 +22,10 @@ const schema = z.object({
   DATABASE_POOL_SIZE: z.coerce.number().int().min(1).max(100).default(10),
   /** The key for the keyed hash of handover codes. A long random value, kept outside the database and the code. */
   HANDOVER_CODE_SECRET: z.string().min(32, "must be at least 32 characters"),
+  /** The accounts' own key: sign-in codes and the PIN's secret. Never the handover key, so neither rotation touches the other. */
+  ACCOUNTS_SECRET: z.string().min(32, "must be at least 32 characters"),
+  /** Set to the old ACCOUNTS_SECRET while rotating it: PINs made with it are accepted and made again with the new one. */
+  ACCOUNTS_SECRET_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
 });
 
 export interface Config {
@@ -33,6 +37,8 @@ export interface Config {
   readonly workerIntervalMs: number;
   readonly poolSize: number;
   readonly handoverCodeSecret: string;
+  readonly accountsSecret: string;
+  readonly accountsSecretPrevious: string | null;
 }
 
 export function readConfig(env: Readonly<Record<string, string | undefined>>): Result<Config, readonly string[]> {
@@ -50,5 +56,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     workerIntervalMs: value.WORKER_INTERVAL_MS,
     poolSize: value.DATABASE_POOL_SIZE,
     handoverCodeSecret: value.HANDOVER_CODE_SECRET,
+    accountsSecret: value.ACCOUNTS_SECRET,
+    accountsSecretPrevious: value.ACCOUNTS_SECRET_PREVIOUS ?? null,
   });
 }

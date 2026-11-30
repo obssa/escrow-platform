@@ -27,7 +27,9 @@ function bearer(headers: RequestHeaders): string | null {
 export function either(first: Authenticator, second: Authenticator): Authenticator {
   return {
     modes: first.modes.filter((mode) => second.modes.includes(mode)),
-    user: async (headers) => (await first.user(headers)) ?? second.user(headers),
+    // The second (the real session) is tried first for people: a request that carries one is never taken for the
+    // test header beside it.
+    user: async (headers) => (await second.user(headers)) ?? first.user(headers),
     staff: async (headers) => (await first.staff(headers)) ?? second.staff(headers),
   };
 }
