@@ -560,7 +560,8 @@ The queue never loses a live signal (review of #50):
 
 - An item cannot be marked handled while what it is about is still open (`STILL_OPEN`): a payout waiting for approval, a payout or refund needing attention or held, a dispute in review or under appeal, work the worker set aside and not yet put back. The tool that settles it closes the item: approving a payout, deciding a dispute, deciding an appeal, each recording who.
 - Work the worker set aside after failing again and again (a payout or refund not sent, a callback not handled) is an item for finance and administrators, with a retry (`POST /v1/staff/work/{id}/retry`) that puts it back for the worker; sending and settling are safe to repeat. If it fails as often again, a new item appears.
-- Deals held up for rules or risk are reviewed by compliance and administrators (docs/04), not support.
+- A note on a payout or refund that went through after all is history, not open work; a hold is always open. A deal referred to a person at the end of its checking time stays open while it is still being checked (it is never referred again); the buyer accepting, or a dispute, settles it. Deal reviews are for support, compliance and administrators.
+- The worker sets work aside and raises its alert in one transaction, so neither happens without the other.
 - The list says how many items are open in all, beyond the 50 it shows.
 
 ## 10. Tests this document requires
