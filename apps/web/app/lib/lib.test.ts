@@ -227,6 +227,10 @@ describe("signing in (test mode)", () => {
     for (const bad of [null, "https://evil.example", "//evil.example", "deals"]) expect(safeBack(bad)).toBe("/");
     // Spellings a browser reads as another site: a backslash for a slash, a tab or line break inside "//".
     for (const bad of ["/\\evil.example", "/\\/evil.example", "/\t/evil.example", "/\n/evil.example", "//["]) expect(safeBack(bad)).toBe("/");
+    // Dot segments that the reading removes, leaving two slashes in front (review of #58 and #59).
+    for (const bad of ["/.//evil.example", "/x/..//evil.example", "/%2e//evil.example", "/a/../\\evil.example", "/./\\evil.example"])
+      expect(safeBack(bad), bad).toBe("/");
+    expect(safeBack("/deals/./1/../2")).toBe("/deals/2");
   });
 
   it("accepts a form only from the web app's own pages", async () => {
@@ -251,7 +255,11 @@ describe("every form", () => {
   it("checks first that it was sent from the web app's own pages", () => {
     const dir = new URL("../routes/", import.meta.url);
     const routes = readdirSync(dir).filter((file) => file.endsWith(".tsx"));
-    const withAction = routes.filter((file) => readFileSync(new URL(file, dir), "utf8").includes("export async function action"));
+    // Any way of exporting an action counts, and each must be written as "export async function action" so its
+    // first line can be checked.
+    const anyAction = /export\s+(?:async\s+)?(?:function\s+action\b|const\s+action\b|\{[^}]*\baction\b)/;
+    const withAction = routes.filter((file) => anyAction.test(readFileSync(new URL(file, dir), "utf8")));
+    for (const file of withAction) expect(readFileSync(new URL(file, dir), "utf8"), file).toContain("export async function action(");
     expect(withAction).toEqual(expect.arrayContaining(["deal.tsx", "deals.new.tsx", "home.tsx", "sign-in.tsx", "sign-out.tsx"]));
     for (const file of withAction) {
       const text = readFileSync(new URL(file, dir), "utf8");

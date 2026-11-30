@@ -166,7 +166,7 @@ test("a dispute nobody settled is decided from its case, agreed terms first; sup
   const dealId = deal.split("/").pop() ?? "";
   const opened = await request.post(`${API_URL}/v1/deals/${dealId}/disputes`, {
     headers: { "x-test-user": buyerName, "idempotency-key": `dispute-${dealId}`, "content-type": "application/json" },
-    data: { reason: "NOT_DELIVERED", term: "delivery", statement: "Nothing arrived by the agreed date." },
+    data: { reason: "NOT_AS_DESCRIBED", point: 0, statement: "It is a different model." },
   });
   expect(opened.status()).toBe(200);
   // The time to agree (72 hours) runs out now, as the API's own tests move their clock: the worker sends it to review.
@@ -183,10 +183,11 @@ test("a dispute nobody settled is decided from its case, agreed terms first; sup
   await item.getByRole("link", { name: "Open the case" }).click();
   await expect(handler.getByRole("heading", { name: "Dispute case" })).toBeVisible();
   await expect(handler.locator(".page-head .chip")).toHaveText("IN_REVIEW");
-  // The agreed terms come first, with the part the dispute is about marked.
+  // The agreed terms come first, with the point the dispute is about marked: stored as 0, shown as "Point 1".
   await expect(handler.locator("main section").first()).toHaveAttribute("aria-label", "What was agreed");
-  await expect(handler.locator(".kv .disputed dt")).toHaveText("The delivery");
-  await expect(handler.getByRole("region", { name: "What was raised" }).locator(".statement")).toHaveText("Nothing arrived by the agreed date.");
+  await expect(handler.locator(".points li.disputed")).toHaveAttribute("data-point", "0");
+  await expect(handler.locator(".points li.disputed")).toContainText("Point 1:");
+  await expect(handler.getByRole("region", { name: "What was raised" }).locator(".statement")).toHaveText("It is a different model.");
 
   // Support reads the case, but not what the buyer wrote, and cannot decide.
   const support = await staffIn(browser, name("support"), "support");
@@ -198,14 +199,18 @@ test("a dispute nobody settled is decided from its case, agreed terms first; sup
   await shot(handler, "bo-case");
   const decide = handler.getByRole("region", { name: "Decide" });
   await decide.getByLabel("Refund the buyer").check();
-  await expect(decide.getByLabel("What decides it")).toHaveValue("term:delivery");
-  await decide.getByLabel("Why").selectOption({ label: "It was not delivered" });
+  await expect(decide.getByLabel("What decides it")).toHaveValue("point:0");
+  await decide.getByLabel("Why").selectOption({ label: "It is not as agreed" });
   await decide.getByLabel("Note: what in the evidence decided it").fill("The seller showed no proof of sending.");
   await decide.getByRole("button", { name: "Decide the dispute" }).click();
   await expect(handler.getByRole("status")).toHaveText("Decided. The money moves once the appeal time has passed with no appeal.");
   await expect(handler.locator(".page-head .chip")).toHaveText("DECIDED");
   await expect(handler.getByRole("region", { name: "The decision" })).toContainText("Refund the buyer");
   await expect(handler.getByRole("region", { name: "Decide" })).toHaveCount(0);
+  await expect(handler.getByRole("region", { name: "The decision" })).toContainText("Point 1");
+  // Support sees the decision, but not the case handler's note.
+  await support.reload();
+  await expect(support.getByRole("region", { name: "The decision" }).locator(".statement")).toHaveText("(hidden for your role)");
   await handler.goto(`${BACKOFFICE_URL}/`);
   await expect(handler.locator("[data-topic='dispute.review_needed']").filter({ hasText: dealId })).toHaveCount(0);
 });

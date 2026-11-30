@@ -3,7 +3,7 @@ import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-r
 import { api } from "../lib/api.server.js";
 import { birrOf, text, when } from "../lib/format.js";
 import { requireSameOrigin, requireStaff } from "../lib/session.server.js";
-import { DECISION_REASONS, decidingChoice, may, OUTCOME_LABEL, readDeciding, TERM_LABEL } from "../lib/staff.js";
+import { DECISION_REASONS, decidingChoice, decidingText, may, OUTCOME_LABEL, readDeciding, reasonText, TERM_LABEL } from "../lib/staff.js";
 import { Back, Id, Outcome, Section, State, Table } from "../ui.js";
 
 /**
@@ -104,7 +104,7 @@ function AgreedTerms({ terms, point, term }: { terms: Terms; point: unknown; ter
       <h3>Acceptance points</h3>
       <ol className="points">
         {(terms.acceptancePoints ?? []).map((words, index) => (
-          <li key={words} className={point === index ? "disputed" : undefined} data-point={index}>
+          <li key={index} className={point === index ? "disputed" : undefined} data-point={index}>
             <span className="title">Point {index + 1}:</span> {words}
             {point === index ? <strong> · the dispute is about this point</strong> : null}
           </li>
@@ -133,7 +133,7 @@ function DecideForm({ intent, terms, chosen, keyValue, busy }: { intent: "decide
         <span>What decides it</span>
         <select name="deciding" required defaultValue={chosen}>
           {points.map((point, index) => (
-            <option key={point} value={decidingChoice({ point: index })}>
+            <option key={index} value={decidingChoice({ point: index })}>
               Point {index + 1}: {point}
             </option>
           ))}
@@ -266,15 +266,11 @@ export default function DisputePage() {
             </div>
             <div>
               <dt>What decided it</dt>
-              <dd>
-                {typeof dispute["decidingPoint"] === "number"
-                  ? `Point ${Number(dispute["decidingPoint"]) + 1}`
-                  : (TERM_LABEL[String(dispute["decidingTerm"])] ?? text(dispute["decidingTerm"]))}
-              </dd>
+              <dd>{decidingText(dispute["decidingPoint"], dispute["decidingTerm"])}</dd>
             </div>
             <div>
               <dt>Why</dt>
-              <dd className="mono">{text(dispute["decisionReason"])}</dd>
+              <dd>{reasonText(dispute["decisionReason"])}</dd>
             </div>
             <div>
               <dt>Appeal until</dt>
@@ -299,12 +295,22 @@ export default function DisputePage() {
               <dd>{appeal["finalOutcome"] ? (OUTCOME_LABEL[String(appeal["finalOutcome"])] ?? text(appeal["finalOutcome"])) : "Not decided yet"}</dd>
             </div>
             {appeal["finalById"] ? (
-              <div>
-                <dt>Decided finally by</dt>
-                <dd>
-                  <span className="mono">{text(appeal["finalById"])}</span> · {when(appeal["finalAt"])}
-                </dd>
-              </div>
+              <>
+                <div>
+                  <dt>Decided finally by</dt>
+                  <dd>
+                    <span className="mono">{text(appeal["finalById"])}</span> · {when(appeal["finalAt"])}
+                  </dd>
+                </div>
+                <div>
+                  <dt>What decided it finally</dt>
+                  <dd>{decidingText(appeal["finalPoint"], appeal["finalTerm"])}</dd>
+                </div>
+                <div>
+                  <dt>Why</dt>
+                  <dd>{reasonText(appeal["finalReason"])}</dd>
+                </div>
+              </>
             ) : null}
           </dl>
           <p className="statement">{text(appeal["statement"])}</p>

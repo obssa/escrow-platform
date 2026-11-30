@@ -113,7 +113,7 @@
 /* Cells holding forms or sentences wrap. */
 .tablewrap td.wrap {
   white-space: normal;
-  min-width: 14rem;
+  min-width: calc(var(--space-12) * 5);
 }
 
 .tablewrap tr:last-child td {
