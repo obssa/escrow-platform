@@ -355,6 +355,13 @@ describe("the rule set checker", () => {
       "launch cap per day is not a valid amount",
     ],
     [
+      "no payout hold after a new device",
+      (r) => {
+        r.review.newDeviceHoldHours = 0;
+      },
+      "payout hold after a new device must be a whole number of hours above zero",
+    ],
+    [
       "a negotiation time of zero",
       (r) => {
         r.dispute.negotiationHours = 0;

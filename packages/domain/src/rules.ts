@@ -82,6 +82,11 @@ export interface ReviewRules {
   /** A payout above this amount waits `payoutDelayHours` before it is sent. */
   readonly payoutDelayAbove: bigint;
   readonly payoutDelayHours: number;
+  /**
+   * After the person to be paid trusts a new device or adds a passkey, no payout to them is sent for this many hours
+   * (docs/04, threat 3: account takeover by SIM swap). How long is the owner's to sign off with the rule set.
+   */
+  readonly newDeviceHoldHours: number;
 }
 
 /** Hard ceilings for the whole platform while it is new. */
@@ -170,6 +175,7 @@ export const PLACEHOLDER_RULE_SET: RuleSet = {
     payoutApprovalAbove: birr(100_000n),
     payoutDelayAbove: birr(50_000n),
     payoutDelayHours: 24,
+    newDeviceHoldHours: 24,
   },
   launchCaps: { perDeal: birr(200_000n), perDay: birr(2_000_000n) },
   dispute: { negotiationHours: 72, appealAllowed: true, appealHours: 48 },
@@ -256,6 +262,7 @@ export function ruleSetProblems(rules: RuleSet): string[] {
   amount("payout approval threshold", rules.review.payoutApprovalAbove);
   amount("payout delay threshold", rules.review.payoutDelayAbove);
   hours("payout delay", rules.review.payoutDelayHours);
+  hours("payout hold after a new device", rules.review.newDeviceHoldHours);
   amount("launch cap per deal", rules.launchCaps.perDeal);
   amount("launch cap per day", rules.launchCaps.perDay);
   if (rules.launchCaps.perDeal < limits.minDeal) found.push("launch cap per deal is below the smallest deal");

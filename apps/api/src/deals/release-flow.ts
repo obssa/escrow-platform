@@ -20,6 +20,7 @@ import {
   type RuleSetError,
   releaseAllowed,
   reviewPayout,
+  ruleSetAt,
   ruleSetVersion,
   toStorable,
   transition,
@@ -673,6 +674,8 @@ export async function payoutSwitch(ctx: ReleaseContext): Promise<{ readonly paus
 export type Sent =
   /** It changed between being read and being locked (a person requeued it). Tried again after the usual short wait, with what is true then. */
   | "changed"
+  /** The person to be paid trusted a new device or added a passkey lately: held until the rule's hours have passed. */
+  | "new_device"
   /** Refused, but an earlier request whose answer never came may still be made. Tried again later. */
   | "in_flight"
   /** Another worker is sending it right now. Tried again later. */
@@ -698,6 +701,25 @@ export type Sent =
   | "unknown";
 
 /**
+ * Until when no payout may be sent to this person: the hours of the rule set in force after the last time a device was
+ * trusted on their account or a passkey added to it (docs/04, threat 3). A device or passkey taken away still counts:
+ * removing it is no way to shorten the wait. Zero when there is none, and for anyone who is not an account (test mode's
+ * named people). With no usable rule set, it holds: never sent on a guess.
+ */
+export async function payeeHeldUntil(ctx: ReleaseContext, payeeId: string): Promise<number> {
+  if (!UUID.test(payeeId)) return 0;
+  const rules = ruleSetAt(ctx.ruleSets, ctx.now(), ctx.mode);
+  const found = await ctx.pool.query(
+    `SELECT ${MS("greatest((SELECT max(trusted_at) FROM app.devices WHERE account_id = $1), (SELECT max(created_at) FROM app.passkeys WHERE account_id = $1))")} AS at`,
+    [payeeId],
+  );
+  const at = (found.rows[0] as { at: string | null }).at;
+  if (at === null) return 0;
+  if (!rules.ok) return Number.MAX_SAFE_INTEGER;
+  return Number(at) + rules.value.review.newDeviceHoldHours * HOUR_MS;
+}
+
+/**
  * Sends one payout to the provider.
  *
  * Safe to run any number of times and from several workers at once. The payout's id is the
@@ -711,6 +733,9 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   // Held: the provider said an earlier attempt was made. Nothing is done with it until a person lifts the hold.
   if (payout.hold !== null) return "held";
   if (ctx.now() < Number(payout.not_before)) return "wait";
+  // Not sent yet: nothing goes to someone who trusted a new device or added a passkey lately (docs/04, threat 3).
+  // Asked at the moment of sending, so a takeover after the money was released is caught too.
+  if ((payout.state === "QUEUED" || payout.state === "APPROVED") && (await payeeHeldUntil(ctx, payout.seller_id)) > ctx.now()) return "new_device";
 
   const destination = await ctx.destinations.payoutDestinationOf(payout.seller_id);
   if (destination === null) {
