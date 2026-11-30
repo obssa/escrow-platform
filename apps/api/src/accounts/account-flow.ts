@@ -389,6 +389,8 @@ export async function trustDevice(
 ): Promise<{ readonly id: string; readonly token: string }> {
   const device = token();
   const now = ctx.now();
+  // The account's lock: a payout being sent to this person waits, and then sees this device (review of #81).
+  await tx.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR UPDATE", [accountId]);
   const trusted = await tx.query(
     `INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at, passkey_id) VALUES ($1, $2, ${TS(3)}, ${TS(4)}, ${TS(3)}, $5) RETURNING id`,
     [accountId, device.hash, now, now + LIMITS.deviceDays * DAY, passkeyId],
