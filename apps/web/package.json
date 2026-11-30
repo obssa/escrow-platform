@@ -20,7 +20,7 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-router": "catalog:",
-    "isbot": "^5"
+    "isbot": "5.2.3"
   },
   "devDependencies": {
     "@react-router/dev": "catalog:",
