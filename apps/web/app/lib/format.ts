@@ -1,4 +1,4 @@
-import { formatMoney, fromJson } from "@escrow/domain";
+import { formatMoney, fromJson, TERMS_CHECK_CODES, type TermsCheckCode } from "@escrow/domain";
 import type { Lang } from "./i18n.js";
 
 /** "ETB 58,000.00" from an API amount (whole santim as a string). Shows a dash for anything unreadable rather than a wrong number. */
@@ -331,47 +331,50 @@ export function limitMessage(reason: { readonly code: string; readonly side?: st
 
 /** A mistake in the terms, from its code, in the reader's language; null for a code this app does not know. */
 export function termsCheckMessage(check: { readonly code: string; readonly min?: number; readonly max?: number }, lang: Lang = "en"): string | null {
+  if (!(TERMS_CHECK_CODES as readonly string[]).includes(check.code)) return null;
   const max = String(check.max ?? "");
   const min = String(check.min ?? "");
-  const en: Readonly<Record<string, string>> = {
+  // Every code has words in every language: a code added in the API without them fails the type check (review of #94).
+  const en: Readonly<Record<TermsCheckCode, string>> = {
     CATEGORY_UNKNOWN: "Choose the kind of deal.",
     TITLE_LENGTH: `Say exactly what is sold, in 1 to ${max} characters.`,
     CONDITION_LENGTH: `Say its condition, in 1 to ${max} characters.`,
     INCLUDED_LENGTH: `Keep what comes with it to ${max} characters.`,
-    PRICE_INVALID: "Write a price in birr, for example 58,000 or 58000.50.",
+    PRICE_INVALID: "Write the price in birr, for example 58,000 or 58000.50.",
     FEE_PAYER_UNKNOWN: "Choose who pays the escrow fee.",
     DELIVERY_METHOD_UNKNOWN: "Choose how it is delivered.",
     DEADLINE_PAST: "Choose a delivery date that is still ahead.",
     CHECKING_TIME: `The time for the buyer to check it must be ${min} to ${max} hours.`,
     POINTS_COUNT: `Write ${min} to ${max} points to check, one per line.`,
-    POINT_LENGTH: `Keep each point to ${max} characters.`,
+    POINT_LENGTH: `Write each point in ${min} to ${max} characters, one per line.`,
     POINTS_REPEAT: "Write each point only once.",
     RETURN_RULE_UNKNOWN: "Choose what happens if a point fails.",
     REASON_LENGTH: `Say why you change the terms, in 1 to ${max} characters.`,
   };
-  const am: Readonly<Record<string, string>> = {
+  const am: Readonly<Record<TermsCheckCode, string>> = {
     CATEGORY_UNKNOWN: "የስምምነቱን ዓይነት ይምረጡ።",
     TITLE_LENGTH: `የሚሸጠውን በትክክል ከ1 እስከ ${max} ፊደላት ይግለጹ።`,
     CONDITION_LENGTH: `ሁኔታውን ከ1 እስከ ${max} ፊደላት ይግለጹ።`,
     INCLUDED_LENGTH: `አብሮ የሚመጣውን ከ${max} ፊደላት በማይበልጥ ይጻፉ።`,
-    PRICE_INVALID: "ዋጋውን በብር ይጻፉ፤ ለምሳሌ 58,000 ወይም 58000.50።",
-    FEE_PAYER_UNKNOWN: "የኤስክሮው ክፍያ ማን እንደሚከፍል ይምረጡ።",
+    PRICE_INVALID: "ዋጋውን በብር ይጻፉ፣ ለምሳሌ 58,000 ወይም 58000.50።",
+    FEE_PAYER_UNKNOWN: "የescrow የአገልግሎት ክፍያውን ማን እንደሚከፍል ይምረጡ።",
     DELIVERY_METHOD_UNKNOWN: "እንዴት እንደሚደርስ ይምረጡ።",
-    DEADLINE_PAST: "ገና ያላለፈ የማድረሻ ቀን ይምረጡ።",
-    CHECKING_TIME: `ገዢው ዕቃውን የሚያረጋግጥበት ጊዜ ከ${min} እስከ ${max} ሰዓት መሆን አለበት።`,
-    POINTS_COUNT: `የሚረጋገጡ ነጥቦችን ከ${min} እስከ ${max} ይጻፉ፤ በአንድ መስመር አንድ ነጥብ።`,
-    POINT_LENGTH: `እያንዳንዱን ነጥብ ከ${max} ፊደላት በማይበልጥ ይጻፉ።`,
+    DEADLINE_PAST: "ገና ያላለፈ የሚደርስበትን ቀን ይምረጡ።",
+    CHECKING_TIME: `ገዢው የሚፈትሽበት ጊዜ ከ${min} እስከ ${max} ሰዓት መሆን አለበት።`,
+    POINTS_COUNT: `የሚፈተሹ ነጥቦችን ከ${min} እስከ ${max} ይጻፉ፤ በአንድ መስመር አንድ ነጥብ።`,
+    POINT_LENGTH: `እያንዳንዱን ነጥብ ከ${min} እስከ ${max} ፊደላት በአንድ መስመር ይጻፉ።`,
     POINTS_REPEAT: "እያንዳንዱን ነጥብ አንድ ጊዜ ብቻ ይጻፉ።",
     RETURN_RULE_UNKNOWN: "አንድ ነጥብ ካልተሟላ ምን እንደሚሆን ይምረጡ።",
     REASON_LENGTH: `ውሉን የሚቀይሩበትን ምክንያት ከ1 እስከ ${max} ፊደላት ይግለጹ።`,
   };
-  return (lang === "am" ? am : en)[check.code] ?? null;
+  return (lang === "am" ? am : en)[check.code as TermsCheckCode];
 }
 
 /** Which form field a request's path names, as the new-deal form calls it; null for one it does not know. */
 export function fieldOfPath(path: string): string | null {
   const fields: readonly [prefix: string, field: string][] = [
     ["counterpartyId", "otherPerson"],
+    ["terms.category", "kindLegend"],
     ["side", "sideLegend"],
     ["terms.item.title", "whatIsSold"],
     ["terms.item.condition", "condition"],

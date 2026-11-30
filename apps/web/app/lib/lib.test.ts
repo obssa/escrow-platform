@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { TERMS_CHECK_CODES } from "@escrow/domain";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.server.js";
 import { readWebConfig } from "./config.server.js";
@@ -479,16 +480,14 @@ describe("what the seller is told about their payout", () => {
 });
 
 describe("mistakes in the terms, in the reader's language", () => {
-  it("has words in English and Amharic for every code the API sends", () => {
-    const source =
-      readFileSync(new URL("../../../api/src/deals/terms.ts", import.meta.url), "utf8") +
-      readFileSync(new URL("../../../api/src/deals/agreement-flow.ts", import.meta.url), "utf8");
-    const codes = [...new Set([...source.matchAll(/add\("([A-Z_]+)"/g), ...source.matchAll(/checks: \[\{ code: "([A-Z_]+)"/g)].map((m) => m[1] as string))];
-    expect(codes.length).toBeGreaterThanOrEqual(14);
-    for (const code of codes) {
+  it("has words in English and Amharic for every code the API can send, and none for a code it cannot", () => {
+    for (const code of TERMS_CHECK_CODES) {
       expect(termsCheckMessage({ code, min: 1, max: 12 }, "en"), code).toMatch(/\w/);
-      expect(termsCheckMessage({ code, min: 1, max: 12 }, "am"), code).toMatch(/[ሀ-፿]/);
+      expect(termsCheckMessage({ code, min: 1, max: 12 }, "am"), code).toMatch(/[\u1200-\u137F]/);
     }
+    // The API uses only codes from the shared list (its types require it); this reads its source as a second guard.
+    const source = readFileSync(new URL("../../../api/src/deals/terms.ts", import.meta.url), "utf8");
+    for (const [, code] of source.matchAll(/add\("([A-Z_]+)"/g)) expect(TERMS_CHECK_CODES as readonly string[]).toContain(code);
     expect(termsCheckMessage({ code: "CHECKING_TIME", min: 1, max: 168 }, "en")).toBe("The time for the buyer to check it must be 1 to 168 hours.");
     expect(termsCheckMessage({ code: "SOMETHING_NEW" }, "am")).toBeNull();
   });
