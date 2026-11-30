@@ -124,6 +124,8 @@ describe("every refusal a customer can meet has its own words", () => {
     "EMPTY_FINGERPRINT",
     "PROVIDER_ANSWER_MISMATCH",
     "INTERNAL",
+    // Staff invitations are met only in the back office.
+    "INVITE_INVALID",
   ]);
 
   it("each code in the API's table, so nobody is told only 'try again' (review of #48)", () => {
