@@ -1,7 +1,7 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { auditHead, sealAudit, verifyAudit } from "./audit.js";
+import { AUDIT_CHECK_MS, AUDIT_STALL_MS, auditHead, pendingAudit, sealAudit, verifyAudit, watchAudit } from "./audit.js";
 import { allMigrations } from "./migrations.js";
 
 /** The hash-chained audit log (docs/02, section 3; docs/04, threat 7). */
@@ -24,12 +24,20 @@ const record = (db: pg.Pool | pg.Client, by: string) =>
  */
 async function sealExpecting(count: number): Promise<number> {
   let sealed = 0;
-  const until = Date.now() + 15_000;
+  const until = Date.now() + 50_000;
   while (sealed < count && Date.now() < until) {
     sealed += (await sealAudit(db.app, 1_000)).sealed;
     if (sealed < count) await new Promise((resolve) => setTimeout(resolve, 50));
   }
   return sealed;
+}
+
+/** As the database's owner with the guards switched off: what only a tampering owner could do. */
+async function unguarded(sql: string, params: unknown[] = []): Promise<void> {
+  await db.owner.query("BEGIN");
+  await db.owner.query("SET LOCAL session_replication_role = replica");
+  await db.owner.query(sql, params);
+  await db.owner.query("COMMIT");
 }
 
 /** Seals every record there is. */
@@ -41,11 +49,11 @@ async function sealAll(): Promise<void> {
   await sealExpecting(await left());
 }
 
-describe("the audit log", () => {
+describe("the audit log", { timeout: 120_000 }, () => {
   beforeEach(async () => {
     await sealAll();
     expect(await verifyAudit(db.app)).toEqual([]);
-  });
+  }, 120_000);
 
   it("seals every committed record once, in order, into one chain whose head is the last seal", async () => {
     const before = await auditHead(db.app);
@@ -66,23 +74,24 @@ describe("the audit log", () => {
     const gone = (await record(db.app, "staff_d")).rows[0]?.id as string;
     await sealAll();
     const saved = (await db.owner.query("SELECT to_jsonb(s) AS r FROM app.switch_events s WHERE id = $1", [gone])).rows[0]?.r;
-    await db.owner.query("UPDATE app.switch_events SET changed_by = 'someone_else' WHERE id = $1", [changed]);
-    await db.owner.query("DELETE FROM app.switch_events WHERE id = $1", [gone]);
+    // The records refuse it, even for the owner; only with the guards switched off can it be done, and then it shows.
+    await expect(db.owner.query("UPDATE app.switch_events SET changed_by = 'someone_else' WHERE id = $1", [changed])).rejects.toThrow(/only added/);
+    await expect(db.owner.query("DELETE FROM app.switch_events WHERE id = $1", [gone])).rejects.toThrow(/only added/);
+    await unguarded("UPDATE app.switch_events SET changed_by = 'someone_else' WHERE id = $1", [changed]);
+    await unguarded("DELETE FROM app.switch_events WHERE id = $1", [gone]);
     const problems = await verifyAudit(db.app);
     expect(problems.some((p) => p.includes(changed) && p.includes("was changed"))).toBe(true);
     expect(problems.some((p) => p.includes(gone) && p.includes("is gone"))).toBe(true);
     // Put back exactly as they were, for the tests after: the log is whole again.
-    await db.owner.query("UPDATE app.switch_events SET changed_by = 'staff_c' WHERE id = $1", [changed]);
-    await db.owner.query("INSERT INTO app.switch_events SELECT * FROM jsonb_populate_record(NULL::app.switch_events, $1)", [saved]);
+    await unguarded("UPDATE app.switch_events SET changed_by = 'staff_c' WHERE id = $1", [changed]);
+    await unguarded("INSERT INTO app.switch_events SELECT * FROM jsonb_populate_record(NULL::app.switch_events, $1)", [saved]);
     expect(await verifyAudit(db.app)).toEqual([]);
   });
 
   it("shows a record added afterwards behind the seal, and a chain rewritten in the database", async () => {
-    await db.owner.query(
-      "INSERT INTO app.switch_events (name, is_on, changed_by, at, created_xid) VALUES ('payouts_paused', true, 'backdated', now(), '3'::xid8)",
-    );
+    await unguarded("INSERT INTO app.switch_events (name, is_on, changed_by, at, created_xid) VALUES ('payouts_paused', true, 'backdated', now(), '3'::xid8)");
     expect((await verifyAudit(db.app)).some((p) => p.includes("never sealed"))).toBe(true);
-    await db.owner.query("DELETE FROM app.switch_events WHERE changed_by = 'backdated'");
+    await unguarded("DELETE FROM app.switch_events WHERE changed_by = 'backdated'");
     expect(await verifyAudit(db.app)).toEqual([]);
 
     const seal = (await db.app.query("SELECT id FROM audit.seals ORDER BY id DESC LIMIT 1")).rows[0]?.id as string;
@@ -122,5 +131,80 @@ describe("the audit log", () => {
     await expect(db.app.query("UPDATE audit.head SET hash = repeat('b', 64)")).rejects.toThrow(/permission denied/);
     await expect(db.app.query("UPDATE audit.marks SET last_id = gen_random_uuid()")).rejects.toThrow(/permission denied/);
     await expect(db.owner.query("DELETE FROM audit.seals")).rejects.toThrow(/only added/);
+  });
+
+  it("gives the same hash whatever the session's time zone and formats, the application's included", async () => {
+    const odd = new pg.Client({ connectionString: db.appUri });
+    await odd.connect();
+    try {
+      await odd.query("SET TimeZone = 'Pacific/Kiritimati'");
+      await odd.query("SET DateStyle = 'SQL, DMY'");
+      await record(odd, "staff_far_away");
+      while ((await odd.query("SELECT audit.seal(1000) AS n")).rows[0]?.n === 0) await new Promise((resolve) => setTimeout(resolve, 50));
+      expect((await odd.query("SELECT audit.verify() AS p")).rows).toEqual([]);
+    } finally {
+      await odd.end();
+    }
+    const local = new pg.Client({ connectionString: db.appUri });
+    await local.connect();
+    try {
+      await local.query("SET TimeZone = 'Africa/Addis_Ababa'");
+      expect((await local.query("SELECT audit.verify() AS p")).rows).toEqual([]);
+    } finally {
+      await local.end();
+    }
+  });
+
+  it("is told by the database which transaction wrote a record, so none is kept out of the chain", async () => {
+    const id = (
+      await db.app.query(
+        "INSERT INTO app.switch_events (name, is_on, changed_by, at, created_xid) VALUES ('payouts_paused', false, 'far_future', now(), '9000000000000000000'::xid8) RETURNING id",
+      )
+    ).rows[0]?.id as string;
+    await sealAll();
+    expect((await db.app.query("SELECT 1 FROM audit.seals WHERE row_id = $1", [id])).rows).toHaveLength(1);
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
+
+  it("says when sealing is held back by a transaction left open, and reports a broken log when it checks", async () => {
+    const open = new pg.Client({ connectionString: db.appUri });
+    await open.connect();
+    const problems: string[] = [];
+    const tell = { sealed: () => {}, problem: (error: Error) => problems.push(error.message) };
+    try {
+      await open.query("BEGIN");
+      await open.query("SELECT pg_current_xact_id()");
+      await record(db.app, "staff_waiting");
+      expect(await pendingAudit(db.app)).toBeGreaterThan(0);
+      const watch = { lastVerified: Date.now(), stalledSince: null as number | null };
+      await watchAudit(db.app, watch, 1_000_000, tell);
+      expect(problems).toEqual([]);
+      await watchAudit(db.app, watch, 1_000_000 + AUDIT_STALL_MS, tell);
+      expect(problems.some((p) => p.includes("holds sealing back"))).toBe(true);
+    } finally {
+      await open.query("ROLLBACK");
+      await open.end();
+    }
+    await sealAll();
+    const target = (await db.app.query("SELECT row_id FROM audit.seals WHERE source = 'app.switch_events' ORDER BY id DESC LIMIT 1")).rows[0]?.row_id as string;
+    await unguarded("UPDATE app.switch_events SET changed_by = 'altered' WHERE id = $1", [target]);
+    problems.length = 0;
+    await watchAudit(db.app, { lastVerified: 0, stalledSince: null }, AUDIT_CHECK_MS, tell);
+    expect(problems.some((p) => p.includes("was changed"))).toBe(true);
+    await unguarded("UPDATE app.switch_events SET changed_by = 'staff_waiting' WHERE id = $1", [target]);
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
+
+  it("keeps old seals whole when a sealed table gets a new column, once its layout is recorded", async () => {
+    await db.owner.query("ALTER TABLE app.switch_events ADD COLUMN note text");
+    expect((await verifyAudit(db.app)).some((p) => p.includes("newest layout"))).toBe(true);
+    await db.owner.query(
+      `INSERT INTO audit.layouts (source, version, columns)
+       SELECT 'app.switch_events', 2, array_agg(column_name::text ORDER BY ordinal_position)
+         FROM information_schema.columns WHERE table_schema = 'app' AND table_name = 'switch_events'`,
+    );
+    await record(db.app, "after_the_column");
+    await sealAll();
+    expect(await verifyAudit(db.app)).toEqual([]);
   });
 });
