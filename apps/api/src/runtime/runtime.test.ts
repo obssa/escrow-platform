@@ -548,7 +548,8 @@ describe("the running service in test mode", () => {
     const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });
     expect((await fetch(`${second.url}/readyz`)).status).toBe(200);
     await second.stop();
-    expect(events).toEqual(["listening", "stopped"]);
+    // The worker may seal audit records before it stops, and says the chain's newest hash when it does: not an error.
+    expect(events.filter((event) => event !== "audit_head")).toEqual(["listening", "stopped"]);
     await expect(fetch(`${second.url}/healthz`)).rejects.toThrow();
   });
 });
