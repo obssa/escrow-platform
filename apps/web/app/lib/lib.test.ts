@@ -14,7 +14,7 @@ import {
   STEPS,
   stepOf,
 } from "./deal.js";
-import { birr, bothCalendars, limitMessage, problemMessage, status } from "./format.js";
+import { birr, bothCalendars, fieldOfPath, limitMessage, problemMessage, status, termsCheckMessage } from "./format.js";
 
 // Obviously not a real secret: long enough for the rule, nothing else.
 const SECRET = "s".repeat(32);
@@ -475,5 +475,28 @@ describe("what the seller is told about their payout", () => {
     const paid = payout({ state: "CONFIRMED", newDeviceUntil: 50 });
     expect(newDeviceWarning(paid, payoutNote(paid, 10), 10)).toBe(false);
     expect(newDeviceWarning(sent, payoutNote(sent, 60), 60)).toBe(false);
+  });
+});
+
+describe("mistakes in the terms, in the reader's language", () => {
+  it("has words in English and Amharic for every code the API sends", () => {
+    const source =
+      readFileSync(new URL("../../../api/src/deals/terms.ts", import.meta.url), "utf8") +
+      readFileSync(new URL("../../../api/src/deals/agreement-flow.ts", import.meta.url), "utf8");
+    const codes = [...new Set([...source.matchAll(/add\("([A-Z_]+)"/g), ...source.matchAll(/checks: \[\{ code: "([A-Z_]+)"/g)].map((m) => m[1] as string))];
+    expect(codes.length).toBeGreaterThanOrEqual(14);
+    for (const code of codes) {
+      expect(termsCheckMessage({ code, min: 1, max: 12 }, "en"), code).toMatch(/\w/);
+      expect(termsCheckMessage({ code, min: 1, max: 12 }, "am"), code).toMatch(/[ሀ-፿]/);
+    }
+    expect(termsCheckMessage({ code: "CHECKING_TIME", min: 1, max: 168 }, "en")).toBe("The time for the buyer to check it must be 1 to 168 hours.");
+    expect(termsCheckMessage({ code: "SOMETHING_NEW" }, "am")).toBeNull();
+  });
+
+  it("names the form's own field for a request the API could not read", () => {
+    expect(fieldOfPath("terms.acceptancePoints.3")).toBe("points");
+    expect(fieldOfPath("terms.price.amount")).toBe("price");
+    expect(fieldOfPath("counterpartyId")).toBe("otherPerson");
+    expect(fieldOfPath("terms.unknown")).toBeNull();
   });
 });

@@ -132,7 +132,7 @@ export interface Problem {
 }
 
 /** Details that are safe and useful to send back with a refusal. Anything else in an error is dropped. */
-const DETAILS = ["problems", "reasons", "missing", "state", "side", "reason", "issues", "version", "triesLeft", "until"] as const;
+const DETAILS = ["problems", "checks", "reasons", "missing", "state", "side", "reason", "issues", "version", "triesLeft", "until"] as const;
 
 export function problem(error: { readonly code: string } & Readonly<Record<string, unknown>>): Problem {
   const [status, title] = STATUS[error.code] ?? (STATUS["INTERNAL"] as readonly [number, string]);

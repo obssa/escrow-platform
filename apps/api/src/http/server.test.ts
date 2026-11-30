@@ -560,6 +560,7 @@ describe("refusals", () => {
       call("POST", "/v1/deals", { user: buyer, key: key(), body: { side: "buyer", counterpartyId: seller, terms: terms(change) } });
     const noPoints = await send({ acceptancePoints: [] });
     expect([noPoints.status, noPoints.body.code, noPoints.body.problems]).toEqual([422, "INVALID_TERMS", ["there must be 1 to 12 acceptance points"]]);
+    expect(noPoints.body.checks).toEqual([{ code: "POINTS_COUNT", min: 1, max: 12 }]);
     const tooBig = await send({ price: { amount: "30000000", currency: "ETB" } });
     expect([tooBig.status, tooBig.body.code]).toEqual([422, "OVER_LIMITS"]);
     expect(tooBig.body.reasons).toContainEqual({ code: "OVER_LAUNCH_CAP_DEAL" });

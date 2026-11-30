@@ -157,6 +157,7 @@ describe("proposing a deal", () => {
     expect(failure(await send(seller, terms({ acceptancePoints: [] })))).toEqual({
       code: "INVALID_TERMS",
       problems: ["there must be 1 to 12 acceptance points"],
+      checks: [{ code: "POINTS_COUNT", min: 1, max: 12 }],
     });
     expect(failure(await send(buyer, terms()))).toEqual({ code: "SAME_PARTY" });
     expect(failure(await send("nobody", terms()))).toEqual({ code: "UNKNOWN_PARTY", side: "seller" });
@@ -387,7 +388,11 @@ describe("asking for a change", () => {
     const ask = (t: Terms, reason = "Because") =>
       requestTermsChange(context(), { userId: seller }, { idempotencyKey: key(), dealId: deal.id, terms: t, reason });
     expect(failure(await ask(terms()))).toEqual({ code: "SAME_TERMS" });
-    expect(failure(await ask(cheaper, "  "))).toEqual({ code: "INVALID_TERMS", problems: ["a reason of 1 to 500 characters is needed for a change"] });
+    expect(failure(await ask(cheaper, "  "))).toEqual({
+      code: "INVALID_TERMS",
+      problems: ["a reason of 1 to 500 characters is needed for a change"],
+      checks: [{ code: "REASON_LENGTH", min: 1, max: 500 }],
+    });
     expect(failure(await ask(cheaper, "x".repeat(501)))).toMatchObject({ code: "INVALID_TERMS" });
     expect(failure(await ask(terms({ inspectionHours: 0 })))).toMatchObject({ code: "INVALID_TERMS" });
     expect(failure(await ask(terms({ price: { amount: "15000000", currency: "ETB" } })))).toMatchObject({ code: "OVER_LIMITS" });

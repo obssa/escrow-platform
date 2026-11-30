@@ -52,28 +52,42 @@ export const LIMITS = { title: 120, condition: 60, included: 300, point: 140, mi
 
 const within = (text: string, max: number): boolean => text.trim().length >= 1 && text.length <= max;
 
-/** Mistakes in a set of terms. An empty list means they may be proposed. */
-export function termsProblems(terms: Terms, rules: RuleSet, now: number): string[] {
-  const found: string[] = [];
-  if (!(CATEGORIES as readonly string[]).includes(terms.category)) found.push("category is not known");
-  if (!within(terms.item.title, LIMITS.title)) found.push("item title must be 1 to 120 characters");
-  if (!within(terms.item.condition, LIMITS.condition)) found.push("item condition must be 1 to 60 characters");
-  if (terms.item.included.length > LIMITS.included) found.push("included items must be at most 300 characters");
-  if (!price(terms).ok) found.push("price is not a valid amount");
-  if (!(FEE_PAYERS as readonly string[]).includes(terms.feePayer)) found.push("fee payer is not known");
-  if (!(DELIVERY_METHODS as readonly string[]).includes(terms.delivery.method)) found.push("delivery method is not known");
-  if (!Number.isSafeInteger(terms.delivery.deadline) || terms.delivery.deadline <= now) found.push("delivery deadline must be in the future");
+/**
+ * A mistake in a set of terms, as a code a client can word in any language (docs/05, section 6), with the numbers its
+ * words need. The English `text` stays for clients that show it as it is.
+ */
+export type TermsCheck = { readonly code: string; readonly text: string; readonly min?: number; readonly max?: number };
+
+/** Mistakes in a set of terms, as codes. An empty list means they may be proposed. */
+export function termsChecks(terms: Terms, rules: RuleSet, now: number): TermsCheck[] {
+  const found: TermsCheck[] = [];
+  const add = (code: string, text: string, numbers: { readonly min?: number; readonly max?: number } = {}) => found.push({ code, text, ...numbers });
+  if (!(CATEGORIES as readonly string[]).includes(terms.category)) add("CATEGORY_UNKNOWN", "category is not known");
+  if (!within(terms.item.title, LIMITS.title)) add("TITLE_LENGTH", "item title must be 1 to 120 characters", { min: 1, max: LIMITS.title });
+  if (!within(terms.item.condition, LIMITS.condition)) add("CONDITION_LENGTH", "item condition must be 1 to 60 characters", { min: 1, max: LIMITS.condition });
+  if (terms.item.included.length > LIMITS.included) add("INCLUDED_LENGTH", "included items must be at most 300 characters", { max: LIMITS.included });
+  if (!price(terms).ok) add("PRICE_INVALID", "price is not a valid amount");
+  if (!(FEE_PAYERS as readonly string[]).includes(terms.feePayer)) add("FEE_PAYER_UNKNOWN", "fee payer is not known");
+  if (!(DELIVERY_METHODS as readonly string[]).includes(terms.delivery.method)) add("DELIVERY_METHOD_UNKNOWN", "delivery method is not known");
+  if (!Number.isSafeInteger(terms.delivery.deadline) || terms.delivery.deadline <= now) add("DEADLINE_PAST", "delivery deadline must be in the future");
   if (!inspectionHoursAllowed(rules, terms.inspectionHours)) {
-    found.push(`checking time must be ${rules.timers.inspection.minHours} to ${rules.timers.inspection.maxHours} whole hours`);
+    const { minHours, maxHours } = rules.timers.inspection;
+    add("CHECKING_TIME", `checking time must be ${minHours} to ${maxHours} whole hours`, { min: minHours, max: maxHours });
   }
   if (terms.acceptancePoints.length < LIMITS.minPoints || terms.acceptancePoints.length > LIMITS.maxPoints)
-    found.push("there must be 1 to 12 acceptance points");
-  if (terms.acceptancePoints.some((point) => !within(point, LIMITS.point))) found.push("each acceptance point must be 1 to 140 characters");
+    add("POINTS_COUNT", "there must be 1 to 12 acceptance points", { min: LIMITS.minPoints, max: LIMITS.maxPoints });
+  if (terms.acceptancePoints.some((point) => !within(point, LIMITS.point)))
+    add("POINT_LENGTH", "each acceptance point must be 1 to 140 characters", { min: 1, max: LIMITS.point });
   if (new Set(terms.acceptancePoints.map((point) => point.trim().toLowerCase())).size !== terms.acceptancePoints.length) {
-    found.push("acceptance points must not repeat");
+    add("POINTS_REPEAT", "acceptance points must not repeat");
   }
-  if (!(RETURN_RULES as readonly string[]).includes(terms.returnRule)) found.push("return rule is not known");
+  if (!(RETURN_RULES as readonly string[]).includes(terms.returnRule)) add("RETURN_RULE_UNKNOWN", "return rule is not known");
   return found;
+}
+
+/** Mistakes in a set of terms, in English. An empty list means they may be proposed. */
+export function termsProblems(terms: Terms, rules: RuleSet, now: number): string[] {
+  return termsChecks(terms, rules, now).map((check) => check.text);
 }
 
 /** The price as an amount. */

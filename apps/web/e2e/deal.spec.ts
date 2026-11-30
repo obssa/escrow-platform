@@ -205,6 +205,13 @@ test("the terms form explains what is wrong", async ({ browser }) => {
   await seller.getByRole("button", { name: "Send the terms" }).click();
   await expect(seller.getByRole("alert")).toContainText("This deal is over a limit");
   await expect(seller.getByRole("alert")).toContainText("While the service is new, deals this large are not accepted yet.");
+
+  // A mistake the API finds in the terms is worded here from its code, not shown as the API wrote it.
+  await seller.getByLabel("Price in birr").fill("5,000");
+  await seller.getByLabel("The buyer accepts the item when all of these are true").fill(["Screen has no cracks", "screen has no cracks"].join("\n"));
+  await seller.getByRole("button", { name: "Send the terms" }).click();
+  await expect(seller.getByRole("alert")).toContainText("Write each point only once.");
+  await expect(seller.getByRole("alert")).not.toContainText("acceptance points must not repeat");
 });
 
 test("someone who is not part of a deal cannot see it, and nobody can without signing in", async ({ browser }) => {

@@ -3,7 +3,7 @@ import { CATEGORIES, type Category, parseDecimal } from "@escrow/domain";
 import { Form, type MetaArgs, redirect, useActionData, useLoaderData, useSearchParams } from "react-router";
 import { api } from "../lib/api.server.js";
 import type { DealView } from "../lib/deal.js";
-import { limitMessage, problemMessage } from "../lib/format.js";
+import { fieldOfPath, limitMessage, problemMessage, termsCheckMessage } from "../lib/format.js";
 import { metaMessages, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
 import { messagesFor } from "../lib/messages.js";
@@ -64,9 +64,21 @@ export async function action({ request }: { request: Request }) {
 
   const p = created.problem;
   await throwIfSignedOut(request, p);
-  // The API writes some details itself, in English (docs/05, section 6): shown only to English readers until it sends codes.
-  const english = lang === "en" ? [...(p.problems ?? []), ...(p.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`)] : [];
-  const detail = [...english, ...(p.reasons ?? []).map((reason) => limitMessage(reason, lang))];
+  // What is wrong, in the reader's language (docs/05, section 6): mistakes in the terms from their codes, and fields the
+  // API could not read named by this form's own labels. English the API wrote itself is shown only to English readers,
+  // and only for a code this app does not know yet.
+  const labels = messagesFor(lang).newDeal as unknown as Readonly<Record<string, unknown>>;
+  const checks = (p.checks ?? []).map((check, index) => termsCheckMessage(check, lang) ?? (lang === "en" ? (p.problems?.[index] ?? null) : null));
+  const fields = [...new Set((p.issues ?? []).map((issue) => fieldOfPath(issue.path)))].map((field) => {
+    const label = field === null ? null : labels[field];
+    return typeof label === "string" ? t.checkField(label) : t.checkForm;
+  });
+  const detail = [
+    ...checks.filter((line): line is string => line !== null),
+    ...(p.checks === undefined && lang === "en" ? (p.problems ?? []) : []),
+    ...new Set(fields),
+    ...(p.reasons ?? []).map((reason) => limitMessage(reason, lang)),
+  ];
   return { errors: [problemMessage(p.code, lang), ...detail] };
 }
 
