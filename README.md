@@ -50,7 +50,7 @@ copy .env.example .env   # on macOS or Linux: cp .env.example .env
 pnpm sandbox:db          # start PostgreSQL in Docker, on 127.0.0.1:54329
 pnpm sandbox             # start the service on http://127.0.0.1:8080 (leave it running)
 pnpm sandbox:demo        # in a second terminal: run one whole deal and print each step
-pnpm sandbox:web         # in another terminal: the web app at http://127.0.0.1:5173
+pnpm sandbox:web         # in another terminal: the web app at http://localhost:5173
 ```
 
 - In the web app, sign in with any name, start a deal, then sign in with the other name in a second browser (or a private window) to play the other side.

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SoftAuthenticator } from "../../test/authenticator.js";
 import { createKit, failure, HOUR, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
-import { type SessionInfo, sendCode, sessionFor, signInWithProof, verifyCode } from "./account-flow.js";
+import { type SessionInfo, sendCode, sessionFor, signInWithProof, steppedUp, verifyCode } from "./account-flow.js";
 import {
   addPasskey,
   forgetOldChallenges,
@@ -180,10 +180,71 @@ describe("signing in with a passkey", () => {
     });
     expect(await events(someone.accountId)).toContain("passkey_removed");
   });
+});
 
-  it("forgets challenges after a day", async () => {
+describe("review of #71 and #72: what a passkey can and cannot do", () => {
+  it("does not count signing in with a passkey as giving the PIN: money actions still ask for it", async () => {
+    const someone = await withPasskey();
+    const { challengeId, options } = await passkeySignInOptions(context());
+    const signedIn = value(await signInWithPasskey(context(), { challengeId, response: someone.device.authenticate(options) }));
+    const session = (await sessionFor(context(), signedIn.session)) as SessionInfo;
+    expect(steppedUp(context(), session)).toBe(false);
+  });
+
+  it("refuses a signature made by another key under someone's passkey id", async () => {
+    const someone = await withPasskey();
+    const impostor = new SoftAuthenticator(ORIGIN, "localhost", someone.device.credentialId);
+    impostor.counter = 100;
+    const { challengeId, options } = await passkeySignInOptions(context());
+    expect(failure(await signInWithPasskey(context(), { challengeId, response: impostor.authenticate(options) }))).toEqual({ code: "PASSKEY_REFUSED" });
+  });
+
+  it("accepts a synced passkey that always sends a counter of 0, again and again", async () => {
+    const someone = await withPasskey();
+    for (let n = 0; n < 3; n += 1) {
+      const { challengeId, options } = await passkeySignInOptions(context());
+      value(await signInWithPasskey(context(), { challengeId, response: someone.device.authenticate(options, { counterStep: 0 }) }));
+    }
+  });
+
+  it("reuses this browser's trusted device of the same account, and trusts a new one otherwise", async () => {
+    const someone = await withPasskey();
+    const first = await passkeySignInOptions(context());
+    const made = value(await signInWithPasskey(context(), { challengeId: first.challengeId, response: someone.device.authenticate(first.options) }));
+    expect(typeof made.device).toBe("string");
+    const again = await passkeySignInOptions(context());
+    const reused = value(
+      await signInWithPasskey(context(), { challengeId: again.challengeId, response: someone.device.authenticate(again.options), device: made.device ?? "" }),
+    );
+    expect(reused.device).toBeNull();
+    // Another account's device is not reused.
+    const other = await withPasskey();
+    const third = await passkeySignInOptions(context());
+    const theirs = value(
+      await signInWithPasskey(context(), { challengeId: third.challengeId, response: other.device.authenticate(third.options), device: made.device ?? "" }),
+    );
+    expect(typeof theirs.device).toBe("string");
+  });
+
+  it("ends the sessions and revokes the devices a passkey started when it is removed", async () => {
+    const someone = await withPasskey();
+    const { challengeId, options } = await passkeySignInOptions(context());
+    const signedIn = value(await signInWithPasskey(context(), { challengeId, response: someone.device.authenticate(options) }));
+    const [passkey] = await listPasskeys(context(), someone.session);
+    value(await removePasskey(context(), someone.session, passkey?.id ?? ""));
+    expect(await sessionFor(context(), signedIn.session)).toBeNull();
+    const device = await db.app.query("SELECT revoked_at FROM app.devices WHERE passkey_id = $1", [passkey?.id]);
+    expect(device.rows.every((row) => row.revoked_at !== null)).toBe(true);
+  });
+
+  it("forgets a challenge an hour after it expires", async () => {
+    clock.now += 3 * HOUR;
+    // Those of the tests before are long expired: forgotten first.
+    await forgetOldChallenges(context(), 10_000);
     await passkeySignInOptions(context());
-    clock.now += 25 * HOUR;
+    clock.now += 30 * MINUTE;
+    expect(await forgetOldChallenges(context(), 10_000)).toBe(0);
+    clock.now += 40 * MINUTE;
     expect(await forgetOldChallenges(context(), 10_000)).toBeGreaterThan(0);
   });
 });

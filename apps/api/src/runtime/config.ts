@@ -32,7 +32,10 @@ const schema = z.object({
    */
   PASSKEY_ORIGIN: z
     .string()
-    .regex(/^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/, "must be the web app's origin with a host name, for example https://app.example.et")
+    .regex(
+      /^(https:\/\/(?=[A-Za-z0-9.-]*[A-Za-z])[A-Za-z0-9.-]+|http:\/\/localhost)(:\d+)?$/,
+      "must be the web app's origin with a host name (not an IP address), over https except http://localhost",
+    )
     .default("http://localhost:5173"),
   /** The secret the web app shows when it names the person's address for the sign-in limits. Optional. */
   API_CLIENT_SECRET: z.string().min(32, "must be at least 32 characters").optional(),
