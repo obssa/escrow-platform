@@ -21,7 +21,15 @@ export const ADDRESS_LIMITS = {
 } as const;
 
 /** The part of an address that one person controls: the whole IPv4 address, or the /64 network of an IPv6 one. */
-export function addressKey(address: string): string {
+export function addressKey(given: string): string {
+  // A zone ("%eth0") names the network card, not the person; an IPv4 address written as IPv6 is that IPv4 address.
+  const address = given.split("%")[0]?.toLowerCase() ?? "";
+  const mapped = /^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(address);
+  if (mapped?.[1] !== undefined) return mapped[1];
+  if (mapped?.[2] !== undefined && mapped[3] !== undefined) {
+    const [high, low] = [Number.parseInt(mapped[2], 16), Number.parseInt(mapped[3], 16)];
+    return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  }
   if (!isIPv6(address)) return address;
   const [head = "", tail = ""] = address.split("::");
   const left = head === "" ? [] : head.split(":");
