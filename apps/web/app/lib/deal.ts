@@ -1,4 +1,5 @@
 import { birr, bothCalendars } from "./format.js";
+import { MESSAGES } from "./messages.js";
 
 /** A deal as the API returns it to one of its two sides (docs/02, section 8.1). */
 export interface MoneyView {
@@ -128,39 +129,12 @@ export function outcomeText(deal: DealView, outcome: string): string {
     : `The money is released to the seller (${birr(deal.terms.quote.sellerReceives)} after the fee)`;
 }
 
-export const CATEGORY_LABEL: Readonly<Record<string, string>> = {
-  phone_electronics: "Phone or electronics",
-  vehicle: "Vehicle",
-  service_stages: "Service in stages",
-  bulk_supply: "Bulk supply",
-  other: "Something else",
-};
-
-export const DELIVERY_LABEL: Readonly<Record<string, string>> = {
-  in_person_code: "Handed over in person",
-  shipped: "Sent by courier or post",
-  digital: "Delivered online",
-};
-
-export const RETURN_LABEL: Readonly<Record<string, string>> = {
-  return_for_refund: "If a point fails, the item can be returned for a full refund",
-  no_returns: "No returns; a problem is decided as a dispute",
-};
-
-export const FEE_PAYER_LABEL: Readonly<Record<string, string>> = {
-  buyer: "The buyer pays the fee",
-  seller: "The seller pays the fee",
-  split: "The fee is shared equally",
-};
-
-/** Suggested points to check, per kind of deal (docs/08, templates). The writer can change them. */
-export const SUGGESTED_POINTS: Readonly<Record<string, readonly string[]>> = {
-  phone_electronics: ["It is the model described", "It switches on and works", "The screen has no cracks", "It is not locked to another account"],
-  vehicle: ["The papers are in the seller's name", "The chassis number matches the papers", "It starts and drives"],
-  service_stages: ["The work described is finished", "It matches what was agreed"],
-  bulk_supply: ["The quantity is as agreed", "The quality matches the sample"],
-  other: ["It is as described"],
-};
+/** The English labels, for code not yet given the reader's language. The words for each language are in messages.ts. */
+export const CATEGORY_LABEL = MESSAGES.en.terms.category;
+export const DELIVERY_LABEL = MESSAGES.en.terms.delivery;
+export const RETURN_LABEL = MESSAGES.en.terms.returnRule;
+export const FEE_PAYER_LABEL = MESSAGES.en.terms.feePayer;
+export const SUGGESTED_POINTS = MESSAGES.en.terms.suggestedPoints;
 
 /**
  * The deal in plain words, from fixed sentence templates, so the same terms always give the same words

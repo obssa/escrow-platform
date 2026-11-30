@@ -1,13 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { CATEGORIES, parseDecimal } from "@escrow/domain";
-import { Form, redirect, useActionData, useLoaderData, useSearchParams } from "react-router";
+import { Form, type MetaArgs, redirect, useActionData, useLoaderData, useSearchParams } from "react-router";
 import { api } from "../lib/api.server.js";
-import { CATEGORY_LABEL, DELIVERY_LABEL, type DealView, FEE_PAYER_LABEL, RETURN_LABEL, SUGGESTED_POINTS } from "../lib/deal.js";
+import type { DealView } from "../lib/deal.js";
 import { limitMessage, problemMessage } from "../lib/format.js";
+import { metaMessages, useMessages } from "../lib/lang.js";
+import { langOf } from "../lib/lang.server.js";
+import { messagesFor } from "../lib/messages.js";
 import { requireSameOrigin, requireUser } from "../lib/session.server.js";
 
-export function meta() {
-  return [{ title: "Start a deal" }];
+export function meta({ matches }: MetaArgs) {
+  return [{ title: metaMessages(matches).newDeal.title }];
 }
 
 export async function loader({ request }: { request: Request }) {
@@ -26,14 +29,16 @@ function endOfDay(date: string): number | null {
 export async function action({ request }: { request: Request }) {
   requireSameOrigin(request);
   const userId = await requireUser(request);
+  const lang = langOf(request);
+  const t = messagesFor(lang).newDeal;
   const form = await request.formData();
   const get = (name: string): string => String(form.get(name) ?? "").trim();
   const errors: string[] = [];
 
   const price = parseDecimal(get("price"));
-  if (!price.ok) errors.push("Write the price in birr, for example 58,000 or 58000.50.");
+  if (!price.ok) errors.push(t.badPrice);
   const deadline = endOfDay(get("deadline"));
-  if (deadline === null) errors.push("Choose the delivery date.");
+  if (deadline === null) errors.push(t.noDeadline);
   const points = get("points")
     .split("\n")
     .map((line) => line.trim())
@@ -58,36 +63,43 @@ export async function action({ request }: { request: Request }) {
   if (created.ok) return redirect(`/deals/${created.value.id}`);
 
   const p = created.problem;
-  const detail = [...(p.problems ?? []), ...(p.reasons ?? []).map(limitMessage), ...(p.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`)];
-  return { errors: [problemMessage(p.code), ...detail] };
+  const detail = [
+    ...(p.problems ?? []),
+    ...(p.reasons ?? []).map((reason) => limitMessage(reason, lang)),
+    ...(p.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`),
+  ];
+  return { errors: [problemMessage(p.code, lang), ...detail] };
 }
 
 export default function NewDeal() {
   const { idempotencyKey } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const [params] = useSearchParams();
+  const all = useMessages();
+  const t = all.newDeal;
+  const terms = all.terms;
   const category = (CATEGORIES as readonly string[]).includes(params.get("category") ?? "") ? (params.get("category") as string) : "phone_electronics";
   const week = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
 
   return (
     <main>
-      <h1>Start a deal</h1>
-      <p className="muted">Write the terms once. The other side reads them, confirms each key point and accepts before anyone pays.</p>
+      <h1>{t.title}</h1>
+      <p className="muted">{t.intro}</p>
 
-      <Form method="get" className="card" aria-label="Kind of deal">
+      <Form method="get" className="card" aria-label={t.kindLegend}>
         <label className="field">
-          <span>What kind of deal is it?</span>
+          <span>{t.kindQuestion}</span>
           <select name="category" defaultValue={category}>
             {CATEGORIES.map((c) => (
               <option key={c} value={c}>
-                {CATEGORY_LABEL[c]}
+                {terms.category[c]}
               </option>
             ))}
           </select>
-          <small>Choosing a kind fills in suggested points to check.</small>
+          <small>{t.kindHint}</small>
         </label>
         <button type="submit" className="btn">
-          Use this kind
+          {t.useKind}
         </button>
       </Form>
 
@@ -111,64 +123,64 @@ export default function NewDeal() {
         <input type="hidden" name="category" value={category} />
 
         <fieldset>
-          <legend>Are you buying or selling?</legend>
+          <legend>{t.sideLegend}</legend>
           <label className="choice">
             <input type="radio" name="side" value="buyer" defaultChecked />
-            <span>I am buying</span>
+            <span>{t.buying}</span>
           </label>
           <label className="choice">
             <input type="radio" name="side" value="seller" />
-            <span>I am selling</span>
+            <span>{t.selling}</span>
           </label>
         </fieldset>
 
         <label className="field">
-          <span>The other person</span>
+          <span>{t.otherPerson}</span>
           <input className="input" name="counterparty" required autoComplete="off" />
-          <small>Their name in this service.</small>
+          <small>{t.otherPersonHint}</small>
         </label>
 
         <label className="field">
-          <span>Exactly what is sold</span>
-          <input className="input" name="title" required maxLength={120} placeholder="Samsung Galaxy A54, 128 GB, black" />
+          <span>{t.whatIsSold}</span>
+          <input className="input" name="title" required maxLength={120} placeholder={t.whatIsSoldExample} />
         </label>
         <div className="row">
           <label className="field">
-            <span>Condition</span>
-            <input className="input" name="condition" required maxLength={60} placeholder="Used, like new" />
+            <span>{t.condition}</span>
+            <input className="input" name="condition" required maxLength={60} placeholder={t.conditionExample} />
           </label>
           <label className="field">
-            <span>What comes with it</span>
-            <input className="input" name="included" maxLength={300} placeholder="Charger and box" />
+            <span>{t.included}</span>
+            <input className="input" name="included" maxLength={300} placeholder={t.includedExample} />
           </label>
         </div>
 
         <div className="row">
           <label className="field">
-            <span>Price in birr</span>
+            <span>{t.price}</span>
             <input className="input" name="price" required inputMode="decimal" placeholder="58,000" />
           </label>
           <label className="field">
-            <span>Delivered by</span>
+            <span>{t.deadline}</span>
             <input className="input" type="date" name="deadline" required defaultValue={week} />
           </label>
         </div>
 
         <fieldset>
-          <legend>Who pays the escrow fee?</legend>
+          <legend>{t.feeLegend}</legend>
           {(["seller", "buyer", "split"] as const).map((payer, n) => (
             <label key={payer} className="choice">
               <input type="radio" name="feePayer" value={payer} defaultChecked={n === 0} />
-              <span>{FEE_PAYER_LABEL[payer]}</span>
+              <span>{terms.feePayer[payer]}</span>
             </label>
           ))}
         </fieldset>
 
         <div className="row">
           <label className="field">
-            <span>How it is delivered</span>
+            <span>{t.method}</span>
             <select name="method" defaultValue="in_person_code">
-              {Object.entries(DELIVERY_LABEL).map(([value, label]) => (
+              {Object.entries(terms.delivery).map(([value, label]) => (
                 <option key={value} value={value}>
                   {label}
                 </option>
@@ -176,25 +188,26 @@ export default function NewDeal() {
             </select>
           </label>
           <label className="field">
-            <span>Time for the buyer to check it</span>
+            <span>{t.checkTime}</span>
             <select name="inspectionHours" defaultValue="24">
-              <option value="24">1 day</option>
-              <option value="48">2 days</option>
-              <option value="72">3 days</option>
-              <option value="168">7 days</option>
+              {[1, 2, 3, 7].map((days) => (
+                <option key={days} value={days * 24}>
+                  {t.days(days)}
+                </option>
+              ))}
             </select>
           </label>
         </div>
 
         <label className="field">
-          <span>The buyer accepts the item when all of these are true</span>
-          <textarea name="points" required defaultValue={(SUGGESTED_POINTS[category] ?? []).join("\n")} />
-          <small>One point per line. Short and checkable, for example "The screen has no cracks".</small>
+          <span>{t.points}</span>
+          <textarea name="points" required defaultValue={(terms.suggestedPoints[category] ?? []).join("\n")} />
+          <small>{t.pointsHint}</small>
         </label>
 
         <fieldset>
-          <legend>If a point fails</legend>
-          {Object.entries(RETURN_LABEL).map(([value, label], n) => (
+          <legend>{t.returnLegend}</legend>
+          {Object.entries(terms.returnRule).map(([value, label], n) => (
             <label key={value} className="choice">
               <input type="radio" name="returnRule" value={value} defaultChecked={n === 0} />
               <span>{label}</span>
@@ -203,9 +216,9 @@ export default function NewDeal() {
         </fieldset>
 
         <button type="submit" className="btn btn-primary btn-block">
-          Send the terms
+          {t.send}
         </button>
-        <p className="small muted after-action">Sending counts as your acceptance of these terms. Nothing is paid until the other side accepts too.</p>
+        <p className="small muted after-action">{t.sendNote}</p>
       </Form>
     </main>
   );

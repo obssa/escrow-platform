@@ -1,4 +1,5 @@
 import { formatMoney, fromJson } from "@escrow/domain";
+import type { Lang } from "./i18n.js";
 
 /** "ETB 58,000.00" from an API amount (whole santim as a string). Shows a dash for anything unreadable rather than a wrong number. */
 export function birr(value: { readonly amount: string; readonly currency: string } | null | undefined): string {
@@ -62,9 +63,9 @@ export const KEY_POINT_TEXT: Readonly<Record<string, { readonly title: string; r
   safety: { title: "Staying safe", detail: "I will hand over only after the deal shows Money held, and I will never pay outside this service." },
 };
 
-/** Plain-language messages for each refusal code the API can give. */
-export function problemMessage(code: string): string {
-  const messages: Readonly<Record<string, string>> = {
+/** Plain-language messages for each refusal code the API can give, in each language (a test checks both are complete). */
+export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> = {
+  en: {
     POINTS_NOT_CONFIRMED: "Confirm every key point before accepting.",
     ACCEPTANCE_WINDOW_CLOSED: "The time to accept these terms has passed.",
     FUNDING_WINDOW_CLOSED: "The time to pay for this deal has passed.",
@@ -129,12 +130,95 @@ export function problemMessage(code: string): string {
     FORBIDDEN: "You are not allowed to do this.",
     IDEMPOTENCY_KEY_INVALID: "This form is out of date. Reload the page and try again.",
     TEST_ACTION_REFUSED: "The test payment service refused this.",
-  };
-  return messages[code] ?? "Something went wrong. Try again.";
+  },
+  am: {
+    POINTS_NOT_CONFIRMED: "ከመቀበልዎ በፊት እያንዳንዱን ዋና ነጥብ ያረጋግጡ።",
+    ACCEPTANCE_WINDOW_CLOSED: "እነዚህን ውሎች የመቀበያ ጊዜው አልፏል።",
+    FUNDING_WINDOW_CLOSED: "ለዚህ ስምምነት የመክፈያ ጊዜው አልፏል።",
+    INVALID_TERMS: "አንዳንድ ውሎች መስተካከል አለባቸው።",
+    OVER_LIMITS: "ይህ ስምምነት ከገደብ በላይ ነው።",
+    UNKNOWN_PARTY: "ሌላኛውን ሰው ማግኘት አልቻልንም። ስሙን ያረጋግጡ።",
+    SAME_PARTY: "ከራስዎ ጋር ስምምነት ማድረግ አይችሉም።",
+    QUOTE_REFUSED: "ከክፍያው በኋላ ሻጩ ምንም አይቀበልም። ዋጋውን ከፍ ያድርጉ።",
+    WRONG_STATE: "ይህ ስምምነት ወደፊት ተሻግሯል። ገጹ አሁን ያለበትን ያሳያል።",
+    PROVIDER_UNAVAILABLE: "የክፍያ አገልግሎቱ አልመለሰም። ትንሽ ቆይተው እንደገና ይሞክሩ።",
+    API_UNAVAILABLE: "አገልግሎቱን ማግኘት አልተቻለም። ትንሽ ቆይተው እንደገና ይሞክሩ።",
+    IDEMPOTENCY_KEY_REUSED: "ይህ ቅጽ አስቀድሞ ጥቅም ላይ ውሏል። ገጹን እንደገና ጭነው ይሞክሩ።",
+    INVALID_REQUEST: "አንዳንድ ዝርዝሮች በሚጠበቀው መልክ አይደሉም።",
+    TERMS_CHANGED: "ይህን ገጽ ከከፈቱ በኋላ ውሎቹ ተለውጠዋል። ከማረጋገጥዎ በፊት እንደገና ያንብቧቸው።",
+    ONLY_THE_BUYER_PAYS: "ለዚህ ስምምነት መክፈል የሚችለው ገዢው ብቻ ነው።",
+    ONLY_THE_SELLER_DELIVERS: "ስምምነቱን እንደደረሰ ምልክት ማድረግ የሚችለው ሻጩ ብቻ ነው።",
+    ONLY_THE_BUYER_ACCEPTS: "ዕቃውን መቀበል የሚችለው ገዢው ብቻ ነው።",
+    UNAUTHENTICATED: "እንደገና ይግቡ።",
+    NOT_FOUND: "ይህ ስምምነት አልተገኘም።",
+    NEEDS_BOTH_SIDES: "ገንዘቡ አስቀድሞ ተይዟል። ለመሰረዝ ሌላኛው ወገን እንዲስማማ ይጠይቁ።",
+    MONEY_NOT_SIMPLY_HELD: "ከገንዘቡ የተወሰነው በግምገማ ላይ ስለሆነ ስምምነቱን በዚህ መንገድ መሰረዝ አይቻልም።",
+    NOT_CANCELLABLE: "ይህን ስምምነት ከእንግዲህ መሰረዝ አይቻልም።",
+    PROVIDER_UNANSWERED: "ገዢው መክፈሉን ከክፍያ አቅራቢው ጋር ማረጋገጥ አልቻልንም። ከአንድ ደቂቃ በኋላ እንደገና ይሞክሩ።",
+    PAYMENT_JUST_STARTED: "ክፍያ አሁን ተጀምሯል። ትንሽ ቆይተው እንደገና ይሞክሩ።",
+    OTHER_SIDE_ASKED: "ሌላኛው ወገን ለመሰረዝ አስቀድሞ ጠይቋል። ከላይ ላለው ጥያቄ መልስ ይስጡ።",
+    REQUEST_CLOSED: "ይህ የመሰረዝ ጥያቄ ከእንግዲህ ክፍት አይደለም።",
+    REQUEST_NOT_FOUND: "ይህ የመሰረዝ ጥያቄ አልተገኘም።",
+    ONLY_THE_OTHER_SIDE_ANSWERS: "ለዚህ ጥያቄ መልስ መስጠት የሚችለው ሌላኛው ወገን ብቻ ነው።",
+    ONLY_THE_ASKER_WITHDRAWS: "ይህን ጥያቄ ማንሳት የሚችለው የጠየቀው ወገን ብቻ ነው።",
+    HANDOVER_LOCKED: "በጣም ብዙ የተሳሳቱ ኮዶች ገብተዋል። ገዢው አዲስ ኮድ ማግኘት አለበት።",
+    HANDOVER_CODES_EXHAUSTED: "በዚህ ስምምነት ላይ በጣም ብዙ ኮዶች ተጠይቀዋል። እንመለከተዋለን፣ እናገኝዎታለን።",
+    NO_CODE_ISSUED: "ገዢው እስካሁን የማስረከቢያ ኮድ አላገኘም።",
+    USE_THE_HANDOVER_CODE: "ይህ ስምምነት በአካል ይረከባል፦ በምትኩ የገዢውን ኮድ ያስገቡ።",
+    NOT_IN_PERSON: "ይህ ስምምነት በአካል የሚረከብ አይደለም።",
+    ONLY_THE_BUYER_GETS_THE_CODE: "የማስረከቢያ ኮዱን ማግኘት የሚችለው ገዢው ብቻ ነው።",
+    ONLY_THE_SELLER_ENTERS_THE_CODE: "የማስረከቢያ ኮዱን ማስገባት የሚችለው ሻጩ ብቻ ነው።",
+    OFFER_CLOSED: "ያ ቅናሽ ተለውጧል ወይም ተነስቷል። ከመመለስዎ በፊት አሁን የቀረበውን ያንብቡ።",
+    OFFER_NOT_FOUND: "ያ ቅናሽ ከእንግዲህ ክፍት አይደለም። ከመመለስዎ በፊት አሁን የቀረበውን ያንብቡ።",
+    ONLY_THE_MAKER_WITHDRAWS: "ቅናሹን ማንሳት የሚችለው ያቀረበው ወገን ብቻ ነው።",
+    NO_DISPUTE_TO_SETTLE: "የመስማሚያ ጊዜው አልቋል። የጉዳይ ተመልካች እየወሰነ ነው።",
+    NEGOTIATION_OVER: "የመስማሚያ ጊዜው አልቋል። የጉዳይ ተመልካች እየወሰነ ነው።",
+    NOT_NEGOTIATING: "የመስማሚያ ጊዜው አልቋል። የጉዳይ ተመልካች እየወሰነ ነው።",
+    MONEY_NOT_FROZEN: "ገንዘቡ ለዚህ ክርክር ከእንግዲህ አልተያዘም። ገጹ አሁን ያለበትን ያሳያል።",
+    NOT_DISPUTABLE: "ይህ ስምምነት አሁን ሊከራከርበት አይችልም፦ አልተከፈለም፣ ተጠናቋል፣ ወይም ክርክር አስቀድሞ ተከፍቷል።",
+    ONLY_THE_BUYER_NOW: "ገዢው ዕቃውን እየፈተሸ ሳለ ችግር ማሳወቅ የሚችለው ገዢው ብቻ ነው።",
+    CHECKING_TIME_OVER: "ዕቃውን የመፈተሻ ጊዜው አልቋል፣ ገንዘቡም በራሱ ለሻጩ ይለቀቃል።",
+    MONEY_NOT_HELD: "ከገንዘቡ የተወሰነው በቀላሉ የተያዘ ስላልሆነ ችግርን በዚህ መንገድ ማሳወቅ አይቻልም።",
+    REASON_NOT_FOR_YOUR_SIDE: "ለእርስዎ ከቀረቡት ምክንያቶች አንዱን ይምረጡ።",
+    UNKNOWN_POINT: "ከተስማሙባቸው ነጥቦች አንዱን ይምረጡ።",
+    NO_DECISION_TO_APPEAL: "ይግባኝ የሚባልበት ውሳኔ እስካሁን የለም።",
+    NOT_APPEALABLE: "በዚህ ውሳኔ ላይ ከእንግዲህ ይግባኝ ማለት አይቻልም።",
+    APPEAL_TIME_OVER: "የይግባኝ ጊዜው አልቋል። ውሳኔው እየተፈጸመ ነው።",
+    APPEALS_NOT_ALLOWED: "በዚህ ስምምነት ላይ በተሰጡ ውሳኔዎች ይግባኝ ማለት አይቻልም።",
+    ALREADY_ACCEPTED: "እነዚህን ውሎች አስቀድመው ተቀብለዋል።",
+    UNKNOWN_KEY_POINT: "ያ ዋና ነጥብ ከስድስቱ አንዱ አይደለም።",
+    SAME_TERMS: "እነዚህ አስቀድሞ የተስማሙባቸው ውሎች ናቸው። መጀመሪያ አንድ ነገር ይቀይሩ።",
+    PROVIDER_REFUSED: "የክፍያ አገልግሎቱ አልተቀበለም። በሌላ መንገድ ይክፈሉ፣ ወይም ቆይተው ይሞክሩ።",
+    RULES_UNAVAILABLE: "አገልግሎቱ አሁን ለዚህ ዝግጁ አይደለም። ከጥቂት ደቂቃዎች በኋላ እንደገና ይሞክሩ።",
+    NOT_READY: "አገልግሎቱ እየጀመረ ነው። ትንሽ ቆይተው እንደገና ይሞክሩ።",
+    FORBIDDEN: "ይህን ለማድረግ አልተፈቀደልዎትም።",
+    IDEMPOTENCY_KEY_INVALID: "ይህ ቅጽ ጊዜው ያለፈበት ነው። ገጹን እንደገና ጭነው ይሞክሩ።",
+    TEST_ACTION_REFUSED: "የሙከራ ክፍያ አገልግሎቱ ይህን አልተቀበለም።",
+  },
+};
+
+const SOMETHING_WRONG: Readonly<Record<Lang, string>> = { en: "Something went wrong. Try again.", am: "ችግር ተፈጥሯል። እንደገና ይሞክሩ።" };
+
+export function problemMessage(code: string, lang: Lang = "en"): string {
+  return PROBLEMS[lang][code] ?? SOMETHING_WRONG[lang];
 }
 
 /** Plain-language messages for each limit a deal can break. */
-export function limitMessage(reason: { readonly code: string; readonly side?: string }): string {
+export function limitMessage(reason: { readonly code: string; readonly side?: string }, lang: Lang = "en"): string {
+  if (lang === "am") {
+    const who = reason.side === "buyer" ? "ገዢው" : reason.side === "seller" ? "ሻጩ" : "ይህ ስምምነት";
+    const messages: Readonly<Record<string, string>> = {
+      BELOW_MINIMUM: "ዋጋው ከሚፈቀደው ዝቅተኛ ስምምነት በታች ነው።",
+      OVER_CATEGORY_LIMIT: "ዋጋው ለዚህ ዓይነት ዕቃ ከተወሰነው ገደብ በላይ ነው።",
+      LEVEL_CANNOT_TRANSACT: `${who} እስካሁን ማንነቱን አላረጋገጠም።`,
+      OVER_DEAL_LIMIT: `${who} በማረጋገጫ ደረጃው ይህን ያህል ትልቅ ስምምነት ማድረግ አይችልም።`,
+      OVER_DAILY_LIMIT: `${who} የዛሬ ገደቡ ላይ ደርሷል።`,
+      OVER_MONTHLY_LIMIT: `${who} የዚህ ወር ገደቡ ላይ ደርሷል።`,
+      OVER_LAUNCH_CAP_DEAL: "አገልግሎቱ አዲስ እያለ ይህን ያህል ትልቅ ስምምነት ገና አይቀበልም።",
+      OVER_LAUNCH_CAP_DAY: "አገልግሎቱ አዲስ እያለ የሁሉም ሰው የዕለት ድምር ገደብ ተደርሷል። ነገ እንደገና ይሞክሩ።",
+    };
+    return messages[reason.code] ?? "ይህ ስምምነት ከገደብ በላይ ነው።";
+  }
   const who = reason.side === "buyer" ? "The buyer" : reason.side === "seller" ? "The seller" : "This deal";
   const messages: Readonly<Record<string, string>> = {
     BELOW_MINIMUM: "The price is below the smallest deal allowed.",

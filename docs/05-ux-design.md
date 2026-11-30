@@ -125,6 +125,9 @@ Not built yet in the real app: Amharic, the "how escrow works" introduction, cha
 - Amharic and English at launch. The structure is ready for Afaan Oromo, Tigrinya and Somali.
 - **The Amharic in the prototype is a first draft and must be reviewed by a native speaker before any real use.** Headings, navigation, statuses and main actions are translated; some longer explanations are shortened.
 - In production all text lives in message catalogues, never in component code.
+- In the web app (R2 step 9): the words of each screen are in `apps/web/app/lib/messages.ts`, refusals and limits in `format.ts`, one table per language. The type requires every message in every language, and a test fails if an Amharic message is empty or not in Ethiopic script. The language is the person's choice (a switch in the top bar, a form that works without JavaScript, kept in a cookie for a year), else the first language their browser asks for that we have, else English. The page's `lang` attribute follows it, so the Ethiopic line height and the screen reader's voice follow too.
+- Times in Amharic stay on the 24-hour international clock, Addis Ababa time, beside the Ethiopian date. Many people tell time on the local clock, which runs six hours behind; whether to show local time as well is a question for the native-speaker review.
+- Not yet in Amharic: the deal page (next), and the few messages the API writes itself (for example why proposed terms are not valid), which come back in English until the API sends codes for them.
 
 ## 7. Accessibility
 
