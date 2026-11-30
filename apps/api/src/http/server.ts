@@ -57,6 +57,7 @@ import {
   offerAnswerBody,
   offerBody,
   passkeyBody,
+  passkeySignInBody,
   pauseBody,
   phoneBody,
   pinBody,
@@ -509,7 +510,8 @@ export const routes: readonly Route[] = [
     summary: "A challenge to sign in with a passkey, for any passkey of this site.",
     access: "public",
     handle: async (call) => {
-      tryFrom(call);
+      if (call.address !== null && !withinLimit("options", call.address, ADDRESS_LIMITS.triesPerTenMinutes * 2, 10 * 60_000))
+        throw new Refusal("TOO_MANY_REQUESTS");
       return { status: 200, body: (await passkeySignInOptions(call.ctx)) as unknown as Json };
     },
   },
@@ -518,11 +520,17 @@ export const routes: readonly Route[] = [
     path: "/v1/auth/passkey",
     summary: "Sign in with a passkey: its signature over the challenge, with the person verified on their device. Trusts this device.",
     access: "public",
-    body: passkeyBody,
+    body: passkeySignInBody,
     handle: async (call) => {
       tryFrom(call);
-      const body = call.body as z.infer<typeof passkeyBody>;
-      return plain(await signInWithPasskey(call.ctx, { challengeId: body.challengeId, response: body.response as unknown as AuthenticationResponseJSON }));
+      const body = call.body as z.infer<typeof passkeySignInBody>;
+      return plain(
+        await signInWithPasskey(call.ctx, {
+          challengeId: body.challengeId,
+          response: body.response as unknown as AuthenticationResponseJSON,
+          device: body.device,
+        }),
+      );
     },
   },
   {
@@ -794,7 +802,7 @@ const HOUR_MS = 3_600_000;
  * X-Client-Address; when it does not know the address it names none, and the API leaves the count to the web app,
  * which limits by address itself, instead of counting all its users as one. Without the secret, nothing is skipped.
  */
-let mismatchReported = false;
+let mismatchReportedAt = Number.NEGATIVE_INFINITY;
 
 function callerAddress(request: FastifyRequest, headers: RequestHeaders, webClient: string | undefined, report: (error: unknown) => void): string | null {
   const presented = headers["x-escrow-client"];
@@ -804,8 +812,8 @@ function callerAddress(request: FastifyRequest, headers: RequestHeaders, webClie
     if (webClient !== undefined && timingSafeEqual(digest(presented), digest(webClient))) return plainAddress(headers["x-client-address"] ?? "");
     // A secret that does not match (or none set here) is a set-up mistake, never quietly one shared limit: the request is
     // refused, and the first such refusal is reported, so the mistake shows at the first sign-in.
-    if (!mismatchReported) {
-      mismatchReported = true;
+    if (Date.now() - mismatchReportedAt > 3_600_000) {
+      mismatchReportedAt = Date.now();
       report(new Error("API_CLIENT_SECRET: a caller sent a client secret this API does not accept; set the same value in the web app and the API"));
     }
     throw new Refusal("MISCONFIGURED");

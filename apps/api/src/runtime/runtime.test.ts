@@ -83,6 +83,9 @@ describe("configuration", () => {
     expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret })[0]).toContain("DATABASE_URL");
     // The accounts have their own secret: never missing, never short.
     expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret })).toEqual(["ACCOUNTS_SECRET: Invalid input: expected string, received undefined"]);
+    // Passkeys belong to a host name over https (http only for localhost), never an IP address.
+    for (const bad of ["http://app.example.et", "https://127.0.0.1", "http://127.0.0.1:5173", "https://app.example.et/path"])
+      expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PASSKEY_ORIGIN: bad })[0], bad).toContain("PASSKEY_ORIGIN");
     expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: "short" })).toEqual([
       "ACCOUNTS_SECRET: must be at least 32 characters",
     ]);

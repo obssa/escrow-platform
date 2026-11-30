@@ -12,14 +12,18 @@ import { isoBase64URL, isoCBOR } from "@simplewebauthn/server/helpers";
  * a phone would (attestation "none", user verified), so the API's real checks run against real signatures.
  */
 export class SoftAuthenticator {
-  readonly credentialId = randomBytes(16);
+  readonly credentialId: Buffer;
   private readonly keys = generateKeyPairSync("ec", { namedCurve: "P-256" });
   counter = 0;
 
+  /** A given credential id makes an impostor: the same id as someone's passkey, with a key of its own. */
   constructor(
     readonly origin: string,
     readonly rpID: string,
-  ) {}
+    credentialId: Buffer = randomBytes(16),
+  ) {
+    this.credentialId = credentialId;
+  }
 
   get id(): string {
     return isoBase64URL.fromBuffer(bytes(this.credentialId));
@@ -48,7 +52,7 @@ export class SoftAuthenticator {
     if (withCredential) {
       const length = Buffer.alloc(2);
       length.writeUInt16BE(this.credentialId.length);
-      parts.push(Buffer.alloc(16), length, this.credentialId, Buffer.from(this.coseKey()));
+      parts.push(Buffer.alloc(16), length, Buffer.from(this.credentialId), Buffer.from(this.coseKey()));
     }
     return Buffer.concat(parts);
   }
@@ -107,6 +111,6 @@ export class SoftAuthenticator {
 }
 
 /** A plain Uint8Array copy, as the passkey helpers want. */
-function bytes(buffer: Buffer): Uint8Array<ArrayBuffer> {
+function bytes(buffer: Uint8Array): Uint8Array<ArrayBuffer> {
   return new Uint8Array(buffer);
 }

@@ -11,7 +11,7 @@ import {
 } from "@simplewebauthn/server";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { transact } from "../platform/db.js";
-import { type AccountContext, LIMITS, openSession, record, type SessionInfo, type SignedIn, settled, shortLocks, trustDevice } from "./account-flow.js";
+import { type AccountContext, LIMITS, openSession, record, type SessionInfo, type SignedIn, settled, sha256, shortLocks, trustDevice } from "./account-flow.js";
 
 /**
  * Passkeys (docs/adr/0005-sign-in.md; docs/04, section 3: the primary way to sign in). The private key stays on the
@@ -145,7 +145,7 @@ type PasskeyRow = { id: string; account_id: string; public_key: Buffer; counter:
  */
 export async function signInWithPasskey(
   ctx: AccountContext,
-  input: { readonly challengeId: string; readonly response: AuthenticationResponseJSON },
+  input: { readonly challengeId: string; readonly response: AuthenticationResponseJSON; readonly device?: string | undefined },
 ): Promise<Result<SignedIn, PasskeyError>> {
   const outcome = await transact(ctx.pool, async (tx): Promise<Result<SignedIn | PasskeyError, never>> => {
     await shortLocks(tx);
@@ -182,8 +182,20 @@ export async function signInWithPasskey(
       checked.authenticationInfo.newCounter,
       ctx.now(),
     ]);
-    const device = await trustDevice(tx, ctx, passkey.account_id);
-    const session = await openSession(tx, ctx, passkey.account_id, device.id, "passkey");
+    // This browser's trusted device, if it is still trusted for the same account; otherwise a new one, made by this passkey.
+    const known =
+      input.device === undefined
+        ? undefined
+        : ((
+            await tx.query(`SELECT id FROM app.devices WHERE token_hash = $1 AND account_id = $2 AND revoked_at IS NULL AND expires_at > ${TS(3)} FOR SHARE`, [
+              sha256(input.device),
+              passkey.account_id,
+              ctx.now(),
+            ])
+          ).rows[0] as { id: string } | undefined);
+    const device = known === undefined ? await trustDevice(tx, ctx, passkey.account_id, passkey.id) : { id: known.id, token: null };
+    if (known !== undefined) await tx.query(`UPDATE app.devices SET last_used_at = ${TS(2)} WHERE id = $1`, [known.id, ctx.now()]);
+    const session = await openSession(tx, ctx, passkey.account_id, device.id, "passkey", passkey.id);
     const local = `0${passkey.phone.replace(/^\+251/, "")}`;
     return ok({
       accountId: passkey.account_id,
@@ -225,16 +237,22 @@ export async function removePasskey(ctx: AccountContext, session: SessionInfo, p
       ctx.now(),
     ]);
     if (removed.rows.length === 0) return err({ code: "NOT_FOUND" });
+    // Whatever this passkey started ends with it: its sessions, and the devices it trusted.
+    await tx.query(`UPDATE app.sessions SET ended_at = ${TS(2)}, end_reason = 'passkey_removed' WHERE passkey_id = $1 AND ended_at IS NULL`, [
+      passkeyId,
+      ctx.now(),
+    ]);
+    await tx.query(`UPDATE app.devices SET revoked_at = ${TS(2)} WHERE passkey_id = $1 AND revoked_at IS NULL`, [passkeyId, ctx.now()]);
     await record(tx, ctx, session.accountId, "passkey_removed");
     return ok(null);
   });
 }
 
-/** Forgets passkey challenges after a day. Run by the worker with the codes. */
+/** Forgets passkey challenges an hour after they expire. Run by the worker with the codes. */
 export async function forgetOldChallenges(ctx: Pick<AccountContext, "pool" | "now">, limit: number): Promise<number> {
   const forgotten = await ctx.pool.query(
-    `DELETE FROM app.passkey_challenges WHERE id IN (SELECT id FROM app.passkey_challenges WHERE created_at < ${TS(1)} LIMIT $2) RETURNING 1`,
-    [ctx.now() - 24 * 60 * MINUTE, limit],
+    `DELETE FROM app.passkey_challenges WHERE id IN (SELECT id FROM app.passkey_challenges WHERE expires_at < ${TS(1)} LIMIT $2) RETURNING 1`,
+    [ctx.now() - 60 * MINUTE, limit],
   );
   return forgotten.rows.length;
 }

@@ -101,6 +101,10 @@ export const devicePinBody = z.object({ device: z.string().min(20).max(100), pin
 export const pinBody = z.object({ pin: z.string().min(1).max(10) }).strict();
 /** A passkey's answer, as the browser gives it: its form is checked by the passkey library, its size here. */
 export const passkeyBody = z.object({ challengeId: z.string().min(1).max(40), response: z.record(z.string(), z.unknown()) }).strict();
+/** Signing in with a passkey: the same, and this browser's trusted device, if it has one. */
+export const passkeySignInBody = z
+  .object({ challengeId: z.string().min(1).max(40), response: z.record(z.string(), z.unknown()), device: z.string().min(20).max(100).optional() })
+  .strict();
 
 /** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
 export const seenVersionBody = z.object({ version: z.number().int().min(1) }).strict();

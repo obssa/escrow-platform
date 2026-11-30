@@ -352,24 +352,34 @@ export async function openSession(
   accountId: string,
   deviceId: string,
   provenBy: "pin" | "passkey" = "pin",
+  passkeyId: string | null = null,
 ): Promise<{ value: string; expiresAt: number }> {
   const session = token();
   const now = ctx.now();
+  // Signing in with a passkey is not giving the PIN: money actions still ask for it (ADR 0005), so the session starts
+  // with its PIN already too old for step-up.
+  const provenAt = provenBy === "pin" ? now : now - (LIMITS.stepUpMinutes + 1) * MINUTE;
   await tx.query(
-    `INSERT INTO app.sessions (account_id, device_id, token_hash, proven_by, created_at, last_used_at, proven_at) VALUES ($1, $2, $3, $5, ${TS(4)}, ${TS(4)}, ${TS(4)})`,
-    [accountId, deviceId, session.hash, now, provenBy],
+    `INSERT INTO app.sessions (account_id, device_id, token_hash, proven_by, created_at, last_used_at, proven_at, passkey_id)
+     VALUES ($1, $2, $3, $5, ${TS(4)}, ${TS(4)}, ${TS(6)}, $7)`,
+    [accountId, deviceId, session.hash, now, provenBy, provenAt, passkeyId],
   );
   await record(tx, ctx, accountId, "signed_in");
   return { value: session.value, expiresAt: now + LIMITS.sessionIdleHours * HOUR };
 }
 
 /** Trusts a new device for the account: its token, kept only as a hash, lets the PIN alone sign in for 180 days. */
-export async function trustDevice(tx: Queryable, ctx: AccountContext, accountId: string): Promise<{ readonly id: string; readonly token: string }> {
+export async function trustDevice(
+  tx: Queryable,
+  ctx: AccountContext,
+  accountId: string,
+  passkeyId: string | null = null,
+): Promise<{ readonly id: string; readonly token: string }> {
   const device = token();
   const now = ctx.now();
   const trusted = await tx.query(
-    `INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, $2, ${TS(3)}, ${TS(4)}, ${TS(3)}) RETURNING id`,
-    [accountId, device.hash, now, now + LIMITS.deviceDays * DAY],
+    `INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at, passkey_id) VALUES ($1, $2, ${TS(3)}, ${TS(4)}, ${TS(3)}, $5) RETURNING id`,
+    [accountId, device.hash, now, now + LIMITS.deviceDays * DAY, passkeyId],
   );
   await record(tx, ctx, accountId, "device_trusted");
   return { id: (trusted.rows[0] as { id: string }).id, token: device.value };

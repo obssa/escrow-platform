@@ -857,7 +857,7 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
     expect((await fromWeb({ "x-client-address": "203.0.113.120" })).statusCode).toBe(429);
     // A secret shown that does not match is a set-up mistake: refused loudly, reported once, never one quiet bucket.
     // Another length or bytes outside ASCII are only wrong: never an error, never a hint.
-    for (const wrong of ["x".repeat(32), "short", "w".repeat(31) + "é", "w".repeat(64)]) {
+    for (const wrong of ["x".repeat(32), "short", `${"w".repeat(31)}é`, "w".repeat(64)]) {
       const refused = await fromWeb({ "x-escrow-client": wrong, "x-client-address": "203.0.113.60" });
       expect([refused.statusCode, JSON.parse(refused.body).code]).toEqual([503, "MISCONFIGURED"]);
     }
