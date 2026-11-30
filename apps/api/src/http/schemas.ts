@@ -107,10 +107,15 @@ export const passkeySignInBody = z
   .strict();
 
 /** A staff invitation, as its link carries it. */
-export const staffInviteBody = z.object({ invite: z.string().min(20).max(100) }).strict();
+export const staffInviteBody = z.object({ invite: z.string().min(20).max(100), code: z.string().min(1).max(40).optional() }).strict();
 /** The staff member's new passkey, made on their invitation. */
 export const staffEnrolBody = z
-  .object({ invite: z.string().min(20).max(100), challengeId: z.string().min(1).max(40), response: z.record(z.string(), z.unknown()) })
+  .object({
+    invite: z.string().min(20).max(100),
+    code: z.string().min(1).max(40).optional(),
+    challengeId: z.string().min(1).max(40),
+    response: z.record(z.string(), z.unknown()),
+  })
   .strict();
 
 /** An administrator puts forward a new staff member: their name and role. */

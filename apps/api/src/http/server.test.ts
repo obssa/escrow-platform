@@ -1032,7 +1032,8 @@ describe("managing staff over HTTP (docs/04: staff roles and second-person appro
     const approved = await call("POST", `/v1/staff/team/changes/${changeId}/approve`, { staff: "f_1:finance", key: key() });
     expect(approved.status).toBe(200);
     const staffId = approved.body.staffId as string;
-    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite } })).status).toBe(200);
+    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite } })).body.code).toBe("CODE_NEEDED");
+    expect((await call("POST", "/v1/staff-auth/invites/options", { body: { invite, code: approved.body.code } })).status).toBe(200);
 
     const role = await call("POST", `/v1/staff/team/${staffId}/role`, { staff: admin, key: key(), body: { role: "dispute_handler" } });
     expect(role.status).toBe(201);

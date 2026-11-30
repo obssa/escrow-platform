@@ -29,6 +29,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   PASSKEY_REFUSED: [401, "That passkey could not be checked"],
   CHALLENGE_EXPIRED: [410, "That took too long or was already used. Try again"],
   INVITE_INVALID: [410, "That invitation was used, has expired or is not right. Ask for a new one"],
+  CODE_NEEDED: [428, "Type the confirmation code that the person who approved this gave you"],
   INVITE_PENDING: [409, "This invitation is waiting for a second person to approve it. Try the link again later"],
   TOO_MANY_REQUESTS: [429, "Too many tries from this address. Wait a few minutes"],
   MISCONFIGURED: [503, "This service is set up wrongly and cannot do this now. The operator has been told"],

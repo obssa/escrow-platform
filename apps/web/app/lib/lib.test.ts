@@ -128,6 +128,7 @@ describe("every refusal a customer can meet has its own words", () => {
     "INVITE_INVALID",
     "BACK_OFFICE_ONLY",
     "INVITED_BY_THEM",
+    "CODE_NEEDED",
     "INVITE_PENDING",
     "OWN_CHANGE",
     "CHANGE_OPEN",

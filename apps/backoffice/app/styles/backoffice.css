@@ -204,3 +204,10 @@
 tr.muted td {
   color: var(--text-2);
 }
+
+/* A confirmation code shown once: large, spaced, easy to read out over the phone. */
+.code-once {
+  font-size: var(--text-2xl);
+  letter-spacing: 0.12em;
+  margin: var(--space-2) 0;
+}
