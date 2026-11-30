@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { chip, name, paidDeal, personIn } from "./helpers.js";
 
+/** A date on an Amharic page: the Ethiopian day, month in Amharic and year, then the international date in figures. */
+const ETHIOPIAN_FIRST = /^\d{1,2} [ሀ-፿]+ \d{4} \(\d{2}\/\d{2}\/\d{4}, \d{2}:\d{2} በግሪጎሪያን አቆጣጠር\)$/;
+
 /** Amharic and English (docs/05, section 6): the person chooses, the choice stays, and the browser's own language comes first. */
 
 test("the language switch works without JavaScript, and the choice stays", async ({ browser }) => {
@@ -50,7 +53,11 @@ test("a whole deal runs in Amharic: statuses, dates with the Ethiopian month fir
   await expect(chip(seller)).toHaveText("ገንዘቡ ተይዟል");
   await expect(seller.getByRole("heading", { name: "ውሎቹ፣ ቅጂ 1" })).toBeVisible();
   // The delivery date: the Ethiopian date first, the international one beside it.
-  await expect(seller.getByText("በግሪጎሪያን አቆጣጠር").first()).toBeVisible();
+  const deliveredBy = seller.locator(".kv div").filter({ hasText: "የሚደርስበት ቀን" }).locator("dd");
+  await expect(deliveredBy).toHaveText(ETHIOPIAN_FIRST);
+  // A signed-in deal page is never kept by a shared cache either.
+  const response = await seller.reload();
+  expect(response?.headers()["cache-control"]).toBe("private, no-store");
   if (process.env["SHOTS"] === "1") await seller.screenshot({ path: `test-results/shots/${test.info().project.name}/am-deal.png`, fullPage: true });
   await seller.getByRole("button", { name: "አድርሼዋለሁ" }).click();
   await expect(chip(seller)).toHaveText("ገዢው እየፈተሸ ነው");
@@ -65,4 +72,7 @@ test("pages say they depend on the language and are never kept in a shared cache
   expect(page.headers()["vary"]).toMatch(/Accept-Language/);
   expect(page.headers()["vary"]).toMatch(/Cookie/);
   expect(page.headers()["cache-control"]).toBe("private, no-store");
+  // An address that does not exist answers with the same headers.
+  const missing = await request.get("/no-such-page");
+  expect([missing.status(), missing.headers()["cache-control"]]).toEqual([404, "private, no-store"]);
 });

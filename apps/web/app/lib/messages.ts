@@ -434,7 +434,7 @@ const am: Messages = {
       agree: "ለመሰረዝ እስማማለሁ",
       keep: "ስምምነቱን ቀጥል",
       mineHeading: "ለመሰረዝ ጠይቀዋል",
-      mineText: (side: Side) => `${side === "buyer" ? "ገዢው" : "ሻጩ"} እስኪመልስ እየተጠበቀ ነው። እስኪስማሙ ድረስ ስምምነቱ እንደተስማሙት ይቀጥላል። የተጠየቀው፦ {when}።`,
+      mineText: (side: Side) => `${side === "buyer" ? "ገዢው" : "ሻጩ"} እስኪመልስ እየተጠበቀ ነው። እስኪስማማ ድረስ ስምምነቱ እንደተስማሙት ይቀጥላል። የተጠየቀው፦ {when}።`,
       withdraw: "ጥያቄዬን አንሳ",
     },
     pay: {

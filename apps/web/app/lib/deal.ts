@@ -1,6 +1,6 @@
 import { birr, bothCalendars } from "./format.js";
 import type { Lang } from "./i18n.js";
-import { MESSAGES } from "./messages.js";
+import { labelOf, MESSAGES } from "./messages.js";
 
 /** A deal as the API returns it to one of its two sides (docs/02, section 8.1). */
 export interface MoneyView {
@@ -160,7 +160,7 @@ export function aboutText(deal: DealView, about: About, lang: Lang = "en"): stri
       ? `የተስማሙበት ነጥብ ${about.point + 1}፦ ${text ?? "(በእነዚህ ውሎች ውስጥ የለም)"}`
       : `Agreed point ${about.point + 1}: ${text ?? "(not in these terms)"}`;
   }
-  return DISPUTE_TERMS_LABEL[lang][about.term] ?? about.term;
+  return labelOf(DISPUTE_TERMS_LABEL[lang], about.term);
 }
 
 /** An outcome in plain words, with the amount. */
