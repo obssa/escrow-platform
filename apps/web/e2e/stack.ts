@@ -58,6 +58,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     DATABASE_URL: app.toString(),
     HANDOVER_CODE_SECRET: "k".repeat(32),
     ACCOUNTS_SECRET: "c".repeat(32),
+    API_CLIENT_SECRET: "w".repeat(32),
     MIGRATION_DATABASE_URL: owner,
     PORT: String(API_PORT),
     MODE: "test",
@@ -70,6 +71,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     HOST: "127.0.0.1",
     API_URL,
     PUBLIC_URL: WEB_URL,
+    API_CLIENT_SECRET: "w".repeat(32),
     SESSION_SECRET: "e".repeat(32),
     NODE_ENV: "production",
   });

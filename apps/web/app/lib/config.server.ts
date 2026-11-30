@@ -21,6 +21,8 @@ export interface WebConfig {
    * address in it is the person's, for the sign-in limits by address; otherwise every request shares one limit.
    */
   readonly trustForwardedFor: boolean;
+  /** The secret shown to the API when naming the person's address (API_CLIENT_SECRET), or null. */
+  readonly apiClientSecret: string | null;
 }
 
 export function readWebConfig(env: Readonly<Record<string, string | undefined>>): WebConfig {
@@ -32,7 +34,21 @@ export function readWebConfig(env: Readonly<Record<string, string | undefined>>)
   if (sessionSecret.length < 32) throw new Error("SESSION_SECRET: must be at least 32 characters");
   const publicUrl = env["PUBLIC_URL"] ?? "http://127.0.0.1:5173";
   if (!isOrigin(publicUrl)) throw new Error("PUBLIC_URL: must be the http(s) origin this app is opened at, with no path, for example http://127.0.0.1:5173");
-  return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://"), trustForwardedFor: env["TRUST_FORWARDED_FOR"] === "1" };
+  return {
+    apiUrl,
+    sessionSecret,
+    mode,
+    publicUrl,
+    secureCookies: publicUrl.startsWith("https://"),
+    trustForwardedFor: env["TRUST_FORWARDED_FOR"] === "1",
+    apiClientSecret: clientSecret(env["API_CLIENT_SECRET"]),
+  };
+}
+
+function clientSecret(value: string | undefined): string | null {
+  if (value === undefined) return null;
+  if (value.length < 32) throw new Error("API_CLIENT_SECRET: must be at least 32 characters");
+  return value;
 }
 
 function isOrigin(value: string): boolean {

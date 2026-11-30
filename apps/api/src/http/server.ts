@@ -1,4 +1,5 @@
-import { BlockList, isIP, isIPv6 } from "node:net";
+import { timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
 import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -725,16 +726,18 @@ const NOBODY: Actor = { userId: "" };
 
 const HOUR_MS = 3_600_000;
 
-/** The proxies named in TRUST_PROXY, as addresses and CIDR ranges to check a socket's address against. */
-function trustedProxies(list: readonly string[]): BlockList {
-  const proxies = new BlockList();
-  for (const entry of list) {
-    const [address = "", prefix] = entry.split("/");
-    const type = isIPv6(address) ? "ipv6" : "ipv4";
-    if (prefix === undefined) proxies.addAddress(address, type);
-    else proxies.addSubnet(address, Number(prefix), type);
-  }
-  return proxies;
+/**
+ * The caller's address, for the limits on signing in. By default the socket's, or behind a proxy named in TRUST_PROXY
+ * the one it forwards. The web app proves itself with the shared API_CLIENT_SECRET and names the person's address in
+ * X-Client-Address; when it does not know the address it names none, and the API leaves the count to the web app,
+ * which limits by address itself, instead of counting all its users as one. Without the secret, nothing is skipped.
+ */
+function callerAddress(request: FastifyRequest, headers: RequestHeaders, webClient: string | undefined): string | null {
+  const presented = headers["x-escrow-client"] ?? "";
+  const fromWebApp = webClient !== undefined && presented.length === webClient.length && timingSafeEqual(Buffer.from(presented), Buffer.from(webClient));
+  if (!fromWebApp) return request.ip;
+  const named = headers["x-client-address"]?.trim() ?? "";
+  return isIP(named) === 0 ? null : named;
 }
 
 /** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */
@@ -749,7 +752,7 @@ function sessionOf(call: Call): SessionInfo {
 }
 const NO_STAFF: Staff = { staffId: "", role: "support" };
 
-async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, request: FastifyRequest, proxies: BlockList): Promise<Call> {
+async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, request: FastifyRequest, webClient: string | undefined): Promise<Call> {
   const headers = headersOf(request);
   let actor = NOBODY;
   let staff = NO_STAFF;
@@ -777,8 +780,6 @@ async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, re
     (actor.session === undefined || !steppedUp(ctx, { accountId: actor.userId, ...actor.session }))
   )
     throw new Refusal("STEP_UP_NEEDED");
-  const remote = request.socket.remoteAddress ?? "";
-  const fromProxyAlone = headers["x-forwarded-for"] === undefined && isIP(remote) !== 0 && proxies.check(remote, isIPv6(remote) ? "ipv6" : "ipv4");
   return {
     ctx,
     params: request.params as Readonly<Record<string, string>>,
@@ -788,7 +789,7 @@ async function callFor(route: Route, ctx: ServerContext, auth: Authenticator, re
     idempotencyKey,
     actor,
     staff,
-    address: fromProxyAlone ? null : request.ip,
+    address: callerAddress(request, headers, webClient),
   };
 }
 
@@ -855,8 +856,10 @@ export interface ServerOptions {
   readonly testRoutes?: readonly Route[];
   /** Called with anything unexpected that was turned into a 500. Never called for an ordinary refusal. */
   readonly onError?: (error: unknown) => void;
-  /** Proxies whose X-Forwarded-For is believed for the caller's address (TRUST_PROXY): the web app's server, a load balancer. */
+  /** Proxies whose X-Forwarded-For is believed for the caller's address (TRUST_PROXY): a reverse proxy, a load balancer. */
   readonly trustProxy?: readonly string[];
+  /** The secret the web app shows to name the person's address (API_CLIENT_SECRET). Unset: nobody can. */
+  readonly webClientSecret?: string;
 }
 
 const BODY_LIMIT = 64 * 1024;
@@ -873,7 +876,6 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return (reply as PlainReply).code(status).type("application/problem+json").send(body);
   };
 
-  const proxies = trustedProxies(options.trustProxy ?? []);
   const app = Fastify({
     trustProxy: options.trustProxy === undefined || options.trustProxy.length === 0 ? false : [...options.trustProxy],
     bodyLimit: BODY_LIMIT,
@@ -916,7 +918,7 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       method: route.method,
       url: route.path,
       handler: async (request, reply) => {
-        const response = await route.handle(await callFor(route, ctx, auth, request, proxies));
+        const response = await route.handle(await callFor(route, ctx, auth, request, options.webClientSecret));
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
         return reply.code(response.status).send(response.body);
       },

@@ -37,7 +37,10 @@ export async function api<T>(method: "GET" | "POST", path: string, options: Call
   const headers: Record<string, string> = { accept: "application/json" };
   if (options.user?.kind === "account") headers["authorization"] = `Bearer ${options.user.token}`;
   if (options.user?.kind === "test") headers["x-test-user"] = options.user.userId;
-  if (options.address !== undefined && options.address !== "direct") headers["x-forwarded-for"] = options.address;
+  // The API believes the address only with the shared secret; without it, it counts this server's own address.
+  const secret = webConfig().apiClientSecret;
+  if (secret !== null) headers["x-escrow-client"] = secret;
+  if (secret !== null && options.address !== undefined && options.address !== "direct") headers["x-client-address"] = options.address;
   if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
   if (options.body !== undefined) headers["content-type"] = "application/json";
   let response: Response;

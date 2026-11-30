@@ -81,6 +81,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     testRoutes: sandbox.routes,
     onError: (error) => report.error("request", error),
     trustProxy: config.trustProxy,
+    ...(config.apiClientSecret === null ? {} : { webClientSecret: config.apiClientSecret }),
   });
   const url = await app.listen({ host: config.host, port: config.port });
 

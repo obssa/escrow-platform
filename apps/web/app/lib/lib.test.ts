@@ -172,8 +172,11 @@ describe("the web server's settings", () => {
       publicUrl: "http://127.0.0.1:5173",
       secureCookies: false,
       trustForwardedFor: false,
+      apiClientSecret: null,
     });
     expect(readWebConfig({ SESSION_SECRET: SECRET, TRUST_FORWARDED_FOR: "1" }).trustForwardedFor).toBe(true);
+    expect(readWebConfig({ SESSION_SECRET: SECRET, API_CLIENT_SECRET: "c".repeat(32) }).apiClientSecret).toBe("c".repeat(32));
+    expect(() => readWebConfig({ SESSION_SECRET: SECRET, API_CLIENT_SECRET: "short" })).toThrow("API_CLIENT_SECRET");
     // Cookies are HTTPS-only when the web app itself is served over HTTPS, whatever address the API has.
     expect(readWebConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://app.example.et", API_URL: "http://api:8080" }).secureCookies).toBe(true);
     expect(readWebConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(false);
@@ -264,12 +267,25 @@ describe("signing in (test mode)", () => {
   });
 
   it("limits sign-in tries by address, behind a proxy only when told to trust it", async () => {
-    const { addressOf, rememberedAddresses, withinLimit } = await import("./session.server.js");
+    const { addressKey, addressOf, rememberedAddresses, withinLimit } = await import("./session.server.js");
+    // Counted as the API counts them: an IPv4 address also when written as IPv6, an IPv6 one by its /64, no zone.
+    expect([addressKey("::ffff:1.2.3.4"), addressKey("::ffff:7b7b:7b7b"), addressKey("fe80::1%eth0"), addressKey("2001:DB8:1:2::9")]).toEqual([
+      "1.2.3.4",
+      "123.123.123.123",
+      "fe80:0:0:0::/64",
+      "2001:db8:1:2::/64",
+    ]);
     const kind = `test-${Math.random()}`;
     const from = (forwarded?: string) => new Request("http://web/", { headers: forwarded === undefined ? {} : { "x-forwarded-for": forwarded } });
     expect(addressOf(from("203.0.113.9, 10.0.0.1"))).toBe("direct");
     // The proxy adds the address it saw at the end; what comes before, the client may have written.
     expect([addressOf(from("6.6.6.6, 203.0.113.9"), true), addressOf(from(), true), addressOf(from(" "), true)]).toEqual(["203.0.113.9", "direct", "direct"]);
+    // Some load balancers add the port.
+    expect([addressOf(from("203.0.113.9:5678"), true), addressOf(from("[2001:db8::1]:443"), true), addressOf(from("[2001:db8::1]"), true)]).toEqual([
+      "203.0.113.9",
+      "2001:db8::1",
+      "2001:db8::1",
+    ]);
     // Only a real address counts: anything else the client chose is one shared bucket.
     expect([addressOf(from("1.2.3.4, not-an-address"), true), addressOf(from(`x${"y".repeat(5000)}`), true), addressOf(from("2001:db8::1"), true)]).toEqual([
       "direct",
@@ -369,11 +385,18 @@ describe("calls to the API", () => {
     expect(seen[1]?.init.headers).toEqual({ accept: "application/json", authorization: `Bearer ${"t".repeat(43)}` });
     await api("POST", "/v1/auth/codes", { body: { phone: "0911" } });
     expect(seen[2]?.init.headers).toEqual({ accept: "application/json", "content-type": "application/json" });
-    // The person's address goes along only when this server knows it.
+    // Without the shared secret, the person's address is not named: the API would not believe it.
     await api("POST", "/v1/auth/codes", { body: { phone: "0911" }, address: "203.0.113.9" });
-    expect(seen[3]?.init.headers).toMatchObject({ "x-forwarded-for": "203.0.113.9" });
-    await api("POST", "/v1/auth/codes", { body: { phone: "0911" }, address: "direct" });
-    expect(seen[4]?.init.headers).not.toHaveProperty("x-forwarded-for");
+    expect(Object.keys(seen[3]?.init.headers ?? {})).not.toContain("x-client-address");
+    // With it, the address goes along when this server knows it, and the secret shows who sends it.
+    vi.resetModules();
+    vi.stubEnv("API_CLIENT_SECRET", "c".repeat(32));
+    const fresh = await import("./api.server.js");
+    await fresh.api("POST", "/v1/auth/codes", { body: { phone: "0911" }, address: "203.0.113.9" });
+    expect(seen[4]?.init.headers).toMatchObject({ "x-escrow-client": "c".repeat(32), "x-client-address": "203.0.113.9" });
+    await fresh.api("POST", "/v1/auth/codes", { body: { phone: "0911" }, address: "direct" });
+    expect(seen[5]?.init.headers).toMatchObject({ "x-escrow-client": "c".repeat(32) });
+    expect(Object.keys(seen[5]?.init.headers ?? {})).not.toContain("x-client-address");
   });
 
   it("passes on a refusal with its code, and copes with an answer it cannot read or no answer at all", async () => {

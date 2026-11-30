@@ -818,7 +818,7 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
       });
     for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1) expect((await untrusted(`203.0.113.${n}`)).statusCode).toBe(202);
     expect((await untrusted("203.0.113.200")).statusCode).toBe(429);
-    // A trusted proxy that forwards no address limits by address itself: the API does not count all its users as one.
+    // Even a trusted proxy that forwards no address is counted: nothing is skipped without the web app's secret.
     resetAddressLimits();
     const proxyAlone = () =>
       elsewhere.inject({
@@ -828,7 +828,30 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
         headers: { "content-type": "application/json" },
         payload: JSON.stringify({ phone: number() }),
       });
-    for (let n = 0; n <= ADDRESS_LIMITS.codesPerHour; n += 1) expect((await proxyAlone()).statusCode).toBe(202);
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1) expect((await proxyAlone()).statusCode).toBe(202);
+    expect((await proxyAlone()).statusCode).toBe(429);
+
+    // The web app shows its secret: it names the person's address, or none when it limits by address itself.
+    resetAddressLimits();
+    const secret = "w".repeat(32);
+    const withSecret = buildServer({ ctx: context(), auth: testAuthenticator(), webClientSecret: secret });
+    const fromWeb = (headers: Record<string, string>) =>
+      withSecret.inject({
+        method: "POST",
+        url: "/v1/auth/codes",
+        headers: { "content-type": "application/json", ...headers },
+        payload: JSON.stringify({ phone: number() }),
+      });
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1)
+      expect((await fromWeb({ "x-escrow-client": secret, "x-client-address": "203.0.113.50" })).statusCode).toBe(202);
+    expect((await fromWeb({ "x-escrow-client": secret, "x-client-address": "203.0.113.50" })).statusCode).toBe(429);
+    expect((await fromWeb({ "x-escrow-client": secret, "x-client-address": "203.0.113.51" })).statusCode).toBe(202);
+    for (let n = 0; n <= ADDRESS_LIMITS.codesPerHour; n += 1) expect((await fromWeb({ "x-escrow-client": secret })).statusCode).toBe(202);
+    // A wrong or missing secret changes nothing: the socket's address is counted, whatever address is named.
+    resetAddressLimits();
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour; n += 1)
+      expect((await fromWeb({ "x-escrow-client": "x".repeat(32), "x-client-address": `203.0.113.${100 + n}` })).statusCode).toBe(202);
+    expect((await fromWeb({ "x-client-address": "203.0.113.120" })).statusCode).toBe(429);
 
     resetAddressLimits();
     for (let n = 0; n < ADDRESS_LIMITS.triesPerTenMinutes; n += 1) await call("POST", "/v1/auth/device", { body: { device: "d".repeat(43), pin: "583920" } });

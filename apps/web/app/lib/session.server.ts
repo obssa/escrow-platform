@@ -204,7 +204,9 @@ const seen = new Map<string, number[]>();
 export function addressOf(request: Request, trust = webConfig().trustForwardedFor): string {
   if (!trust) return "direct";
   // The proxy adds the address it saw at the end; anything before it the client may have written.
-  const address = (request.headers.get("x-forwarded-for") ?? "").split(",").at(-1)?.trim() ?? "";
+  const last = (request.headers.get("x-forwarded-for") ?? "").split(",").at(-1)?.trim() ?? "";
+  // Some load balancers add the port: "1.2.3.4:5678", "[2001:db8::1]:443".
+  const address = /^\[(.+)\](?::\d+)?$/.exec(last)?.[1] ?? /^(\d+\.\d+\.\d+\.\d+):\d+$/.exec(last)?.[1] ?? last;
   // Only a real address: anything else the client could have chosen, to dodge the limits or fill memory.
   return isIP(address) === 0 ? "direct" : address;
 }
@@ -223,8 +225,7 @@ export async function throwIfSignedOut(request: Request, problem: { readonly sta
 
 /** True, and counted, while fewer than `limit` such requests came from this address in the last `windowMs`. */
 export function withinLimit(kind: string, address: string, limit: number, windowMs: number, now = Date.now()): boolean {
-  // An IPv6 address counts by its /64 network, which one person can fill.
-  const key = `${kind}:${isIPv6(address) ? `${expandIPv6(address).slice(0, 4).join(":")}::/64` : address}`;
+  const key = `${kind}:${addressKey(address)}`;
   const recent = (seen.get(key) ?? []).filter((at) => now - at < windowMs);
   // Moved to the end, so the first entries are always the least recently seen: memory stays bounded.
   seen.delete(key);
@@ -237,6 +238,21 @@ export function withinLimit(kind: string, address: string, limit: number, window
     seen.delete(oldest);
   }
   return allowed;
+}
+
+/**
+ * The part of an address one person controls, as the API counts it (apps/api/src/accounts/address-limits.ts): an IPv4
+ * address, also when written as IPv6 (::ffff:1.2.3.4); the /64 network of an IPv6 one; never the zone (%eth0).
+ */
+export function addressKey(given: string): string {
+  const address = given.split("%")[0]?.toLowerCase() ?? "";
+  const mapped = /^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(address);
+  if (mapped?.[1] !== undefined) return mapped[1];
+  if (mapped?.[2] !== undefined && mapped[3] !== undefined) {
+    const [high, low] = [Number.parseInt(mapped[2], 16), Number.parseInt(mapped[3], 16)];
+    return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+  }
+  return isIPv6(address) ? `${expandIPv6(address).slice(0, 4).join(":")}::/64` : address;
 }
 
 /** The eight groups of an IPv6 address, written out. */
