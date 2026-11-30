@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { CATEGORIES, parseDecimal } from "@escrow/domain";
+import { CATEGORIES, type Category, parseDecimal } from "@escrow/domain";
 import { Form, type MetaArgs, redirect, useActionData, useLoaderData, useSearchParams } from "react-router";
 import { api } from "../lib/api.server.js";
 import type { DealView } from "../lib/deal.js";
@@ -63,11 +63,9 @@ export async function action({ request }: { request: Request }) {
   if (created.ok) return redirect(`/deals/${created.value.id}`);
 
   const p = created.problem;
-  const detail = [
-    ...(p.problems ?? []),
-    ...(p.reasons ?? []).map((reason) => limitMessage(reason, lang)),
-    ...(p.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`),
-  ];
+  // The API writes some details itself, in English (docs/05, section 6): shown only to English readers until it sends codes.
+  const english = lang === "en" ? [...(p.problems ?? []), ...(p.issues ?? []).map((issue) => `${issue.path}: ${issue.message}`)] : [];
+  const detail = [...english, ...(p.reasons ?? []).map((reason) => limitMessage(reason, lang))];
   return { errors: [problemMessage(p.code, lang), ...detail] };
 }
 
@@ -78,7 +76,8 @@ export default function NewDeal() {
   const all = useMessages();
   const t = all.newDeal;
   const terms = all.terms;
-  const category = (CATEGORIES as readonly string[]).includes(params.get("category") ?? "") ? (params.get("category") as string) : "phone_electronics";
+  const asked = params.get("category") ?? "";
+  const category: Category = CATEGORIES.find((known) => known === asked) ?? "phone_electronics";
   const week = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
 
   return (

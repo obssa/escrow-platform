@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { name, personIn } from "./helpers.js";
+import { chip, name, paidDeal, personIn } from "./helpers.js";
 
 /** Amharic and English (docs/05, section 6): the person chooses, the choice stays, and the browser's own language comes first. */
 
@@ -42,4 +42,27 @@ test("a deal is started in Amharic, with suggested points and refusals in Amhari
   await page.getByLabel("ዋጋ በብር").fill("ብዙ");
   await page.getByRole("button", { name: "ውሉን ላክ" }).click();
   await expect(page.getByRole("alert")).toContainText("ዋጋውን በብር ይጻፉ");
+});
+
+test("a whole deal runs in Amharic: statuses, dates with the Ethiopian month first, and every action", async ({ browser }) => {
+  const { buyer, seller } = await paidDeal(browser, "Sent by courier or post");
+  for (const page of [buyer, seller]) await page.getByRole("button", { name: "አማርኛ" }).click();
+  await expect(chip(seller)).toHaveText("ገንዘቡ ተይዟል");
+  await expect(seller.getByRole("heading", { name: "ውሎቹ፣ ቅጂ 1" })).toBeVisible();
+  // The delivery date: the Ethiopian date first, the international one beside it.
+  await expect(seller.getByText("በግሪጎሪያን አቆጣጠር").first()).toBeVisible();
+  if (process.env["SHOTS"] === "1") await seller.screenshot({ path: `test-results/shots/${test.info().project.name}/am-deal.png`, fullPage: true });
+  await seller.getByRole("button", { name: "አድርሼዋለሁ" }).click();
+  await expect(chip(seller)).toHaveText("ገዢው እየፈተሸ ነው");
+  await buyer.reload();
+  await expect(buyer.getByText("ችግር ያሳውቁ")).toBeVisible();
+  await buyer.getByRole("button", { name: "ሁሉም እንደተስማማነው ነው፦ ገንዘቡን ልቀቅ" }).click();
+  await expect(chip(buyer)).toHaveText(/ገንዘቡ ተለቋል|ተጠናቋል/);
+});
+
+test("pages say they depend on the language and are never kept in a shared cache", async ({ request }) => {
+  const page = await request.get("/", { headers: { "accept-language": "am" } });
+  expect(page.headers()["vary"]).toMatch(/Accept-Language/);
+  expect(page.headers()["vary"]).toMatch(/Cookie/);
+  expect(page.headers()["cache-control"]).toBe("private, no-store");
 });

@@ -127,7 +127,10 @@ Not built yet in the real app: Amharic, the "how escrow works" introduction, cha
 - In production all text lives in message catalogues, never in component code.
 - In the web app (R2 step 9): the words of each screen are in `apps/web/app/lib/messages.ts`, refusals and limits in `format.ts`, one table per language. The type requires every message in every language, and a test fails if an Amharic message is empty or not in Ethiopic script. The language is the person's choice (a switch in the top bar, a form that works without JavaScript, kept in a cookie for a year), else the first language their browser asks for that we have, else English. The page's `lang` attribute follows it, so the Ethiopic line height and the screen reader's voice follow too.
 - Times in Amharic stay on the 24-hour international clock, Addis Ababa time, beside the Ethiopian date. Many people tell time on the local clock, which runs six hours behind; whether to show local time as well is a question for the native-speaker review.
-- Not yet in Amharic: the deal page (next), and the few messages the API writes itself (for example why proposed terms are not valid), which come back in English until the API sends codes for them.
+- Every screen of the web app is in Amharic (#61, #62). The deal's own terms stay in the words their writer used. Not yet: the few details the API writes itself (for example why proposed terms are not valid), which are shown to English readers only until the API sends codes for them; Amharic readers see the translated summary.
+- The fee is always "የአገልግሎት ክፍያ" (service charge) in Amharic, never plain "ክፍያ", which also means payment: a reader must never confuse what the seller pays with the price.
+- Switching language reloads the page, so anything typed into a form and not sent is lost (known; the switch is at the top, before any form).
+- Every page is sent with `Cache-Control: private, no-store` and `Vary: Cookie, Accept-Language`, so no shared cache keeps a page or serves it in the wrong language.
 
 ## 7. Accessibility
 
