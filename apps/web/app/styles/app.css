@@ -89,6 +89,20 @@ p {
   font-size: var(--text-sm);
 }
 
+/* Signing out is a form (it changes something), drawn as a link. */
+.topbar .signout {
+  display: inline;
+}
+
+.topbar .signout button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--nav-text);
+  cursor: pointer;
+}
+
 .testmode {
   background: var(--held-soft);
   color: var(--held);

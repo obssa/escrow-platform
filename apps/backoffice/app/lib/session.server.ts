@@ -59,8 +59,27 @@ export async function signOut(request: Request): Promise<Response> {
   return redirect("/sign-in", { headers: { "Set-Cookie": await store.destroySession(session) } });
 }
 
-/** Only same-site paths are followed after sign-in. */
+/**
+ * Only this app's own pages are followed after sign-in, so a link cannot send someone elsewhere. The value is read the
+ * way a browser reads it (a backslash counts as a slash, tabs and line breaks are dropped), and what is followed is the
+ * path that reading gives, so no spelling of another site gets through.
+ */
 export function safeBack(value: string | null): string {
-  if (value === null) return "/";
-  return value.startsWith("/") && !value.startsWith("//") ? value : "/";
+  if (value === null || !value.startsWith("/")) return "/";
+  const own = config().publicUrl;
+  try {
+    const url = new URL(value, own);
+    return url.origin === own ? `${url.pathname}${url.search}${url.hash}` : "/";
+  } catch {
+    return "/";
+  }
+}
+
+/**
+ * Refuses a form sent from anywhere but this app's own pages (docs/04, section 5: cross-site request forgery). Browsers
+ * name the page a form came from in the Origin header of every POST, and a page cannot change it; a request without
+ * it, or from another address, even one on the same site, changes nothing. Every action calls this first.
+ */
+export function requireSameOrigin(request: Request): void {
+  if (request.headers.get("origin") !== config().publicUrl) throw new Response("This form can only be sent from this app's own pages.", { status: 403 });
 }

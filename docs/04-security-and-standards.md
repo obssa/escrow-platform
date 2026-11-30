@@ -89,6 +89,8 @@ Claim tags ([Confirmed], [Verify], [Counsel]) are defined in `01-system-overview
 
 Requeueing a payout or refund that waits for a person is part of "Payouts and the pause switch": administrator and finance, with a reason code and an idempotency key. It never skips an approval the payout needed, and the person who requeued a payout cannot approve it: someone else must. While one person runs the platform alone, such a payout waits for a second person; the launch caps keep these rare. Lifting a hold (the provider said an earlier attempt was made) is part of "Ledger and reconciliation": administrator and finance, and only once the provider no longer says so.
 
+What people wrote is kept apart from the masking of personal details. The statements and notes in a dispute and the reason given for changing terms are free text: they can hold a phone number or a name that no rule can mask reliably. So only the roles that decide or oversee cases read them (administrator, dispute handler, compliance); support sees "(hidden for your role)" in their place. The agreed terms themselves (what is sold, its condition, the acceptance points) are the deal, so every role that may read a case sees them in full. "Masked" for support and the dispute handler applies to personal detail fields (names, phone numbers, ID and account numbers): case views name people only by their ids. Finance does not read dispute cases; the deal inspector shows it each dispute's state, reason code and outcome, which are codes, because they explain why money is frozen or moved.
+
 Rules that hold for every role, including Administrator:
 
 - Nobody can approve an action they created.
@@ -119,6 +121,7 @@ Technical measures: TLS 1.3 everywhere; encryption at rest for database, backups
 - All input validated by Zod schemas at the edge; all output shaped by schemas (no accidental field leaks).
 - Object-level authorisation checked in every use case, plus row-level security underneath.
 - Strict Content Security Policy, HSTS, same-site cookies, CSRF protection for session requests, no secrets in the browser.
+- CSRF, as built in the web app and the back office: every form action first checks that the browser's `Origin` header is the app's own configured address (`PUBLIC_URL`); a request without it, or from any other address, including a sibling on the same site, is refused with 403. React Router also refuses an action whose `Origin` names a different host. Signing out is a form, never a link. Cookies are `HttpOnly`, `SameSite` (strict for staff), and HTTPS-only whenever the app is served over HTTPS. After sign-in only the app's own pages are followed, read the way a browser reads the address.
 - Rate limits per IP, user, organisation and key; stricter on sign-in, code entry and deal creation.
 - Webhooks in: signature, timestamp window, replay protection. Webhooks out: signed, timestamped.
 - Payment pages are the provider's hosted pages; card data never touches our systems, which keeps us outside PCI DSS scope. **[Verify]** PCI DSS current version and scope rules.

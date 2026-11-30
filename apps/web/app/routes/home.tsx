@@ -1,5 +1,5 @@
 import { Form, Link, redirect, useLoaderData } from "react-router";
-import { currentUser } from "../lib/session.server.js";
+import { currentUser, requireSameOrigin } from "../lib/session.server.js";
 
 export function meta() {
   return [{ title: "Escrow: pay safely" }];
@@ -11,6 +11,7 @@ export async function loader({ request }: { request: Request }) {
 
 /** Opening a deal by its number, as someone does who was sent a deal link or code. */
 export async function action({ request }: { request: Request }) {
+  requireSameOrigin(request);
   const form = await request.formData();
   const id = String(form.get("dealId") ?? "").trim();
   return redirect(id === "" ? "/" : `/deals/${encodeURIComponent(id)}`);

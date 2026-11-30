@@ -18,7 +18,7 @@ import {
   stepOf,
 } from "../lib/deal.js";
 import { birr, bothCalendars, KEY_POINT_TEXT, problemMessage, status } from "../lib/format.js";
-import { requireUser } from "../lib/session.server.js";
+import { requireSameOrigin, requireUser } from "../lib/session.server.js";
 
 /**
  * One deal, for either side, at every stage. Every action is a real form, so it works before the page
@@ -78,6 +78,7 @@ type ActionResult = {
 };
 
 export async function action({ request, params }: { request: Request; params: { id?: string } }): Promise<ActionResult> {
+  requireSameOrigin(request);
   const userId = await requireUser(request);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");

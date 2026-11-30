@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { isRouteErrorResponse, Link, Links, Meta, Outlet, Scripts, ScrollRestoration, useRouteError, useRouteLoaderData } from "react-router";
+import { Form, isRouteErrorResponse, Link, Links, Meta, Outlet, Scripts, ScrollRestoration, useRouteError, useRouteLoaderData } from "react-router";
 import "../../../prototype/styles/tokens.css";
 import "./styles/app.css";
 import { currentUser } from "./lib/session.server.js";
@@ -38,9 +38,9 @@ export function Layout({ children }: { readonly children: ReactNode }) {
             {data?.userId ? (
               <span className="who">
                 Signed in as {data.userId} ·{" "}
-                <Link to="/sign-out" reloadDocument>
-                  Sign out
-                </Link>
+                <Form method="post" action="/sign-out" reloadDocument className="signout">
+                  <button type="submit">Sign out</button>
+                </Form>
               </span>
             ) : null}
           </div>

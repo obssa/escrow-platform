@@ -1,15 +1,26 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.server.js";
 import { readConfig } from "./config.server.js";
-import { isRole, isStaffId, ROLE_LABEL, ROLES, subjects, TOPIC, topicOf } from "./staff.js";
+import { isRole, isStaffId, queueLine, ROLE_LABEL, ROLES, subjects, TOPIC, topicOf } from "./staff.js";
 
 const SECRET = "s".repeat(32);
 const staff = { staffId: "finance_1", role: "finance" } as const;
 
 describe("the back office's settings", () => {
   it("needs a session secret and refuses live mode until real staff sign-in", () => {
-    expect(readConfig({ SESSION_SECRET: SECRET })).toEqual({ apiUrl: "http://127.0.0.1:8080", sessionSecret: SECRET, mode: "test", secureCookies: false });
-    expect(readConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(true);
+    expect(readConfig({ SESSION_SECRET: SECRET })).toEqual({
+      apiUrl: "http://127.0.0.1:8080",
+      sessionSecret: SECRET,
+      mode: "test",
+      publicUrl: "http://127.0.0.1:5174",
+      secureCookies: false,
+    });
+    // Cookies are HTTPS-only when the back office itself is served over HTTPS, whatever address the API has.
+    expect(readConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://office.example.et", API_URL: "http://api:8080" }).secureCookies).toBe(true);
+    expect(readConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(false);
+    for (const bad of ["office.example.et", "https://office.example.et/", "https://office.example.et/path", "ftp://office.example.et", "https://exa mple"])
+      expect(() => readConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: bad })).toThrow("PUBLIC_URL");
     expect(() => readConfig({})).toThrow("SESSION_SECRET");
     expect(() => readConfig({ SESSION_SECRET: SECRET, MODE: "live" })).toThrow("live mode");
     expect(() => readConfig({ SESSION_SECRET: SECRET, API_URL: "http://api/with/path" })).toThrow("API_URL");
@@ -27,10 +38,33 @@ describe("staff and work items in words", () => {
     expect(Object.keys(TOPIC)).toContain("worker.set_aside");
     expect(topicOf("payout.approval_needed").title).toBe("Payout waiting for approval");
     expect(topicOf("something.new")).toEqual({ title: "something.new", todo: "Look at what it is about." });
+    expect([queueLine(null, 0), queueLine(0, 0), queueLine(3, 3), queueLine(60, 50)]).toEqual([
+      "the queue could not be read just now.",
+      "nothing waiting.",
+      "3 waiting, oldest first.",
+      "60 waiting, oldest first. Showing the first 50.",
+    ]);
     expect(subjects({ payoutId: "p1", dealId: "d1", code: "X", other: 3 })).toEqual([
       { label: "Deal", id: "d1" },
       { label: "Payout", id: "p1" },
     ]);
+  });
+});
+
+describe("every form", () => {
+  it("checks first that it was sent from the back office's own pages", () => {
+    const dir = new URL("../routes/", import.meta.url);
+    const routes = readdirSync(dir).filter((file) => file.endsWith(".tsx"));
+    const withAction = routes.filter((file) => readFileSync(new URL(file, dir), "utf8").includes("export async function action"));
+    expect(withAction).toEqual(expect.arrayContaining(["sign-in.tsx", "sign-out.tsx", "work.tsx"]));
+    for (const file of withAction) {
+      const text = readFileSync(new URL(file, dir), "utf8");
+      const firstLine = text.slice(text.indexOf("export async function action")).split("\n")[1]?.trim();
+      expect(firstLine, file).toBe("requireSameOrigin(request);");
+    }
+    // Signing out changes something, so it is a form, never a link: a GET only goes back to the start.
+    const signOut = readFileSync(new URL("sign-out.tsx", dir), "utf8");
+    expect(signOut.slice(signOut.indexOf("export function loader")).split("\n")[1]?.trim()).toBe('return redirect("/");');
   });
 });
 
@@ -61,7 +95,26 @@ describe("signing in (test mode)", () => {
     const { requireStaff, safeBack } = await import("./session.server.js");
     const thrown = await requireStaff(new Request("http://bo/deals/x")).catch((error: unknown) => error);
     expect((thrown as Response).headers.get("location")).toBe("/sign-in?back=%2Fdeals%2Fx");
-    expect([safeBack(null), safeBack("/work"), safeBack("//evil.example"), safeBack("https://evil.example")]).toEqual(["/", "/work", "/", "/"]);
+    expect([safeBack(null), safeBack("/work?x=1#a"), safeBack("//evil.example"), safeBack("https://evil.example")]).toEqual(["/", "/work?x=1#a", "/", "/"]);
+    // Spellings a browser reads as another site: a backslash for a slash, a tab or line break inside "//".
+    for (const bad of ["/\\evil.example", "/\\/evil.example", "/\t/evil.example", "/\n/evil.example", "//[", "work"]) expect(safeBack(bad)).toBe("/");
+  });
+
+  it("accepts a form only from the back office's own pages", async () => {
+    const { requireSameOrigin } = await import("./session.server.js");
+    const from = (origin?: string) => new Request("http://bo/work", { method: "POST", headers: origin === undefined ? {} : { origin } });
+    expect(requireSameOrigin(from("http://127.0.0.1:5174"))).toBeUndefined();
+    for (const origin of [undefined, "null", "http://evil.example", "http://127.0.0.1:5173", "http://127.0.0.1:5174/"]) {
+      const thrown = (() => {
+        try {
+          requireSameOrigin(from(origin));
+          return null;
+        } catch (error) {
+          return error as Response;
+        }
+      })();
+      expect(thrown?.status).toBe(403);
+    }
   });
 });
 

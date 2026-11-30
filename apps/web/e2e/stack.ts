@@ -66,6 +66,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     PORT: String(WEB_PORT),
     HOST: "127.0.0.1",
     API_URL,
+    PUBLIC_URL: WEB_URL,
     SESSION_SECRET: "e".repeat(32),
     NODE_ENV: "production",
   });
@@ -79,6 +80,7 @@ export default async function setup(): Promise<() => Promise<void>> {
       PORT: String(BACKOFFICE_PORT),
       HOST: "127.0.0.1",
       API_URL,
+      PUBLIC_URL: BACKOFFICE_URL,
       SESSION_SECRET: "s".repeat(32),
       NODE_ENV: "production",
     },

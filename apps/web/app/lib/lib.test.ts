@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.server.js";
 import { readWebConfig } from "./config.server.js";
@@ -164,8 +164,18 @@ describe("the progress timeline", () => {
 
 describe("the web server's settings", () => {
   it("needs a session secret and refuses live mode", () => {
-    expect(readWebConfig({ SESSION_SECRET: SECRET })).toEqual({ apiUrl: "http://127.0.0.1:8080", sessionSecret: SECRET, mode: "test", secureCookies: false });
-    expect(readWebConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(true);
+    expect(readWebConfig({ SESSION_SECRET: SECRET })).toEqual({
+      apiUrl: "http://127.0.0.1:8080",
+      sessionSecret: SECRET,
+      mode: "test",
+      publicUrl: "http://127.0.0.1:5173",
+      secureCookies: false,
+    });
+    // Cookies are HTTPS-only when the web app itself is served over HTTPS, whatever address the API has.
+    expect(readWebConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://app.example.et", API_URL: "http://api:8080" }).secureCookies).toBe(true);
+    expect(readWebConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(false);
+    for (const bad of ["app.example.et", "https://app.example.et/", "https://app.example.et/x", "ftp://app.example.et", "https://exa mple"])
+      expect(() => readWebConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: bad })).toThrow("PUBLIC_URL");
     expect(() => readWebConfig({})).toThrow("SESSION_SECRET");
     expect(() => readWebConfig({ SESSION_SECRET: "short" })).toThrow("SESSION_SECRET");
     expect(() => readWebConfig({ SESSION_SECRET: SECRET, MODE: "live" })).toThrow("live mode");
@@ -213,8 +223,44 @@ describe("signing in (test mode)", () => {
     const { isValidName, safeBack } = await import("./session.server.js");
     expect(isValidName("almaz_1")).toBe(true);
     for (const bad of ["", "has space", "x".repeat(101), "<script>"]) expect(isValidName(bad)).toBe(false);
-    expect(safeBack("/deals/1")).toBe("/deals/1");
+    expect(safeBack("/deals/1?x=1#a")).toBe("/deals/1?x=1#a");
     for (const bad of [null, "https://evil.example", "//evil.example", "deals"]) expect(safeBack(bad)).toBe("/");
+    // Spellings a browser reads as another site: a backslash for a slash, a tab or line break inside "//".
+    for (const bad of ["/\\evil.example", "/\\/evil.example", "/\t/evil.example", "/\n/evil.example", "//["]) expect(safeBack(bad)).toBe("/");
+  });
+
+  it("accepts a form only from the web app's own pages", async () => {
+    const { requireSameOrigin } = await import("./session.server.js");
+    const from = (origin?: string) => new Request("http://web/deals/new", { method: "POST", headers: origin === undefined ? {} : { origin } });
+    expect(requireSameOrigin(from("http://127.0.0.1:5173"))).toBeUndefined();
+    for (const origin of [undefined, "null", "http://evil.example", "http://127.0.0.1:5174"]) {
+      const thrown = (() => {
+        try {
+          requireSameOrigin(from(origin));
+          return null;
+        } catch (error) {
+          return error as Response;
+        }
+      })();
+      expect(thrown?.status).toBe(403);
+    }
+  });
+});
+
+describe("every form", () => {
+  it("checks first that it was sent from the web app's own pages", () => {
+    const dir = new URL("../routes/", import.meta.url);
+    const routes = readdirSync(dir).filter((file) => file.endsWith(".tsx"));
+    const withAction = routes.filter((file) => readFileSync(new URL(file, dir), "utf8").includes("export async function action"));
+    expect(withAction).toEqual(expect.arrayContaining(["deal.tsx", "deals.new.tsx", "home.tsx", "sign-in.tsx", "sign-out.tsx"]));
+    for (const file of withAction) {
+      const text = readFileSync(new URL(file, dir), "utf8");
+      const firstLine = text.slice(text.indexOf("export async function action")).split("\n")[1]?.trim();
+      expect(firstLine, file).toBe("requireSameOrigin(request);");
+    }
+    // Signing out changes something, so it is a form, never a link: a GET only goes back to the start.
+    const signOut = readFileSync(new URL("sign-out.tsx", dir), "utf8");
+    expect(signOut.slice(signOut.indexOf("export function loader")).split("\n")[1]?.trim()).toBe('return redirect("/");');
   });
 });
 

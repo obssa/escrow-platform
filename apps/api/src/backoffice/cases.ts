@@ -20,6 +20,25 @@ function timed(rows: readonly unknown[], ...columns: readonly string[]): Row[] {
   });
 }
 
+export const HIDDEN = "(hidden for your role)";
+
+/**
+ * What customers and case handlers wrote (statements, notes, the reason for changing terms) can hold personal details
+ * that no rule can mask reliably, so only roles with `dispute.words` read it (docs/04). Empty text stays empty.
+ */
+function hideWords(staff: Staff, row: Row | undefined, ...fields: readonly string[]): void {
+  if (row === undefined || allowed(staff, "dispute.words")) return;
+  for (const field of fields) if (row[field] !== null && row[field] !== "") row[field] = HIDDEN;
+}
+
+/** How a deal was agreed, as this staff member may read it: the terms in full, the reasons for changing them by role. */
+export async function agreementFor(ctx: Context, staff: Staff, dealId: string): Promise<Result<AgreementRecord, { readonly code: "NOT_FOUND" }>> {
+  const record = await getAgreementRecord(ctx, dealId);
+  if (!record.ok) return err({ code: "NOT_FOUND" });
+  if (allowed(staff, "dispute.words")) return record;
+  return ok({ ...record.value, versions: record.value.versions.map((version) => ({ ...version, reason: version.reason === "" ? "" : HIDDEN })) });
+}
+
 export type DisputeCase = {
   readonly dispute: Row;
   /** The agreed terms the dispute is about, first: plain to see before anything either side said. */
@@ -63,16 +82,12 @@ export async function getDisputeCase(ctx: Context, staff: Staff, disputeId: stri
        FROM app.dispute_events WHERE dispute_id = $1 ORDER BY id`,
     [disputeId],
   );
-  // Free text can hold personal details: shown only to roles that handle disputes or see personal details (docs/04).
-  const words = allowed(staff, "dispute.words");
-  const hide = (row: Row | undefined, ...fields: readonly string[]): void => {
-    if (row !== undefined && !words) for (const field of fields) if (row[field] !== null) row[field] = "(hidden for your role)";
-  };
-  hide(dispute, "statement", "decisionNote");
+  // Free text can hold personal details that cannot be masked: shown only to roles that decide or oversee cases (docs/04).
+  hideWords(staff, dispute, "statement", "decisionNote");
   const appealRow = timed(appeal.rows, "at", "finalAt")[0];
-  hide(appealRow, "statement", "finalNote");
+  hideWords(staff, appealRow, "statement", "finalNote");
   // The deal exists, of this mode: the dispute was found through it.
-  const agreement = (await getAgreementRecord(ctx, dealId)) as { readonly ok: true; readonly value: AgreementRecord };
+  const agreement = (await agreementFor(ctx, staff, dealId)) as { readonly ok: true; readonly value: AgreementRecord };
   return ok({
     dispute,
     terms: (terms.rows[0] as Row | undefined) ?? null,

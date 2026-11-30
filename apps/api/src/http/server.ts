@@ -1,9 +1,9 @@
 import type { Result } from "@escrow/domain";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import { getDisputeCase, inspectDeal } from "../backoffice/cases.js";
+import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
-import { type Actor, acceptTerms, confirmKeyPoint, getAgreementRecord, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
+import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { appealDispute, decideAppealFinally, decideDispute } from "../deals/case-flow.js";
@@ -434,7 +434,7 @@ export const routes: readonly Route[] = [
     summary: "For staff handling a case: every version of the terms, every confirmation and acceptance, every state change.",
     access: "staff",
     permission: "agreement.read",
-    handle: async (call) => plain(await getAgreementRecord(call.ctx, id(call))),
+    handle: async (call) => plain(await agreementFor(call.ctx, call.staff, id(call))),
   },
   {
     method: "POST",
