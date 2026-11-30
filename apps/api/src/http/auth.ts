@@ -25,7 +25,11 @@ export const STAFF_PERMISSIONS = {
   "dispute.read": ["administrator", "support", "dispute_handler", "compliance"],
   /** Read everything about one deal's money: holdings, payments, payouts, refunds, history, decisions. */
   "deal.inspect": ["administrator", "support", "dispute_handler", "finance", "compliance"],
-  /** See ledger entries (docs/04: ledger and reconciliation). */
+  /** See payouts and refunds: state, attempt, note, hold (docs/04: payouts and the pause switch). */
+  "payouts.read": ["administrator", "support", "finance", "compliance"],
+  /** Read what customers and case handlers wrote in a dispute: free text that can hold personal details (docs/04). */
+  "dispute.words": ["administrator", "dispute_handler", "compliance"],
+  /** See ledger entries and balances (docs/04: ledger and reconciliation). */
   "ledger.read": ["administrator", "finance", "compliance"],
   /** See the work queue, and mark an item handled. Each role sees only the items it handles (backoffice/work.ts). */
   "work.handle": ["administrator", "support", "identity_reviewer", "dispute_handler", "finance", "compliance"],

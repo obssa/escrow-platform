@@ -32,7 +32,7 @@ export type DisputeCase = {
 };
 
 /** A dispute as the case handler sees it: the agreement first, then what each side said and did, in order. */
-export async function getDisputeCase(ctx: Context, disputeId: string): Promise<Result<DisputeCase, { readonly code: "NOT_FOUND" }>> {
+export async function getDisputeCase(ctx: Context, staff: Staff, disputeId: string): Promise<Result<DisputeCase, { readonly code: "NOT_FOUND" }>> {
   if (!UUID.test(disputeId)) return err({ code: "NOT_FOUND" });
   const found = await ctx.pool.query(
     `SELECT d.id, d.deal_id AS "dealId", d.state, d.opened_by AS "openedBy", d.opened_by_id AS "openedById", d.reason, d.terms_version AS "termsVersion",
@@ -63,13 +63,21 @@ export async function getDisputeCase(ctx: Context, disputeId: string): Promise<R
        FROM app.dispute_events WHERE dispute_id = $1 ORDER BY id`,
     [disputeId],
   );
+  // Free text can hold personal details: shown only to roles that handle disputes or see personal details (docs/04).
+  const words = allowed(staff, "dispute.words");
+  const hide = (row: Row | undefined, ...fields: readonly string[]): void => {
+    if (row !== undefined && !words) for (const field of fields) if (row[field] !== null) row[field] = "(hidden for your role)";
+  };
+  hide(dispute, "statement", "decisionNote");
+  const appealRow = timed(appeal.rows, "at", "finalAt")[0];
+  hide(appealRow, "statement", "finalNote");
   // The deal exists, of this mode: the dispute was found through it.
   const agreement = (await getAgreementRecord(ctx, dealId)) as { readonly ok: true; readonly value: AgreementRecord };
   return ok({
     dispute,
     terms: (terms.rows[0] as Row | undefined) ?? null,
     offers: timed(offers.rows, "madeAt", "closedAt"),
-    appeal: timed(appeal.rows, "at", "finalAt")[0] ?? null,
+    appeal: appealRow ?? null,
     events: timed(events.rows, "at"),
     agreement: agreement.value,
   });
@@ -79,8 +87,9 @@ export type DealInspection = {
   readonly deal: Row;
   readonly holdings: readonly Row[];
   readonly payments: readonly Row[];
-  readonly payouts: readonly Row[];
-  readonly refunds: readonly Row[];
+  /** Payouts and refunds, for roles that see payouts (docs/04); null otherwise. */
+  readonly payouts: readonly Row[] | null;
+  readonly refunds: readonly Row[] | null;
   readonly disputes: readonly Row[];
   readonly events: readonly Row[];
   readonly decisions: readonly Row[];
@@ -100,10 +109,12 @@ export async function inspectDeal(ctx: Context, staff: Staff, dealId: string): P
   const deal = timed(found.rows, "createdAt", "fundingDeadline", "inspectionEndsAt")[0];
   if (deal === undefined) return err({ code: "NOT_FOUND" });
   const holdings = await ctx.pool.query(
-    `SELECT h.id, h.state, h.amount::text AS amount, coalesce(b.balance, 0)::text AS held
+    // What the ledger holds for the deal itself (deal_held). After release the money is owed to the seller or in transit,
+    // not held: the ledger lines say where. Balances are for ledger roles only.
+    `SELECT h.id, h.state, h.amount::text AS amount, CASE WHEN $2 THEN coalesce(b.balance, 0)::text END AS held
        FROM app.holdings h LEFT JOIN ledger.balances b ON b.account_kind = 'deal_held' AND b.account_subject = h.id::text
       WHERE h.deal_id = $1 ORDER BY h.id`,
-    [dealId],
+    [dealId, allowed(staff, "ledger.read")],
   );
   const payments = await ctx.pool.query(
     `SELECT id, holding_id AS "holdingId", state, result, reason, amount::text AS amount, ${MS("created_at")} AS "createdAt", ${MS("watch_until")} AS "watchUntil"
@@ -150,8 +161,8 @@ export async function inspectDeal(ctx: Context, staff: Staff, dealId: string): P
     deal,
     holdings: holdings.rows as Row[],
     payments: timed(payments.rows, "createdAt", "watchUntil"),
-    payouts: timed(payouts.rows, "createdAt"),
-    refunds: timed(refunds.rows, "createdAt"),
+    payouts: allowed(staff, "payouts.read") ? timed(payouts.rows, "createdAt") : null,
+    refunds: allowed(staff, "payouts.read") ? timed(refunds.rows, "createdAt") : null,
     disputes: timed(disputes.rows, "openedAt"),
     events: timed(events.rows, "at"),
     decisions: timed(decisions.rows, "at"),

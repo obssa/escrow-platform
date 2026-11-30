@@ -16,6 +16,7 @@ const kit = createKit(() => db);
 const { clock, context, active, key } = kit;
 const finance: Staff = { staffId: "finance_1", role: "finance" };
 const support: Staff = { staffId: "support_1", role: "support" };
+const handler: Staff = { staffId: "handler_9", role: "dispute_handler" };
 
 beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
@@ -61,7 +62,7 @@ describe("the dispute case", () => {
       }),
     );
 
-    const found = value(await getDisputeCase(context(), disputeId));
+    const found = value(await getDisputeCase(context(), handler, disputeId));
     expect(found.terms).toMatchObject({ document: { acceptancePoints: ["Storage is 128 GB", "Screen has no cracks"] } });
     expect(found.dispute).toMatchObject({
       dealId: deal.id,
@@ -98,8 +99,16 @@ describe("the dispute case", () => {
       "close",
     ]);
     expect(found.agreement.versions).toHaveLength(1);
-    expect(failure(await getDisputeCase(context(), "not-a-dispute"))).toEqual({ code: "NOT_FOUND" });
-    expect(failure(await getDisputeCase(context({ mode: "live" }), disputeId))).toEqual({ code: "NOT_FOUND" });
+    // What people wrote is hidden from support, whose view of personal details is masked (docs/04).
+    const forSupport = value(await getDisputeCase(context(), support, disputeId));
+    expect([forSupport.dispute["statement"], forSupport.dispute["decisionNote"], forSupport.appeal?.["statement"], forSupport.appeal?.["finalNote"]]).toEqual([
+      "(hidden for your role)",
+      "(hidden for your role)",
+      "(hidden for your role)",
+      "(hidden for your role)",
+    ]);
+    expect(failure(await getDisputeCase(context(), handler, "not-a-dispute"))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await getDisputeCase(context({ mode: "live" }), handler, disputeId))).toEqual({ code: "NOT_FOUND" });
   });
 });
 
@@ -122,7 +131,11 @@ describe("the deal inspector", () => {
     expect(events).toEqual(["funding_confirmed", "release_decided"]);
     expect(seen.ledger?.[0]?.["lines"]).toEqual(expect.arrayContaining([expect.objectContaining({ account: `deal_held:${holdingId}`, direction: "credit" })]));
 
-    expect(value(await inspectDeal(context(), support, deal.id)).ledger).toBeNull();
+    // Each role reads what docs/04 gives it: support sees payouts but no balances or ledger; a dispute handler neither.
+    const bySupport = value(await inspectDeal(context(), support, deal.id));
+    expect([bySupport.ledger, bySupport.holdings[0]?.["held"], bySupport.payouts?.length]).toEqual([null, null, 1]);
+    const byHandler = value(await inspectDeal(context(), handler, deal.id));
+    expect([byHandler.ledger, byHandler.holdings[0]?.["held"], byHandler.payouts, byHandler.refunds]).toEqual([null, null, null, null]);
     expect(failure(await inspectDeal(context(), finance, "not-a-deal"))).toEqual({ code: "NOT_FOUND" });
     expect(failure(await inspectDeal(context({ mode: "live" }), finance, deal.id))).toEqual({ code: "NOT_FOUND" });
   });

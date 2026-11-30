@@ -39,6 +39,9 @@ export function topicsFor(role: StaffRole): WorkTopic[] {
   return (Object.keys(WORK_TOPICS) as WorkTopic[]).filter((topic) => (WORK_TOPICS[topic] as readonly StaffRole[]).includes(role));
 }
 
+/** How many handover codes a deal may have (HANDOVER_CODES in handover-flow.ts; a test keeps them equal). Kept here to avoid an import cycle. */
+export const HANDOVER_CODE_LIMIT = 10;
+
 /**
  * For each topic whose subject can still be open, the query that says so. While it returns a row, the item cannot be
  * marked handled: the tool that settles it must be used. Topics not listed are for information, or have no tool yet.
@@ -56,8 +59,13 @@ const STILL_OPEN: Partial<Record<WorkTopic, { readonly sql: string; readonly key
   },
   // A deal referred to a person at the end of its checking time is never referred again: while it is still being
   // checked with its money held, the item stays open (the buyer accepting, or a dispute, settles it).
+  // A deal is held up for one of three reasons, each reported once only: it stays open while that reason lasts.
+  // Referred at the end of its checking time; stuck before expiry (the buyer may have paid); out of handover codes.
   "deal.review_needed": {
-    sql: "SELECT 1 FROM app.deals WHERE id = $1::uuid AND state = 'INSPECTING' AND auto_release_checked_at IS NOT NULL",
+    sql: `SELECT 1 FROM app.deals d WHERE d.id = $1::uuid AND (
+             (d.state = 'INSPECTING' AND d.auto_release_checked_at IS NOT NULL)
+          OR (d.state IN ('PROPOSED', 'AGREED') AND d.expiry_flagged_at IS NOT NULL)
+          OR (d.state = 'ACTIVE' AND EXISTS (SELECT 1 FROM app.handover_codes c WHERE c.deal_id = d.id AND c.issued_count >= ${HANDOVER_CODE_LIMIT})))`,
     key: "dealId",
   },
   "dispute.review_needed": { sql: "SELECT 1 FROM app.disputes WHERE id = $1::uuid AND state = 'IN_REVIEW'", key: "disputeId" },

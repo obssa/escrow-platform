@@ -334,7 +334,7 @@ describe("who may do what", () => {
     expect([again.status, again.body.code]).toEqual([409, "ALREADY_HANDLED"]);
   });
 
-  it("the deal inspector and the dispute case are for the roles docs/04 gives them", async () => {
+  it("the deal inspector and the dispute case need a role that may read them; ledger lines need ledger rights", async () => {
     const { dealId } = await agreedOverHttp();
     expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_4:identity_reviewer" })).status).toBe(403);
     const seen = await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_1:finance" });
