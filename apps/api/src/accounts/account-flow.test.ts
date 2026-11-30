@@ -378,6 +378,29 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
     expect(await pinsOnOtherKeys(rotated)).toBe(before - 1);
   });
 
+  it("records the key of a PIN made before keys were recorded, once it is used with the current key", async () => {
+    const person = await account();
+    await db.owner.query("UPDATE app.accounts SET pin_key = NULL WHERE id = $1", [person.accountId]);
+    value(await signInOnDevice(context(), { device: person.device ?? "", pin: person.pin }));
+    expect((await db.app.query("SELECT pin_key FROM app.accounts WHERE id = $1", [person.accountId])).rows[0].pin_key).toBe(keyFingerprint("a".repeat(64)));
+  });
+
+  it("refuses a device revoked while its PIN was being checked", async () => {
+    const person = await account();
+    // The revoke lands between judging the PIN (no lock held) and the locked check of the device.
+    const pool = db.app;
+    const racing = {
+      connect: () => pool.connect(),
+      query: async (text: string, values?: unknown[]) => {
+        const result = await pool.query(text, values);
+        if (text.startsWith("SELECT pin_hash, pin_salt FROM app.accounts"))
+          await db.owner.query("UPDATE app.devices SET revoked_at = now() WHERE account_id = $1", [person.accountId]);
+        return result;
+      },
+    } as unknown as typeof pool;
+    expect(failure(await signInOnDevice(context({ pool: racing }), { device: person.device ?? "", pin: person.pin }))).toEqual({ code: "DEVICE_UNKNOWN" });
+  });
+
   it("ends sessions whose device is revoked or whose PIN is blocked", async () => {
     const person = await account();
     expect(await sessionFor(context(), person.session)).not.toBeNull();

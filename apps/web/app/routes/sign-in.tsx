@@ -1,5 +1,6 @@
 import { data, Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useSearchParams } from "react-router";
 import { api } from "../lib/api.server.js";
+import { webConfig } from "../lib/config.server.js";
 import { problemMessage } from "../lib/format.js";
 import { metaMessages, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
@@ -75,6 +76,7 @@ export async function action({ request }: { request: Request }) {
   }
 
   // Test mode only: any name is a verified test person. A real session open here is ended at the API first.
+  if (webConfig().mode !== "test") return { error: t.badName };
   const name = String(form.get("name") ?? "").trim();
   if (!isValidName(name)) return { error: t.badName };
   const caller = await currentCaller(request);
