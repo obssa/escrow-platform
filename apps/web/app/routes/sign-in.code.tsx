@@ -30,7 +30,7 @@ export async function action({ request }: { request: Request }) {
 
   if (form.get("intent") === "resend") {
     if (!withinLimit("code", address, 10, 3_600_000)) return { error: t.tooFast };
-    const sent = await api<{ readonly challengeId: string }>("POST", "/v1/auth/codes", { body: { phone: pending.phone } });
+    const sent = await api<{ readonly challengeId: string }>("POST", "/v1/auth/codes", { address: addressOf(request), body: { phone: pending.phone } });
     if (!sent.ok) return { error: problemMessage(sent.problem.code, lang) };
     return redirect(`/sign-in/code?back=${encodeURIComponent(back)}`, {
       headers: { "Set-Cookie": await keepPending(request, { challengeId: sent.value.challengeId, label: pending.label, phone: pending.phone }) },
@@ -41,9 +41,7 @@ export async function action({ request }: { request: Request }) {
   const proven = await api<{ readonly proof: string; readonly hasAccount: boolean }>(
     "POST",
     `/v1/auth/codes/${encodeURIComponent(pending.challengeId)}/verify`,
-    {
-      body: { code: String(form.get("code") ?? "").trim() },
-    },
+    { address: addressOf(request), body: { code: String(form.get("code") ?? "").trim() } },
   );
   if (!proven.ok)
     return { error: proven.problem.code === "CODE_WRONG" ? t.codeWrong(proven.problem.triesLeft ?? 0) : problemMessage(proven.problem.code, lang) };

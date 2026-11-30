@@ -199,6 +199,7 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     PIN_BLOCKED: "Your PIN is blocked after too many wrong tries. Contact support to unblock it.",
     NO_SESSION: "Sign in with your phone number and PIN to do this.",
     STEP_UP_NEEDED: "Enter your PIN to confirm this.",
+    TOO_MANY_REQUESTS: "Too many tries from here. Wait a few minutes, then try again.",
   },
   am: {
     POINTS_NOT_CONFIRMED: "ከመቀበልዎ በፊት እያንዳንዱን ዋና ነጥብ ያረጋግጡ።",
@@ -276,6 +277,7 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     PIN_BLOCKED: "በብዙ የተሳሳቱ ሙከራዎች ምክንያት ፒንዎ ታግዷል። ለማስከፈት ድጋፍ ሰጪን ያግኙ።",
     NO_SESSION: "ይህን ለማድረግ በስልክ ቁጥርዎና በፒንዎ ይግቡ።",
     STEP_UP_NEEDED: "ይህን ለማረጋገጥ ፒንዎን ያስገቡ።",
+    TOO_MANY_REQUESTS: "ከዚህ በጣም ብዙ ሙከራዎች ተደርገዋል። ጥቂት ደቂቃዎች ጠብቀው እንደገና ይሞክሩ።",
   },
 };
 

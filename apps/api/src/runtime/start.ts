@@ -1,6 +1,7 @@
 import { PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import { migrate } from "@escrow/ledger";
 import pg from "pg";
+import { pinsOnOtherKeys } from "../accounts/account-flow.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
@@ -79,6 +80,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     auth: either(testAuthenticator(), sessionAuthenticator(ctx)),
     testRoutes: sandbox.routes,
     onError: (error) => report.error("request", error),
+    trustProxy: config.trustProxy,
   });
   const url = await app.listen({ host: config.host, port: config.port });
 
@@ -93,6 +95,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     beforeRound: () => sandbox.pump(ctx),
   });
   report.info("listening", { url, mode: config.mode });
+  // While a previous accounts key is kept, say how many PINs still need it: it may be dropped only at zero.
+  if (config.accountsSecretPrevious !== null) report.info("pins_on_previous_key", { count: await pinsOnOtherKeys(ctx) });
 
   return {
     url,

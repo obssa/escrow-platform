@@ -30,7 +30,7 @@ export async function action({ request }: { request: Request }) {
   const pin = String(form.get("pin") ?? "");
   if (pending.hasAccount !== true && pin !== String(form.get("pinAgain") ?? "")) return { error: t.pinsDiffer, startAgain: false };
   if (!withinLimit("pin", addressOf(request), 30, 600_000)) return { error: t.tooFast, startAgain: false };
-  const signedIn = await api<SignedIn>("POST", "/v1/auth/pin", { body: { proof: pending.proof, pin } });
+  const signedIn = await api<SignedIn>("POST", "/v1/auth/pin", { address: addressOf(request), body: { proof: pending.proof, pin } });
   if (signedIn.ok) return signInAccount(request, signedIn.value, pending.label, safeBack(new URL(request.url).searchParams.get("back")));
   const problem = signedIn.problem;
   // The proof is used or too old: the person starts again from the number.

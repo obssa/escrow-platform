@@ -268,12 +268,21 @@ describe("signing in (test mode)", () => {
     const kind = `test-${Math.random()}`;
     const from = (forwarded?: string) => new Request("http://web/", { headers: forwarded === undefined ? {} : { "x-forwarded-for": forwarded } });
     expect(addressOf(from("203.0.113.9, 10.0.0.1"))).toBe("direct");
-    expect([addressOf(from("203.0.113.9, 10.0.0.1"), true), addressOf(from(), true), addressOf(from(" "), true)]).toEqual(["203.0.113.9", "direct", "direct"]);
+    // The proxy adds the address it saw at the end; what comes before, the client may have written.
+    expect([addressOf(from("6.6.6.6, 203.0.113.9"), true), addressOf(from(), true), addressOf(from(" "), true)]).toEqual(["203.0.113.9", "direct", "direct"]);
     // Addresses not seen for a day are forgotten once many are kept.
     for (let n = 0; n <= 10_000; n += 1) withinLimit(`many-${kind}`, `a${n}`, 1, 1_000, 0);
     expect(withinLimit(`many-${kind}`, "a0", 1, 1_000, 2 * 86_400_000)).toBe(true);
     expect([withinLimit(kind, "a", 2, 1_000, 0), withinLimit(kind, "a", 2, 1_000, 10), withinLimit(kind, "a", 2, 1_000, 20)]).toEqual([true, true, false]);
     expect([withinLimit(kind, "b", 2, 1_000, 20), withinLimit(kind, "a", 2, 1_000, 1_001)]).toEqual([true, true]);
+  });
+
+  it("signs the person out here when the API no longer knows their session, and comes back after signing in", async () => {
+    const { throwIfSignedOut } = await import("./session.server.js");
+    await expect(throwIfSignedOut(new Request("http://web/deals/d1"), { status: 404 })).resolves.toBeUndefined();
+    const thrown = await throwIfSignedOut(new Request("http://web/deals/d1"), { status: 401 }).catch((error: unknown) => error as Response);
+    expect((thrown as Response).headers.get("location")).toBe("/sign-in?back=%2Fdeals%2Fd1");
+    expect((thrown as Response).headers.get("set-cookie")).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/i);
   });
 
   it("accepts only plain names and follows only same-site paths", async () => {
@@ -353,6 +362,11 @@ describe("calls to the API", () => {
     expect(seen[1]?.init.headers).toEqual({ accept: "application/json", authorization: `Bearer ${"t".repeat(43)}` });
     await api("POST", "/v1/auth/codes", { body: { phone: "0911" } });
     expect(seen[2]?.init.headers).toEqual({ accept: "application/json", "content-type": "application/json" });
+    // The person's address goes along only when this server knows it.
+    await api("POST", "/v1/auth/codes", { body: { phone: "0911" }, address: "203.0.113.9" });
+    expect(seen[3]?.init.headers).toMatchObject({ "x-forwarded-for": "203.0.113.9" });
+    await api("POST", "/v1/auth/codes", { body: { phone: "0911" }, address: "direct" });
+    expect(seen[4]?.init.headers).not.toHaveProperty("x-forwarded-for");
   });
 
   it("passes on a refusal with its code, and copes with an answer it cannot read or no answer at all", async () => {
