@@ -415,11 +415,13 @@ async function flagPayout(ctx: ReleaseContext, payout: PayoutRow, code: string):
 
 /** The same, only when nothing else is marked on it: one reason is never written over another (review of #83). */
 async function flagIfClear(ctx: ReleaseContext, payout: PayoutRow, code: string): Promise<void> {
-  await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
-    const marked = await tx.query("UPDATE app.payouts SET attention = $2 WHERE id = $1 AND attention IS NULL RETURNING 1", [payout.id, code]);
-    if (marked.rows.length === 1) await publish(tx, ctx.mode, "payout.attention", { payoutId: payout.id, dealId: payout.deal_id, code });
-    return ok(null);
-  });
+  await transact(ctx.pool, async (tx): Promise<Result<null, never>> => ok(await markIfClear(tx, ctx.mode, payout, code)));
+}
+
+async function markIfClear(tx: Queryable, mode: ReleaseContext["mode"], payout: PayoutRow, code: string): Promise<null> {
+  const marked = await tx.query("UPDATE app.payouts SET attention = $2 WHERE id = $1 AND attention IS NULL RETURNING 1", [payout.id, code]);
+  if (marked.rows.length === 1) await publish(tx, mode, "payout.attention", { payoutId: payout.id, dealId: payout.deal_id, code });
+  return null;
 }
 
 /** Marks a payout as needing a person, once, and queues the message that tells them. Call it inside a transaction. */
@@ -743,9 +745,27 @@ export async function payeeHeldUntil(
  * numbers are personal data: docs/04, section 4). Bound to the reference, so it says nothing about any other attempt.
  */
 function destinationFingerprint(ctx: ReleaseContext, reference: string, destination: Destination): string {
+  // The account itself, not how its holder's name is written: a corrected name is the same account (review of #84).
+  const account: Json = { kind: destination.kind, institution: destination.institution, accountNumber: destination.accountNumber };
   return createHmac("sha256", ctx.secrets.handoverCode)
-    .update(`payout-destination:${reference}:${canonicalJson(destination as unknown as Json)}`)
+    .update(`payout-destination:${reference}:${canonicalJson(account)}`)
     .digest("hex");
+}
+
+/**
+ * The account to pay into is no longer the one this reference was first sent to (or the first send kept no
+ * fingerprint): nothing more goes out under it. As when the seller has no account, the provider is asked what became
+ * of the first request; if it was never made, its failure is booked, so a person can requeue the payout under a new
+ * reference to the account now (review of #84). Otherwise it stays sent, and settles as the provider answers.
+ */
+async function accountChanged(ctx: ReleaseContext, payout: PayoutRow): Promise<Sent> {
+  if (payout.unanswered_recent) return "held";
+  const known = await bounded(confirmTransfer(ctx.provider, "transfer", { reference: payout.reference, amount: birrAmount(payout.amount) }), PROVIDER_CALL_MS, {
+    outcome: "retry",
+    error: NO_ANSWER.error,
+  });
+  const neverMade = known.outcome === "failed" || (known.outcome === "retry" && known.error.code === "NOT_FOUND");
+  return neverMade && (await failPayout(ctx, payout, "DESTINATION_CHANGED", null, true)) ? "refused" : "held";
 }
 
 /**
@@ -802,50 +822,54 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   // The payout as it is under the lock: a person may have requeued it, with a new reference, since it was read.
   let locked = payout;
   const go = unwrap(
-    await transact(ctx.pool, async (tx): Promise<Result<Started | "paused" | "busy" | "held" | "changed" | "nothing_to_do" | "new_device", never>> => {
-      const current = await lockPayout(tx, ctx, payout);
-      locked = current;
-      const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused' FOR SHARE");
-      if ((paused.rows[0] as { is_on: boolean }).is_on) return ok("paused");
-      if (current.state !== "QUEUED" && current.state !== "APPROVED" && current.state !== "SUBMITTED") return ok("nothing_to_do");
-      // The provider says an earlier attempt was made: nothing more goes out until a person has reconciled it.
-      if (current.hold !== null) return ok("held");
-      // Requeued since it was read (perhaps with its account changed): try again with what is true now.
-      if (current.attempt !== payout.attempt || current.reference !== payout.reference) return ok("changed");
-      // Asked again under the payee's account lock, which trusting a device or adding a passkey also takes: one trusted
-      // since the first look is seen (review of #81).
-      if (UUID.test(payout.seller_id)) await tx.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR SHARE", [payout.seller_id]);
-      if ((await payeeHeldUntil(ctx, payout.seller_id, tx)).until > ctx.now()) return ok("new_device");
-      // Sent again under the same reference: only to the account it was first sent to (reviews of #81 and #83). If the
-      // account is no longer the same, or the first send kept no fingerprint, nothing more goes out under it: a person
-      // looks, while the provider is still asked what became of the first request.
-      const fingerprint = destinationFingerprint(ctx, current.reference, destination);
-      const sentBefore = await tx.query("SELECT destination_hash FROM app.transfer_attempts WHERE reference = $1", [current.reference]);
-      const before = sentBefore.rows[0] as { destination_hash: string | null } | undefined;
-      if (before !== undefined && before.destination_hash !== fingerprint) {
-        await needsAttention(tx, ctx.mode, current, before.destination_hash === null ? "DESTINATION_UNKNOWN" : "DESTINATION_CHANGED");
-        return ok("held");
-      }
-      if (!(await claimSend(tx, "payouts", current.id, sender))) return ok("busy");
-      if (current.state !== "SUBMITTED") {
-        const attempt = current.attempt + 1;
-        await movePayout(tx, ctx, current, "system", "", "submit");
-        await tx.query("UPDATE app.payouts SET attempt = $2 WHERE id = $1", [current.id, attempt]);
-        unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
-      }
-      // From here until the provider answers, the outcome of this request is unknown.
-      await recordAttempt(
-        tx,
-        "payout",
-        current.id,
-        current.reference,
-        current.state === "SUBMITTED" ? current.attempt : current.attempt + 1,
-        ctx.now(),
-        fingerprint,
-      );
-      return ok(await requestStarts(tx, "payouts", current.id));
-    }),
+    await transact(
+      ctx.pool,
+      async (tx): Promise<Result<Started | "paused" | "busy" | "held" | "changed" | "nothing_to_do" | "new_device" | "account_changed", never>> => {
+        const current = await lockPayout(tx, ctx, payout);
+        locked = current;
+        const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused' FOR SHARE");
+        if ((paused.rows[0] as { is_on: boolean }).is_on) return ok("paused");
+        if (current.state !== "QUEUED" && current.state !== "APPROVED" && current.state !== "SUBMITTED") return ok("nothing_to_do");
+        // The provider says an earlier attempt was made: nothing more goes out until a person has reconciled it.
+        if (current.hold !== null) return ok("held");
+        // Requeued since it was read (perhaps with its account changed): try again with what is true now.
+        if (current.attempt !== payout.attempt || current.reference !== payout.reference) return ok("changed");
+        // Asked again under the payee's account lock, which trusting a device or adding a passkey also takes: one trusted
+        // since the first look is seen (review of #81).
+        if (UUID.test(payout.seller_id)) await tx.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR SHARE", [payout.seller_id]);
+        if ((await payeeHeldUntil(ctx, payout.seller_id, tx)).until > ctx.now()) return ok("new_device");
+        // Sent again under the same reference: only to the account it was first sent to (reviews of #81 and #83). If the
+        // account is no longer the same, or the first send kept no fingerprint, nothing more goes out under it: a person
+        // looks, while the provider is still asked what became of the first request.
+        const fingerprint = destinationFingerprint(ctx, current.reference, destination);
+        const sentBefore = await tx.query("SELECT destination_hash FROM app.transfer_attempts WHERE reference = $1", [current.reference]);
+        const before = sentBefore.rows[0] as { destination_hash: string | null } | undefined;
+        if (before !== undefined && before.destination_hash !== fingerprint) {
+          await markIfClear(tx, ctx.mode, current, before.destination_hash === null ? "DESTINATION_UNKNOWN" : "DESTINATION_CHANGED");
+          return ok("account_changed");
+        }
+        if (!(await claimSend(tx, "payouts", current.id, sender))) return ok("busy");
+        if (current.state !== "SUBMITTED") {
+          const attempt = current.attempt + 1;
+          await movePayout(tx, ctx, current, "system", "", "submit");
+          await tx.query("UPDATE app.payouts SET attempt = $2 WHERE id = $1", [current.id, attempt]);
+          unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
+        }
+        // From here until the provider answers, the outcome of this request is unknown.
+        await recordAttempt(
+          tx,
+          "payout",
+          current.id,
+          current.reference,
+          current.state === "SUBMITTED" ? current.attempt : current.attempt + 1,
+          ctx.now(),
+          fingerprint,
+        );
+        return ok(await requestStarts(tx, "payouts", current.id));
+      },
+    ),
   );
+  if (go === "account_changed") return accountChanged(ctx, payout);
   if (typeof go === "string") return go;
 
   // 2. Ask the provider to make the transfer. Not in a transaction. The claim is given up however this ends.
