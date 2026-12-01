@@ -10,4 +10,5 @@ export default [
   route("sign-in/passkey", "routes/sign-in.passkey.tsx"),
   route("enrol", "routes/enrol.tsx"),
   route("sign-out", "routes/sign-out.tsx"),
+  route("confirm", "routes/confirm.tsx"),
 ] satisfies RouteConfig;

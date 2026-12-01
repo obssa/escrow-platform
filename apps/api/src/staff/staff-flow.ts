@@ -3,6 +3,7 @@ import { err, ok, type Result } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import {
   type AuthenticationResponseJSON,
+  type AuthenticatorTransport,
   generateAuthenticationOptions,
   generateRegistrationOptions,
   type PublicKeyCredentialCreationOptionsJSON,
@@ -23,11 +24,11 @@ import { transact } from "../platform/db.js";
  * in all. The site for staff passkeys is the back office's own host.
  */
 
-export const STAFF_LIMITS = { inviteHours: 24, changeHours: 72, challengeMinutes: 5, sessionIdleMinutes: 30, sessionMaxHours: 8 } as const;
+export const STAFF_LIMITS = { inviteHours: 24, changeHours: 72, challengeMinutes: 5, sessionIdleMinutes: 30, sessionMaxHours: 8, stepUpMinutes: 5 } as const;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-type StaffEvent = "invited" | "enrolled" | "signed_in" | "signed_out" | "passkey_refused" | "passkey_replaced" | "code_wrong" | "invite_revoked";
+type StaffEvent = "invited" | "enrolled" | "signed_in" | "signed_out" | "passkey_refused" | "passkey_replaced" | "code_wrong" | "invite_revoked" | "stepped_up";
 
 /** Wrong confirmation codes a link takes before it is revoked. */
 export const CODE_TRIES = 5;
@@ -171,7 +172,7 @@ async function invitePending(ctx: AccountContext, inviteToken: string): Promise<
   return found.rows.length > 0;
 }
 
-async function newChallenge(ctx: AccountContext, purpose: "enrol" | "sign_in", staffId: string | null, challenge: string): Promise<string> {
+async function newChallenge(ctx: AccountContext, purpose: "enrol" | "sign_in" | "step_up", staffId: string | null, challenge: string): Promise<string> {
   const now = ctx.now();
   const made = await ctx.pool.query(
     `INSERT INTO app.staff_challenges (mode, purpose, staff_id, challenge, expires_at, created_at) VALUES ($1, $2, $3, $4, ${TS(5)}, ${TS(6)}) RETURNING id`,
@@ -184,7 +185,7 @@ async function takeChallenge(
   tx: Queryable,
   ctx: AccountContext,
   challengeId: string,
-  purpose: "enrol" | "sign_in",
+  purpose: "enrol" | "sign_in" | "step_up",
   staffId: string | null,
 ): Promise<string | null> {
   if (!UUID.test(challengeId)) return null;
@@ -425,20 +426,117 @@ export async function staffSignIn(
 export async function staffSessionFor(
   ctx: AccountContext,
   bearer: string,
-): Promise<{ readonly staffId: string; readonly name: string; readonly role: StaffRole; readonly sessionId: string } | null> {
+): Promise<{
+  readonly staffId: string;
+  readonly name: string;
+  readonly role: StaffRole;
+  readonly sessionId: string;
+  /** When they last confirmed with their passkey in this session, or null. */
+  readonly steppedUpAt: number | null;
+} | null> {
   if (bearer.length < 20 || bearer.length > 100) return null;
   const now = ctx.now();
   const found = await ctx.pool.query(
-    `SELECT x.id, x.staff_id, s.name, s.role, ${MS("x.last_used_at")} AS last_used_at
+    `SELECT x.id, x.staff_id, s.name, s.role, ${MS("x.last_used_at")} AS last_used_at, ${MS("x.stepped_up_at")} AS stepped_up_at
        FROM app.staff_sessions x JOIN app.staff s ON s.id = x.staff_id JOIN app.staff_passkeys p ON p.id = x.passkey_id
       WHERE x.token_hash = $1 AND s.mode = $2 AND x.ended_at IS NULL AND s.disabled_at IS NULL AND p.removed_at IS NULL
         AND x.last_used_at > ${TS(3)} AND x.created_at > ${TS(4)}`,
     [sha256(bearer), ctx.mode, now - STAFF_LIMITS.sessionIdleMinutes * MINUTE, now - STAFF_LIMITS.sessionMaxHours * HOUR],
   );
-  const row = found.rows[0] as { id: string; staff_id: string; name: string; role: StaffRole; last_used_at: string } | undefined;
+  const row = found.rows[0] as { id: string; staff_id: string; name: string; role: StaffRole; last_used_at: string; stepped_up_at: string | null } | undefined;
   if (row === undefined) return null;
   if (now - Number(row.last_used_at) > MINUTE) await ctx.pool.query(`UPDATE app.staff_sessions SET last_used_at = ${TS(2)} WHERE id = $1`, [row.id, now]);
-  return { staffId: row.staff_id, name: row.name, role: row.role, sessionId: row.id };
+  return {
+    staffId: row.staff_id,
+    name: row.name,
+    role: row.role,
+    sessionId: row.id,
+    steppedUpAt: row.stepped_up_at === null ? null : Number(row.stepped_up_at),
+  };
+}
+
+/* ---- Confirming with the passkey again (step-up) ---- */
+
+/** Whether a staff session confirmed with its passkey recently enough for an action that asks for it. */
+export function staffSteppedUp(ctx: Pick<AccountContext, "now">, steppedUpAt: number | null): boolean {
+  return steppedUpAt !== null && ctx.now() - steppedUpAt <= STAFF_LIMITS.stepUpMinutes * MINUTE;
+}
+
+/** A challenge for a signed-in staff member to confirm with one of their own passkeys. */
+export async function staffStepUpOptions(
+  ctx: AccountContext,
+  staffId: string,
+): Promise<{ readonly challengeId: string; readonly options: PublicKeyCredentialRequestOptionsJSON }> {
+  const theirs = await ctx.pool.query("SELECT credential_id, transports FROM app.staff_passkeys WHERE staff_id = $1 AND removed_at IS NULL", [staffId]);
+  const options = await generateAuthenticationOptions({
+    rpID: ctx.staffPasskeys.rpID,
+    userVerification: "required",
+    allowCredentials: (theirs.rows as { credential_id: string; transports: string[] }[]).map((row) => ({
+      id: row.credential_id,
+      transports: row.transports as AuthenticatorTransport[],
+    })),
+  });
+  return { challengeId: await newChallenge(ctx, "step_up", staffId, options.challenge), options };
+}
+
+export type StaffStepUpError = { readonly code: "CHALLENGE_EXPIRED" } | { readonly code: "PASSKEY_REFUSED" } | { readonly code: "NO_SESSION" };
+
+/**
+ * A staff member confirms with one of their own passkeys, in the session they are signed in with: actions that move
+ * money or change the team are allowed for the next five minutes (security review, 1 Dec 2026).
+ */
+export async function staffStepUp(
+  ctx: AccountContext,
+  staff: { readonly staffId: string; readonly sessionId: string },
+  input: { readonly challengeId: string; readonly response: AuthenticationResponseJSON },
+): Promise<Result<{ readonly steppedUpUntil: number }, StaffStepUpError>> {
+  const outcome = await transact(ctx.pool, async (tx): Promise<Result<{ readonly steppedUpUntil: number } | StaffStepUpError, never>> => {
+    await shortLocks(tx);
+    const challenge = await takeChallenge(tx, ctx, input.challengeId, "step_up", staff.staffId);
+    if (challenge === null) return ok({ code: "CHALLENGE_EXPIRED" });
+    if (!(await lockStaff(tx, staff.staffId))) return ok({ code: "NO_SESSION" });
+    // Only their own passkey, not removed.
+    const found = await tx.query(
+      `SELECT id, public_key, counter::text AS counter, transports FROM app.staff_passkeys
+        WHERE credential_id = $1 AND staff_id = $2 AND removed_at IS NULL FOR UPDATE`,
+      [String(input.response.id ?? ""), staff.staffId],
+    );
+    const passkey = found.rows[0] as { id: string; public_key: Buffer; counter: string; transports: string[] } | undefined;
+    const checked =
+      passkey === undefined
+        ? null
+        : await verifyAuthenticationResponse({
+            response: input.response,
+            expectedChallenge: challenge,
+            expectedOrigin: ctx.staffPasskeys.origin,
+            expectedRPID: ctx.staffPasskeys.rpID,
+            credential: {
+              id: String(input.response.id),
+              publicKey: new Uint8Array(passkey.public_key),
+              counter: Number(passkey.counter),
+              transports: passkey.transports as AuthenticatorTransport[],
+            },
+            requireUserVerification: true,
+          }).catch(() => null);
+    if (passkey === undefined || checked === null || !checked.verified) {
+      await record(tx, ctx, staff.staffId, "passkey_refused");
+      return ok({ code: "PASSKEY_REFUSED" });
+    }
+    await tx.query(`UPDATE app.staff_passkeys SET counter = $2, last_used_at = ${TS(3)} WHERE id = $1`, [
+      passkey.id,
+      checked.authenticationInfo.newCounter,
+      ctx.now(),
+    ]);
+    const marked = await tx.query(`UPDATE app.staff_sessions SET stepped_up_at = ${TS(3)} WHERE id = $1 AND staff_id = $2 AND ended_at IS NULL RETURNING 1`, [
+      staff.sessionId,
+      staff.staffId,
+      ctx.now(),
+    ]);
+    if (marked.rows.length === 0) return ok({ code: "NO_SESSION" });
+    await record(tx, ctx, staff.staffId, "stepped_up");
+    return ok({ steppedUpUntil: ctx.now() + STAFF_LIMITS.stepUpMinutes * MINUTE });
+  });
+  return settled<{ readonly steppedUpUntil: number }, StaffStepUpError>(outcome);
 }
 
 export async function staffSignOut(ctx: AccountContext, staff: { readonly staffId: string; readonly sessionId: string }): Promise<void> {

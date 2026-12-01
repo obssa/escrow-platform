@@ -31,6 +31,26 @@ export function bearerOf(staff: StaffSession): string | null {
   return tokens.get(staff) ?? null;
 }
 
+/** The page a staff member was on when their session was looked up: where to come back to after confirming. */
+const pages = new WeakMap<StaffSession, string>();
+
+export function pageOf(staff: StaffSession): string | null {
+  return pages.get(staff) ?? null;
+}
+
+/**
+ * The page a request was for, as the staff member sees it: React Router asks for a page's data at "<page>.data" (the
+ * root's at "/_root.data"), with its own query parameters, during navigation in the browser.
+ */
+export function pageAddress(requestUrl: string): string {
+  const url = new URL(requestUrl);
+  let path = url.pathname.endsWith(".data") ? url.pathname.slice(0, -".data".length) : url.pathname;
+  if (path === "/_root" || path === "") path = "/";
+  for (const own of ["_routes", "index"]) url.searchParams.delete(own);
+  const search = url.searchParams.toString();
+  return `${path}${search === "" ? "" : `?${search}`}`;
+}
+
 function sessions() {
   const settings = config();
   storage ??= createCookieSessionStorage<Data>({
@@ -86,7 +106,10 @@ async function lookUp(request: Request): Promise<StaffSession | null> {
 
 export async function requireStaff(request: Request): Promise<StaffSession> {
   const staff = await currentStaff(request);
-  if (staff !== null) return staff;
+  if (staff !== null) {
+    pages.set(staff, pageAddress(request.url));
+    return staff;
+  }
   throw redirect(`/sign-in?back=${encodeURIComponent(new URL(request.url).pathname)}`);
 }
 

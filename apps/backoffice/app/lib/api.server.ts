@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
+import { redirect } from "react-router";
 import { config } from "./config.server.js";
-import { bearerOf, type StaffSession } from "./session.server.js";
+import { bearerOf, pageOf, type StaffSession } from "./session.server.js";
 
 /** Calls to the escrow API as a staff member. The back office is a client like any other: no shortcut into the database. */
 
@@ -52,6 +53,8 @@ export async function api<T>(
   if (response.ok) return { ok: true, value: body as T };
   if (typeof body === "object" && body !== null && "code" in body && "title" in body) {
     const { code, title } = body as { code: string; title: string };
+    // An action that moves money asks the staff member to confirm with their passkey first: to that page, and back.
+    if (code === "STAFF_STEP_UP_NEEDED" && staff !== null) throw redirect(`/confirm?back=${encodeURIComponent(pageOf(staff) ?? "/")}`);
     return { ok: false, problem: { status: response.status, code, title } };
   }
   return { ok: false, problem: { status: response.status, code: "UNEXPECTED", title: "Something went wrong. Try again." } };
