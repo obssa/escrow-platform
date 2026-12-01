@@ -120,6 +120,33 @@ describe("transactions", () => {
     await expect(transact(broken, () => Promise.resolve(ok(1)))).rejects.toThrow("connection lost");
     expect(released).toBe(1);
   });
+
+  it("passes on the server's own error as it is, and replaces only a bare one with the server's first reason", async () => {
+    let listener: ((error: Error) => void) | undefined;
+    const ended = (thrown: Error): Pool => ({
+      query: () => Promise.reject(new Error("unused")),
+      connect: () =>
+        Promise.resolve({
+          query: (sql: string) => {
+            if (sql.startsWith("BEGIN")) return Promise.resolve({ rows: [], rowCount: 0 });
+            listener?.(new Error("terminating connection due to administrator command"));
+            listener?.(new Error("Connection terminated unexpectedly"));
+            return Promise.reject(thrown);
+          },
+          release: () => undefined,
+          on: (_event: "error", on: (error: Error) => void) => {
+            listener = on;
+          },
+          removeListener: () => undefined,
+        }),
+    });
+    const coded = Object.assign(new Error("terminating connection due to administrator command"), { code: "57P01" });
+    await expect(transact(ended(coded), async (tx) => ok(await tx.query("SELECT 1")))).rejects.toBe(coded);
+    const bare = new Error("Client has encountered a connection error and is not queryable");
+    await expect(transact(ended(bare), async (tx) => ok(await tx.query("SELECT 1")))).rejects.toThrow(
+      "the database ended the session: terminating connection due to administrator command",
+    );
+  });
 });
 
 describe("idempotency keys", () => {

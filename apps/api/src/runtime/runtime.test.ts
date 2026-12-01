@@ -114,12 +114,17 @@ describe("configuration", () => {
       ACCOUNTS_SECRET_PREVIOUS: `${secret}-ap`,
       PAYOUT_FINGERPRINT_SECRET: `${secret}-p`,
       PAYOUT_FINGERPRINT_SECRET_PREVIOUS: `${secret}-pp`,
+      API_CLIENT_SECRET: `${secret}-web`,
     };
     expect(problems({ DATABASE_URL: url, ...keys })).toEqual([]);
     const names = Object.keys(keys) as (keyof typeof keys)[];
     for (const [i, later] of names.entries())
       for (const earlier of names.slice(0, i))
         expect(problems({ DATABASE_URL: url, ...keys, [later]: keys[earlier] }), `${later} = ${earlier}`).toEqual([`${later}: must differ from ${earlier}`]);
+    // The back office's secret is compared too.
+    expect(problems({ DATABASE_URL: url, ...keys, STAFF_CLIENT_SECRET: keys.ACCOUNTS_SECRET })).toEqual([
+      "STAFF_CLIENT_SECRET: must differ from ACCOUNTS_SECRET",
+    ]);
     // Passkeys belong to a host name over https (http only for localhost), never an IP address.
     for (const bad of ["http://app.example.et", "https://127.0.0.1", "http://127.0.0.1:5173", "https://app.example.et/path"])
       expect(
@@ -140,13 +145,13 @@ describe("configuration", () => {
     // The back office's secret: long, and never the one the public web app holds; staff and customer passkeys apart.
     const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: accounts, PAYOUT_FINGERPRINT_SECRET: payout };
     expect(problems({ ...base, STAFF_CLIENT_SECRET: "short" })[0]).toContain("STAFF_CLIENT_SECRET");
-    expect(problems({ ...base, STAFF_CLIENT_SECRET: "s".repeat(32), API_CLIENT_SECRET: "s".repeat(32) })).toEqual([
+    expect(problems({ ...base, STAFF_CLIENT_SECRET: "x".repeat(32), API_CLIENT_SECRET: "x".repeat(32) })).toEqual([
       "STAFF_CLIENT_SECRET: must differ from API_CLIENT_SECRET, which the public web app holds",
     ]);
     expect(problems({ ...base, PASSKEY_ORIGIN: "https://app.example.et", STAFF_PASSKEY_ORIGIN: "https://app.example.et" })).toEqual([
       "STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN",
     ]);
-    expect(problems({ ...base, STAFF_CLIENT_SECRET: "s".repeat(32), API_CLIENT_SECRET: "w".repeat(32) })).toEqual([]);
+    expect(problems({ ...base, STAFF_CLIENT_SECRET: "x".repeat(32), API_CLIENT_SECRET: "w".repeat(32) })).toEqual([]);
     expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: "short", PAYOUT_FINGERPRINT_SECRET: payout })).toEqual([
       "ACCOUNTS_SECRET: must be at least 32 characters",
     ]);

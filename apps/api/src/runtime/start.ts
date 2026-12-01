@@ -108,18 +108,19 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     beforeRound: () => sandbox.pump(ctx),
   });
   report.info("listening", { url, mode: config.mode });
-  // While a previous accounts key is kept, say how many PINs still need it: it may be dropped only at zero.
-  if (config.accountsSecretPrevious !== null)
-    // Only reports: the service is already running, and stays so, whichever fails.
-    for (const [name, count] of [
-      ["pins_on_previous_key", () => pinsOnOtherKeys(ctx)],
-      ["staff_links_on_previous_key", () => linksOnOtherKeys(ctx)],
-    ] as const)
-      try {
-        report.info(name, { count: await count() });
-      } catch (error) {
-        report.error(name, error);
-      }
+  // Say how many PINs and staff links were made with another accounts key, while a previous key is kept or whenever
+  // there are any: the previous key may be dropped only at zero, and without it they no longer work (review of #99).
+  // Only reports: the service is already running, and stays so, whichever fails.
+  for (const [name, count] of [
+    ["pins_on_previous_key", () => pinsOnOtherKeys(ctx)],
+    ["staff_links_on_previous_key", () => linksOnOtherKeys(ctx)],
+  ] as const)
+    try {
+      const n = await count();
+      if (n > 0 || config.accountsSecretPrevious !== null) report.info(name, { count: n });
+    } catch (error) {
+      report.error(name, error);
+    }
   // Say how many payouts not yet paid were first sent under another payout fingerprint key, while a previous key is
   // kept or whenever there are any: the previous key may be dropped only at zero, and without it they go to a person.
   try {
