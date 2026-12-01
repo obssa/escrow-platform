@@ -1,9 +1,8 @@
 import { type DealState, dealMachine, decideMutualCancel, err, ok, type Result, ruleSetVersion, type Side, transition, unwrap } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
-import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealRow, type DealView, recordDecision, recordEvent, TS, UUID, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealRow, type DealView, recordDecision, recordEvent, scopeOf, TS, transactAs, UUID, view } from "./agreement-flow.js";
 import type { FundingContext } from "./funding-flow.js";
 import { heldMoneyOf, refundHolding } from "./holding-refund.js";
 
@@ -21,6 +20,8 @@ import { heldMoneyOf, refundHolding } from "./holding-refund.js";
 export type CancelRequestError =
   | IdempotencyError
   | { readonly code: "NOT_FOUND" }
+  /** Acting for an organisation, without a role that allows this. */
+  | { readonly code: "FORBIDDEN" }
   | { readonly code: "RULES_UNAVAILABLE" }
   | { readonly code: "WRONG_STATE"; readonly state: DealState }
   /** The other side has already asked: answer their request instead. */
@@ -55,8 +56,8 @@ export function askToCancel(
   actor: Actor,
   input: { readonly idempotencyKey: string; readonly dealId: string },
 ): Promise<Result<Answer<DealView>, CancelRequestError>> {
-  const id = { scope: `${actor.userId} deals.cancel_request`, key: input.idempotencyKey, request: { dealId: input.dealId } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} deals.cancel_request`, key: input.idempotencyKey, request: { dealId: input.dealId } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, CancelRequestError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });
@@ -87,8 +88,8 @@ export function withdrawCancelRequest(
   actor: Actor,
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly requestId: string },
 ): Promise<Result<Answer<DealView>, CancelRequestError>> {
-  const id = { scope: `${actor.userId} deals.cancel_withdraw`, key: input.idempotencyKey, request: { dealId: input.dealId, requestId: input.requestId } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} deals.cancel_withdraw`, key: input.idempotencyKey, request: { dealId: input.dealId, requestId: input.requestId } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, CancelRequestError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });
@@ -114,11 +115,11 @@ export function answerCancelRequest(
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly requestId: string; readonly agree: boolean },
 ): Promise<Result<Answer<DealView>, CancelRequestError>> {
   const id = {
-    scope: `${actor.userId} deals.cancel_answer`,
+    scope: `${scopeOf(actor)} deals.cancel_answer`,
     key: input.idempotencyKey,
     request: { dealId: input.dealId, requestId: input.requestId, agree: input.agree },
   };
-  return transact(ctx.pool, (tx) =>
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, CancelRequestError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });

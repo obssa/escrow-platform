@@ -108,7 +108,7 @@ const TENANT = /^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /**
  * Runs `work` in one transaction that acts for one organisation (ADR 0006, section 2): its own tables show only that
- * organisation's rows. Every organisation route uses this, never `transact` alone.
+ * organisation's rows, and deals only its deals (migration 0053). Every organisation route uses this, never `transact` alone.
  */
 export function transactFor<T, E>(pool: Pool, tenant: string, work: (tx: Queryable) => Promise<Result<T, E>>, attempts = 3): Promise<Result<T, E>> {
   if (!TENANT.test(tenant)) throw new Error("a tenant is an organisation's id or *");

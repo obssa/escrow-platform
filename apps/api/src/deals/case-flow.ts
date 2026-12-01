@@ -21,7 +21,7 @@ import { closeWorkFor } from "../backoffice/work.js";
 import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealView, loadDeal, MS, recordDecision, TS, UUID, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealView, loadDeal, MS, recordDecision, scopeOf, TS, transactAs, UUID, view } from "./agreement-flow.js";
 import { type DisputeSubject, type DisputeTerm, recordDisputeEvent } from "./dispute-flow.js";
 import { settleFrozenMoney } from "./dispute-settle.js";
 import type { ReleaseContext } from "./release-flow.js";
@@ -244,6 +244,8 @@ export async function moveDueDisputes(
 export type AppealError =
   | IdempotencyError
   | { readonly code: "NOT_FOUND" }
+  /** Acting for an organisation, without a role that allows this. */
+  | { readonly code: "FORBIDDEN" }
   | { readonly code: "RULES_UNAVAILABLE" }
   | { readonly code: "NO_DECISION_TO_APPEAL" }
   | { readonly code: AppealReason };
@@ -255,8 +257,8 @@ export function appealDispute(
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly statement: string },
 ): Promise<Result<Answer<DealView>, AppealError>> {
   const statement = input.statement.trim();
-  const id = { scope: `${actor.userId} disputes.appeal`, key: input.idempotencyKey, request: { dealId: input.dealId, statement } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} disputes.appeal`, key: input.idempotencyKey, request: { dealId: input.dealId, statement } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, AppealError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });

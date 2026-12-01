@@ -1170,3 +1170,29 @@ describe("review of #76: the back office's secret names addresses only on staff 
     resetAddressLimits();
   });
 });
+
+describe("acting for an organisation (R3 step 3; docs/adr/0006-organisations-and-payment-links.md)", () => {
+  it("lets a member act for it on the routes that allow it, within their role, and refuses the header anywhere else", async () => {
+    const owner = kit.person();
+    const org = (await call("POST", "/v1/orgs", { user: owner, key: key(), body: { name: "Header Trading PLC" } })).body.id as string;
+    kit.levels.set(org, "L2");
+    const as = (user: string) => ({ user, headers: { "x-escrow-organisation": org } });
+    const sold = await call("POST", "/v1/deals", { ...as(owner), key: key(), body: { side: "seller", counterpartyId: kit.person(), terms: terms() } });
+    expect(sold.status).toBe(201);
+    const dealId = sold.body.id as string;
+    expect((await call("GET", `/v1/deals/${dealId}`, as(owner))).status).toBe(200);
+    // The owner alone, not acting for it, is no party to its deal.
+    expect((await call("GET", `/v1/deals/${dealId}`, { user: owner })).body.code).toBe("NOT_FOUND");
+    // Someone not in it, or a route that is not for organisations: refused.
+    expect((await call("GET", `/v1/deals/${dealId}`, as(kit.person()))).body.code).toBe("FORBIDDEN");
+    expect((await call("POST", `/v1/deals/${dealId}/payments`, { ...as(owner), key: key() })).body.code).toBe("NOT_FOR_ORGANISATIONS");
+    expect((await call("GET", "/v1/orgs", as(owner))).body.code).toBe("NOT_FOR_ORGANISATIONS");
+    // A viewer reads its deals but does not act in them.
+    const invited = await call("POST", `/v1/orgs/${org}/invites`, { user: owner, key: key(), body: { role: "viewer" } });
+    const viewer = kit.person();
+    expect((await call("POST", "/v1/orgs/join", { user: viewer, key: key(), body: { invite: invited.body.invite } })).status).toBe(200);
+    expect((await call("GET", `/v1/deals/${dealId}`, as(viewer))).status).toBe(200);
+    const refused = await call("POST", `/v1/deals/${dealId}/key-points/${KEY_POINTS[0]}/confirm`, { ...as(viewer), key: key(), body: { version: 1 } });
+    expect([refused.status, refused.body.code]).toEqual([403, "FORBIDDEN"]);
+  });
+});

@@ -3,7 +3,8 @@ import type { Queryable } from "@escrow/ledger";
 
 /**
  * The payout waiting period after a new device (docs/04, threat 3; docs/adr/0005-sign-in.md): no payout is sent to
- * someone for the rule's hours after a device was trusted on their account or a passkey added to it. Kept on its own,
+ * someone for the rule's hours after a device was trusted on their account or a passkey added to it. For an
+ * organisation, after that happened to any owner or finance member, or someone became one. Kept on its own,
  * so the payout code and the deal page ask the same question.
  */
 
@@ -33,12 +34,20 @@ export async function payeeHeldUntil(
   db: Queryable = ctx.pool,
 ): Promise<{ readonly until: number; readonly reason: HeldReason | null }> {
   if (!ACCOUNT_ID.test(payeeId)) return ctx.mode === "live" ? { until: Number.MAX_SAFE_INTEGER, reason: "PAYEE_NOT_ACCOUNT" } : { until: 0, reason: null };
-  const found = await db.query(
-    `SELECT (extract(epoch FROM greatest(
+  // An organisation is held after a change among the people who may change where it is paid (ADR 0006, section 1).
+  const organisation = await db.query(
+    "SELECT app.is_organisation($1, $2) AS yes, (extract(epoch FROM app.organisation_payout_changed_at($1::uuid)) * 1000)::bigint::text AS at",
+    [payeeId, ctx.mode],
+  );
+  const asOrganisation = organisation.rows[0] as { yes: boolean; at: string | null };
+  const found = asOrganisation.yes
+    ? { rows: [{ at: asOrganisation.at }] }
+    : await db.query(
+        `SELECT (extract(epoch FROM greatest(
         (SELECT max(trusted_at) FROM app.devices WHERE account_id = $1),
         (SELECT max(created_at) FROM app.passkeys WHERE account_id = $1))) * 1000)::bigint::text AS at`,
-    [payeeId],
-  );
+        [payeeId],
+      );
   const at = (found.rows[0] as { at: string | null }).at;
   if (at === null) return { until: 0, reason: null };
   const rules = ruleSetAt(ctx.ruleSets, ctx.now(), ctx.mode);

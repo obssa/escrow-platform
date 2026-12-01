@@ -11,10 +11,9 @@ import {
   transition,
   unwrap,
 } from "@escrow/domain";
-import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealView, loadDeal, recordDecision, recordEvent, TS, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealView, loadDeal, partyOf, recordDecision, recordEvent, scopeOf, TS, transactAs, view } from "./agreement-flow.js";
 import { LATE_PAYMENT_WATCH_MS } from "./expiry-flow.js";
 import { type FundingContext, type Settled, settlePayment } from "./funding-flow.js";
 
@@ -31,6 +30,8 @@ import { type FundingContext, type Settled, settlePayment } from "./funding-flow
 export type CancelError =
   | IdempotencyError
   | { readonly code: "NOT_FOUND" }
+  /** Acting for an organisation, without a role that allows this. */
+  | { readonly code: "FORBIDDEN" }
   | { readonly code: "RULES_UNAVAILABLE" }
   /** NEEDS_BOTH_SIDES, NOT_CANCELLABLE or PROVIDER_UNANSWERED: see decideCancel. */
   | { readonly code: CancelReason }
@@ -55,7 +56,7 @@ export async function cancelDeal(
   const outcomes: Settled[] = [];
   const asked = new Set<string>();
   const read = await loadDeal(ctx.pool, ctx, input.dealId, false);
-  if (read !== null && read.state === "AGREED" && (read.buyer_id === actor.userId || read.seller_id === actor.userId)) {
+  if (read !== null && read.state === "AGREED" && (read.buyer_id === partyOf(actor) || read.seller_id === partyOf(actor))) {
     const open = await ctx.pool.query("SELECT id FROM app.payments WHERE deal_id = $1 AND state IN ('CREATED', 'PENDING') ORDER BY id", [read.id]);
     for (const row of open.rows as { id: string }[]) {
       outcomes.push(await settlePayment(ctx, row.id));
@@ -64,8 +65,8 @@ export async function cancelDeal(
   }
 
   // 2. Decide, and act, under the deal's lock. A payment recorded meanwhile has made the deal active: seen here.
-  const id = { scope: `${actor.userId} deals.cancel`, key: input.idempotencyKey, request: { dealId: input.dealId } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} deals.cancel`, key: input.idempotencyKey, request: { dealId: input.dealId } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, CancelError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });

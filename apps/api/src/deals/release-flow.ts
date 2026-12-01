@@ -32,7 +32,7 @@ import { closeWorkFor } from "../backoffice/work.js";
 import { transact } from "../platform/db.js";
 import { type Answer, canonicalJson, type IdempotencyError, idempotent, type Json, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealRow, type DealView, loadDeal, MS, recordEvent, TS, UUID, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealRow, type DealView, loadDeal, MS, recordEvent, scopeOf, TS, transactAs, UUID, view } from "./agreement-flow.js";
 import { type HeldReason, payeeHeldUntil } from "./payee-hold.js";
 
 export { type HeldReason, payeeHeldUntil };
@@ -83,6 +83,8 @@ export interface ReleaseContext extends FundingContext {
 export type ReleaseError =
   | IdempotencyError
   | { readonly code: "NOT_FOUND" }
+  /** Acting for an organisation, without a role that allows this. */
+  | { readonly code: "FORBIDDEN" }
   | { readonly code: "ONLY_THE_SELLER_DELIVERS" }
   /** An in-person deal is delivered by the buyer's handover code. */
   | { readonly code: "USE_THE_HANDOVER_CODE" }
@@ -147,8 +149,8 @@ export function markDelivered(
   actor: Actor,
   input: { readonly idempotencyKey: string; readonly dealId: string },
 ): Promise<Result<Answer<DealView>, ReleaseError>> {
-  const id = { scope: `${actor.userId} deals.deliver`, key: input.idempotencyKey, request: { dealId: input.dealId } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} deals.deliver`, key: input.idempotencyKey, request: { dealId: input.dealId } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, ReleaseError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });
@@ -183,8 +185,8 @@ export function acceptDelivery(
   actor: Actor,
   input: { readonly idempotencyKey: string; readonly dealId: string },
 ): Promise<Result<Answer<DealView>, ReleaseError>> {
-  const id = { scope: `${actor.userId} deals.accept_delivery`, key: input.idempotencyKey, request: { dealId: input.dealId } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} deals.accept_delivery`, key: input.idempotencyKey, request: { dealId: input.dealId } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, ReleaseError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });

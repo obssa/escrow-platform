@@ -13,10 +13,9 @@ import {
   zero,
 } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
-import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealView, MS, recordDecision, TS, UUID, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealView, MS, recordDecision, scopeOf, TS, transactAs, UUID, view } from "./agreement-flow.js";
 import { recordDisputeEvent } from "./dispute-flow.js";
 import { settleFrozenMoney } from "./dispute-settle.js";
 import { heldMoneyOf } from "./holding-refund.js";
@@ -36,6 +35,8 @@ import type { ReleaseContext } from "./release-flow.js";
 export type OfferError =
   | IdempotencyError
   | { readonly code: "NOT_FOUND" }
+  /** Acting for an organisation, without a role that allows this. */
+  | { readonly code: "FORBIDDEN" }
   | { readonly code: "RULES_UNAVAILABLE" }
   /** The deal has no dispute in its time to agree. */
   | { readonly code: "NO_DISPUTE_TO_SETTLE" }
@@ -85,8 +86,8 @@ export function makeOffer(
   actor: Actor,
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly kind: OfferKind },
 ): Promise<Result<Answer<DealView>, OfferError>> {
-  const id = { scope: `${actor.userId} disputes.offer`, key: input.idempotencyKey, request: { dealId: input.dealId, kind: input.kind } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} disputes.offer`, key: input.idempotencyKey, request: { dealId: input.dealId, kind: input.kind } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, OfferError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });
@@ -119,8 +120,8 @@ export function withdrawOffer(
   actor: Actor,
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly offerId: string },
 ): Promise<Result<Answer<DealView>, OfferError>> {
-  const id = { scope: `${actor.userId} disputes.offer_withdraw`, key: input.idempotencyKey, request: { dealId: input.dealId, offerId: input.offerId } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} disputes.offer_withdraw`, key: input.idempotencyKey, request: { dealId: input.dealId, offerId: input.offerId } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, OfferError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });
@@ -157,11 +158,11 @@ export function answerOffer(
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly offerId: string; readonly accept: boolean },
 ): Promise<Result<Answer<DealView>, OfferError>> {
   const id = {
-    scope: `${actor.userId} disputes.offer_answer`,
+    scope: `${scopeOf(actor)} disputes.offer_answer`,
     key: input.idempotencyKey,
     request: { dealId: input.dealId, offerId: input.offerId, accept: input.accept },
   };
-  return transact(ctx.pool, (tx) =>
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, OfferError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });

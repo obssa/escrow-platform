@@ -17,10 +17,9 @@ import {
   unwrap,
 } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
-import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealView, recordDecision, TS, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealView, recordDecision, scopeOf, TS, transactAs, view } from "./agreement-flow.js";
 import { type ReleaseContext, setDealState } from "./release-flow.js";
 
 /**
@@ -46,6 +45,8 @@ export type DisputeSubject = { readonly point: number } | { readonly term: Dispu
 export type DisputeError =
   | IdempotencyError
   | { readonly code: "NOT_FOUND" }
+  /** Acting for an organisation, without a role that allows this. */
+  | { readonly code: "FORBIDDEN" }
   | { readonly code: "RULES_UNAVAILABLE" }
   | { readonly code: OpenDisputeReason; readonly state: DealState }
   | { readonly code: "REASON_NOT_FOR_YOUR_SIDE" }
@@ -81,11 +82,11 @@ export async function recordDisputeEvent(
 export function openDispute(ctx: ReleaseContext, actor: Actor, input: OpenDisputeInput): Promise<Result<Answer<DealView>, DisputeError>> {
   const statement = input.statement.trim();
   const id = {
-    scope: `${actor.userId} deals.open_dispute`,
+    scope: `${scopeOf(actor)} deals.open_dispute`,
     key: input.idempotencyKey,
     request: { dealId: input.dealId, reason: input.reason, subject: input.subject, statement },
   };
-  return transact(ctx.pool, (tx) =>
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, DisputeError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });
