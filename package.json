@@ -20,6 +20,7 @@
     "sandbox": "pnpm --filter @escrow/api start",
     "sandbox:demo": "node scripts/sandbox-deal.mjs",
     "drill:restore": "pnpm --filter @escrow/api drill:restore",
+    "migrate": "pnpm --filter @escrow/api migrate",
     "sandbox:web": "pnpm --filter @escrow/web dev",
     "sandbox:backoffice": "pnpm --filter @escrow/backoffice dev"
   },

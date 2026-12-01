@@ -1,4 +1,5 @@
 import type { Queryable } from "@escrow/ledger";
+import { LoggableError } from "./loggable.js";
 
 /**
  * The hash-chained audit log (docs/02, section 3; docs/04, threat 7). The records of who did what are rows only added;
@@ -158,5 +159,5 @@ export async function watchAudit(
     const state = watch.reported.get(key(problem));
     if (state !== undefined) state.said = now;
   }
-  tell.problem(new Error(`audit log: ${named.join("; ")}${due.length > named.length ? `; and ${due.length - named.length} more` : ""}`));
+  tell.problem(new LoggableError(`audit log: ${named.join("; ")}${due.length > named.length ? `; and ${due.length - named.length} more` : ""}`));
 }
