@@ -134,6 +134,7 @@ describe("every refusal a customer can meet has its own words", () => {
     "REQUEST_MAY_STILL_ARRIVE",
     "CHANGED_MEANWHILE",
     "PROVIDER_STILL_HAS_IT",
+    "PROVIDER_HAS_NO_RECORD",
     "NOT_APPEALED",
     "NOT_IN_REVIEW",
     "ALREADY_HANDLED",

@@ -223,6 +223,24 @@ describe("resolving a hold as made", () => {
     expect(failure(await resolve(sayingMade(r1, r1Status, "not_found")))).toEqual({ code: "WRONG_PAYOUT_STATE", state: "CONFIRMED" });
   });
 
+  it("never lifts a hold on a provider that now has no record of an attempt it said was made", async () => {
+    const { payoutId, r1, saysFailed } = await requeuedPayout();
+    await db.owner.query("UPDATE app.payouts SET hold = 'PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE', hold_reference = $2, held_at = now() WHERE id = $1", [
+      payoutId,
+      r1,
+    ]);
+    const noRecord = context({
+      provider: providerLike({
+        verifyTransfer: (reference) => (reference === r1 ? Promise.resolve(err({ code: "NOT_FOUND" as const })) : sim.verifyTransfer(reference)),
+      }),
+    });
+    expect(failure(await liftPayoutHold(noRecord, "finance_1", { idempotencyKey: key(), payoutId }))).toEqual({ code: "PROVIDER_HAS_NO_RECORD" });
+    expect(await payoutOf(payoutId)).toMatchObject({ hold: "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE" });
+    // Only a reported failure lifts it.
+    value(await liftPayoutHold(saysFailed, "finance_1", { idempotencyKey: key(), payoutId }));
+    expect(await payoutOf(payoutId)).toMatchObject({ hold: null });
+  });
+
   it("lifting a hold leaves any other note in place", async () => {
     const { payoutId, r1, saysFailed } = await requeuedPayout();
     await db.owner.query(
@@ -326,6 +344,11 @@ describe("refunds", () => {
     await db.owner.query("UPDATE app.refunds SET state = 'NEEDS_ATTENTION' WHERE id = $1", [second.refundId]);
     const status = value(await sim.verifyRefund(second.refundId));
     const failedNow = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(ok({ ...status, state: "failed" as const })) }) });
+    // No record of an attempt it said was made does not lift the hold (security review, 1 Dec 2026); a reported failure does.
+    const noRecord = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(err({ code: "NOT_FOUND" as const })) }) });
+    expect(failure(await liftRefundHold(noRecord, "finance_1", { idempotencyKey: key(), refundId: second.refundId }))).toEqual({
+      code: "PROVIDER_HAS_NO_RECORD",
+    });
     value(await liftRefundHold(failedNow, "finance_1", { idempotencyKey: key(), refundId: second.refundId }));
     expect(await refundOf(second.refundId)).toMatchObject({ hold: null, attention: "OTHER_NOTE" });
   });

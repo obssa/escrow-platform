@@ -348,7 +348,8 @@ export async function liftRefundHold(
   const refund = await readRefund(ctx.pool, ctx, input.refundId);
   if (refund === null) return err({ code: "NOT_FOUND" });
   const made = refund.hold_reference;
-  const old = made === null ? null : await oldReferenceIsDead(ctx.provider, "refund", { reference: made, amount: amountOf(refund) });
+  // The provider said this reference was made: only its reported failure lifts the hold.
+  const old = made === null ? null : await oldReferenceIsDead(ctx.provider, "refund", { reference: made, amount: amountOf(refund) }, true);
 
   const id = { scope: `staff:${operatorId} refunds.lift_hold`, key: input.idempotencyKey, request: { refundId: refund.id } };
   return transact(ctx.pool, (tx) =>
