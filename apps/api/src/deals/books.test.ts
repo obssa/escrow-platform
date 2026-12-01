@@ -236,7 +236,10 @@ describe("review of #113: what is in the provider's hands, and whose decision a 
     const amount = BigInt((await db.app.query("SELECT amount::text AS a FROM app.payouts WHERE id = $1", [payoutId])).rows[0]?.a as string);
     expect((await checkBooks(reporting(owed - amount))).broken).toEqual([]);
     sim.processOutgoing();
-    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+    // Settled under its current reference: its first, given up, is asked about as itself.
+    const current = (await db.app.query("SELECT retry_reference::text AS r FROM app.payouts WHERE id = $1", [payoutId])).rows[0]?.r as string;
+    expect(await settlePayout(context(), current)).toBe("confirmed");
+    expect((await db.app.query("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).rows[0]?.state).toBe("CONFIRMED");
   });
 
   it("counts a transfer the provider says it has, though its answer to the request was lost (review of #116)", async () => {
