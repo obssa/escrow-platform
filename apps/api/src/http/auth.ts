@@ -17,7 +17,7 @@ export interface Staff {
   readonly role: StaffRole;
   /** Set when signed in for real, with a passkey: their name and the session. The test header has neither. */
   readonly name?: string;
-  readonly session?: { readonly sessionId: string };
+  readonly session?: { readonly sessionId: string; readonly steppedUpAt?: number | null };
 }
 
 /** What a staff member may do through the API. From the table in docs/04; this is where it is enforced. */

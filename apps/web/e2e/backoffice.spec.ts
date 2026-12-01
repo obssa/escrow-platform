@@ -300,6 +300,25 @@ test("a staff member makes their passkey on a one-time invitation, then signs in
   await page.getByRole("button", { name: "Sign in with your passkey" }).click();
   await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
   await expect(page.getByText("Hana Tesfaye · Finance")).toBeVisible();
+
+  // Pausing payouts is never delayed; allowing them again asks for the passkey once more, then works for five minutes.
+  await page.getByRole("link", { name: "Payouts" }).click();
+  try {
+    await page.getByRole("button", { name: "Pause all payouts" }).click();
+    await expect(page.getByRole("button", { name: "Allow payouts again" })).toBeVisible();
+    await page.getByRole("button", { name: "Allow payouts again" }).click();
+    await expect(page.getByRole("heading", { name: "Confirm it is you" })).toBeVisible();
+    await page.getByRole("button", { name: "Confirm with your passkey" }).click();
+    await expect(page).toHaveURL(/\/payouts$/);
+    await page.getByRole("button", { name: "Allow payouts again" }).click();
+    await expect(page.getByRole("button", { name: "Pause all payouts" })).toBeVisible();
+  } finally {
+    // Whatever happened, payouts run again for the other tests.
+    await request.put(`${API_URL}/v1/staff/switches/payouts-paused`, {
+      headers: { "x-test-staff": "e2e_cleanup:finance", "idempotency-key": `cleanup-${Date.now()}`, "x-escrow-office": OFFICE_SECRET },
+      data: { paused: false },
+    });
+  }
 });
 
 test("an administrator invites someone, a second person approves, and they are disabled at once", async ({ browser }) => {

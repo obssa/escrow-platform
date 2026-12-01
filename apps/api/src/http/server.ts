@@ -42,7 +42,7 @@ import {
   switchPayouts,
 } from "../deals/release-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
-import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut } from "../staff/staff-flow.js";
+import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
@@ -133,6 +133,11 @@ export interface Route {
    * section 3: step-up). Asked of real sessions; the test-mode header, which exists only in test mode, has none.
    */
   readonly stepUp?: boolean | ((body: unknown) => boolean);
+  /**
+   * A staff action that moves money or changes the team: the staff member must have confirmed with their passkey in the
+   * last five minutes (security review, 1 Dec 2026). The test-mode header, which exists only in test mode, is not asked.
+   */
+  readonly staffStepUp?: boolean | ((body: unknown) => boolean);
   readonly body?: z.ZodType;
   handle(call: Call): Promise<RouteResponse>;
 }
@@ -627,6 +632,37 @@ export const routes: readonly Route[] = [
     },
   },
   {
+    method: "POST",
+    path: "/v1/staff-auth/step-up/options",
+    summary: "A challenge for a signed-in staff member to confirm with their own passkey before an action that moves money.",
+    access: "staff",
+    permission: "staff.self",
+    handle: async (call) => {
+      optionsFrom(call);
+      return { status: 200, body: (await staffStepUpOptions(call.ctx, call.staff.staffId)) as unknown as Json };
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/staff-auth/step-up",
+    summary: "Confirm with the passkey: actions that move money or change the team are allowed in this session for five minutes.",
+    access: "staff",
+    permission: "staff.self",
+    body: passkeyBody,
+    handle: async (call) => {
+      tryFrom(call);
+      if (call.staff.session === undefined) throw new Refusal("NO_SESSION");
+      const body = call.body as z.infer<typeof passkeyBody>;
+      return plain(
+        await staffStepUp(
+          call.ctx,
+          { staffId: call.staff.staffId, sessionId: call.staff.session.sessionId },
+          { challengeId: body.challengeId, response: body.response as unknown as AuthenticationResponseJSON },
+        ),
+      );
+    },
+  },
+  {
     method: "GET",
     path: "/v1/staff-auth/me",
     summary: "Who this staff session belongs to: their id, name and role now.",
@@ -663,6 +699,7 @@ export const routes: readonly Route[] = [
     permission: "staff.manage",
     idempotent: true,
     body: teamInviteBody,
+    staffStepUp: true,
     handle: async ({ ctx, staff, body, idempotencyKey }) =>
       answer(await proposeInvite(ctx, staff, { idempotencyKey, ...(body as z.infer<typeof teamInviteBody>) }), 201),
   },
@@ -674,6 +711,7 @@ export const routes: readonly Route[] = [
     permission: "staff.manage",
     idempotent: true,
     body: teamRoleBody,
+    staffStepUp: true,
     handle: async (call) =>
       answer(
         await proposeRole(call.ctx, call.staff, {
@@ -692,6 +730,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "staff.manage",
     idempotent: true,
+    staffStepUp: true,
     handle: async (call) => answer(await proposePasskey(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, staffId: id(call) }), 201),
   },
   {
@@ -701,6 +740,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "staff.manage",
     idempotent: true,
+    staffStepUp: true,
     handle: async (call) => answer(await disableStaff(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, staffId: id(call) })),
   },
   {
@@ -718,6 +758,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "staff.approve",
     idempotent: true,
+    staffStepUp: true,
     handle: async (call) => answer(await approveChange(call.ctx, call.staff, { idempotencyKey: call.idempotencyKey, changeId: id(call) })),
   },
   {
@@ -795,6 +836,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "payout.approve",
     idempotent: true,
+    staffStepUp: true,
     handle: async (call) => answer(await approvePayout(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
   },
   {
@@ -813,6 +855,7 @@ export const routes: readonly Route[] = [
     permission: "payouts.pause",
     idempotent: true,
     body: pauseBody,
+    staffStepUp: (body) => !(body as z.infer<typeof pauseBody>).paused,
     handle: async ({ ctx, staff, body, idempotencyKey }) =>
       answer(await switchPayouts(ctx, staff.staffId, { idempotencyKey, paused: (body as z.infer<typeof pauseBody>).paused })),
   },
@@ -825,6 +868,7 @@ export const routes: readonly Route[] = [
     permission: "dispute.decide",
     idempotent: true,
     body: decideBody,
+    staffStepUp: true,
     handle: async (call) => {
       const body = call.body as z.infer<typeof decideBody>;
       return answer(
@@ -847,6 +891,7 @@ export const routes: readonly Route[] = [
     permission: "dispute.decide",
     idempotent: true,
     body: decideBody,
+    staffStepUp: true,
     handle: async (call) => {
       const body = call.body as z.infer<typeof decideBody>;
       return answer(
@@ -869,6 +914,7 @@ export const routes: readonly Route[] = [
     permission: "payout.requeue",
     idempotent: true,
     body: requeueBody,
+    staffStepUp: true,
     handle: async (call) =>
       answer(
         await requeuePayout(call.ctx, call.staff.staffId, {
@@ -885,6 +931,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "transfer.lift_hold",
     idempotent: true,
+    staffStepUp: true,
     handle: async (call) => answer(await liftPayoutHold(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
   },
   {
@@ -894,6 +941,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "transfer.lift_hold",
     idempotent: true,
+    staffStepUp: true,
     handle: async (call) => answer(await liftRefundHold(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, refundId: id(call) })),
   },
   {
@@ -904,6 +952,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "transfer.lift_hold",
     idempotent: true,
+    staffStepUp: true,
     handle: async (call) => answer(await resolvePayoutHoldAsMade(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
   },
   {
@@ -913,6 +962,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "transfer.lift_hold",
     idempotent: true,
+    staffStepUp: true,
     handle: async (call) => answer(await resolveRefundHoldAsMade(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, refundId: id(call) })),
   },
   {
@@ -923,6 +973,7 @@ export const routes: readonly Route[] = [
     permission: "refund.requeue",
     idempotent: true,
     body: requeueBody,
+    staffStepUp: true,
     handle: async (call) =>
       answer(
         await requeueRefund(call.ctx, call.staff.staffId, {
@@ -1083,6 +1134,13 @@ async function callFor(
     (actor.session === undefined || !steppedUp(ctx, { accountId: actor.userId, ...actor.session }))
   )
     throw new Refusal("STEP_UP_NEEDED");
+  const staffStepUpNeeded = route.staffStepUp === true || (typeof route.staffStepUp === "function" && route.staffStepUp(body));
+  if (
+    staffStepUpNeeded &&
+    !(staff.session === undefined && ctx.mode === "test") &&
+    (staff.session === undefined || !staffSteppedUp(ctx, staff.session.steppedUpAt ?? null))
+  )
+    throw new Refusal("STAFF_STEP_UP_NEEDED");
   return {
     ctx,
     params: request.params as Readonly<Record<string, string>>,

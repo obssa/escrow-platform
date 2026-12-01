@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SoftAuthenticator } from "../../test/authenticator.js";
 import { createKit, failure, HOUR, value } from "../../test/kit.js";
 import { sessionAuthenticator } from "../accounts/authenticator.js";
+import { buildServer } from "../http/server.js";
 import { allMigrations } from "../platform/migrations.js";
 import { inviteCommand } from "./invite-command.js";
 import {
@@ -15,6 +16,8 @@ import {
   staffSignIn,
   staffSignInOptions,
   staffSignOut,
+  staffStepUp,
+  staffStepUpOptions,
 } from "./staff-flow.js";
 
 /** Staff sign-in (R2 step 9, docs/adr/0005-sign-in.md, section 4): invitations and passkeys, with real signatures. */
@@ -256,5 +259,92 @@ describe("review of #76: one staff session at a time", () => {
     const again = value(await signIn(device));
     expect(await staffSessionFor(context(), first.session)).toBeNull();
     expect(await staffSessionFor(context(), again.session)).not.toBeNull();
+  });
+});
+
+describe("staff confirm with their passkey before an action that moves money (security review, 1 Dec 2026)", () => {
+  it("refuses such an action until they confirm, then allows it for five minutes, and never asks to pause payouts", async () => {
+    const { staffId, device, signedIn } = await enrolled("administrator");
+    const app = buildServer({ ctx: context(), auth: sessionAuthenticator(context()) });
+    const as = (method: "POST" | "PUT", url: string, body?: unknown) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${signedIn.session}`, "idempotency-key": `k-${Math.random()}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+      });
+    try {
+      // Pausing is the emergency stop: never delayed. Switching payouts on again asks.
+      expect((await as("PUT", "/v1/staff/switches/payouts-paused", { paused: true })).statusCode).toBe(200);
+      const on = await as("PUT", "/v1/staff/switches/payouts-paused", { paused: false });
+      expect([on.statusCode, JSON.parse(on.body).code]).toEqual([403, "STAFF_STEP_UP_NEEDED"]);
+      expect(JSON.parse((await as("POST", "/v1/staff/payouts/00000000-0000-0000-0000-000000000000/approve")).body).code).toBe("STAFF_STEP_UP_NEEDED");
+
+      // Confirmed with their own passkey: allowed, and the session remembers it for five minutes.
+      const { challengeId, options } = await staffStepUpOptions(context(), staffId);
+      expect(options.allowCredentials?.map((c) => c.id)).toEqual([Buffer.from(device.credentialId).toString("base64url")]);
+      value(
+        await staffStepUp(
+          context(),
+          { staffId, sessionId: (await staffSessionFor(context(), signedIn.session))?.sessionId ?? "" },
+          {
+            challengeId,
+            response: device.authenticate(options),
+          },
+        ),
+      );
+      expect((await as("PUT", "/v1/staff/switches/payouts-paused", { paused: false })).statusCode).toBe(200);
+      expect(await events(staffId)).toContain("stepped_up");
+      clock.now += STAFF_LIMITS.stepUpMinutes * MINUTE + 1;
+      // The session is still open (used within the last half hour), but the confirmation has run out.
+      expect(JSON.parse((await as("PUT", "/v1/staff/switches/payouts-paused", { paused: false })).body).code).toBe("STAFF_STEP_UP_NEEDED");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("takes only their own passkey, in their own session, on a fresh challenge", async () => {
+    // The other first: each enrolment moves the clock on, and theirs must not idle out this session.
+    const other = await enrolled("finance");
+    const { staffId, device, signedIn } = await enrolled("finance");
+    const sessionId = (await staffSessionFor(context(), signedIn.session))?.sessionId ?? "";
+    // Someone else's passkey is refused, and recorded.
+    const first = await staffStepUpOptions(context(), staffId);
+    expect(
+      failure(await staffStepUp(context(), { staffId, sessionId }, { challengeId: first.challengeId, response: other.device.authenticate(first.options) })),
+    ).toEqual({
+      code: "PASSKEY_REFUSED",
+    });
+    // The challenge is used up; another staff member's challenge is not theirs.
+    expect(
+      failure(await staffStepUp(context(), { staffId, sessionId }, { challengeId: first.challengeId, response: device.authenticate(first.options) })),
+    ).toEqual({
+      code: "CHALLENGE_EXPIRED",
+    });
+    const theirs = await staffStepUpOptions(context(), other.staffId);
+    expect(
+      failure(await staffStepUp(context(), { staffId, sessionId }, { challengeId: theirs.challengeId, response: device.authenticate(theirs.options) })),
+    ).toEqual({
+      code: "CHALLENGE_EXPIRED",
+    });
+    // Without the person verified on the device, refused.
+    const unverified = await staffStepUpOptions(context(), staffId);
+    expect(
+      failure(
+        await staffStepUp(
+          context(),
+          { staffId, sessionId },
+          { challengeId: unverified.challengeId, response: device.authenticate(unverified.options, { verified: false }) },
+        ),
+      ),
+    ).toEqual({ code: "PASSKEY_REFUSED" });
+    // A session that has ended cannot be confirmed.
+    await staffSignOut(context(), { staffId, sessionId });
+    const late = await staffStepUpOptions(context(), staffId);
+    expect(
+      failure(await staffStepUp(context(), { staffId, sessionId }, { challengeId: late.challengeId, response: device.authenticate(late.options) })),
+    ).toEqual({
+      code: "NO_SESSION",
+    });
   });
 });

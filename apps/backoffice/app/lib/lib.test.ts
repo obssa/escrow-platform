@@ -409,3 +409,13 @@ describe("review of #74: the back office proves itself to the API and names the 
     expect(calls[1]?.["x-client-address"]).toBeUndefined();
   });
 });
+
+describe("the page to come back to after confirming with the passkey", () => {
+  it("is the page as the staff member sees it, not the address its data was asked at", async () => {
+    const { pageAddress } = await import("./session.server.js");
+    expect(pageAddress("http://localhost:5174/payouts.data")).toBe("/payouts");
+    expect(pageAddress("http://localhost:5174/_root.data?index")).toBe("/");
+    expect(pageAddress("http://localhost:5174/deals/abc.data?_routes=routes%2Fdeal&tab=ledger")).toBe("/deals/abc?tab=ledger");
+    expect(pageAddress("http://localhost:5174/team")).toBe("/team");
+  });
+});

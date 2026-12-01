@@ -20,7 +20,9 @@ export function sessionAuthenticator(ctx: AccountContext): Authenticator {
       const token = bearer(headers);
       if (token === null) return null;
       const found = await staffSessionFor(ctx, token);
-      return found === null ? null : { staffId: found.staffId, role: found.role, name: found.name, session: { sessionId: found.sessionId } };
+      return found === null
+        ? null
+        : { staffId: found.staffId, role: found.role, name: found.name, session: { sessionId: found.sessionId, steppedUpAt: found.steppedUpAt } };
     },
   };
 }
