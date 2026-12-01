@@ -50,7 +50,7 @@ describe("the books' checks", () => {
   it("find nothing wrong after whole deals, money held and paid out", async () => {
     await paidOut();
     await active();
-    expect(await checkBooks(context())).toEqual({ broken: [], unchecked: [] });
+    expect(await checkBooks(context())).toEqual({ broken: [], found: { kinds: [], shortfall: 0n }, unchecked: [] });
     const { said, tell } = problems();
     await watchBooks(context(), tell);
     expect(said).toEqual([]);
@@ -106,7 +106,11 @@ describe("the books' checks", () => {
     const down = context({ provider: kit.providerLike({ getBalance: () => Promise.resolve(err({ code: "UNAVAILABLE" as const })) }) });
     const { said, tell } = problems();
     const found = await watchBooks(down, tell);
-    expect(found).toEqual({ broken: [], unchecked: ["coverage not checked: the provider's balance could not be read (UNAVAILABLE)"] });
+    expect(found).toEqual({
+      broken: [],
+      found: { kinds: [], shortfall: 0n },
+      unchecked: ["coverage not checked: the provider's balance could not be read (UNAVAILABLE)"],
+    });
     expect(said).toEqual(["LoggableError: books: coverage not checked: the provider's balance could not be read (UNAVAILABLE)"]);
     expect(await payoutsPaused(context())).toBe(false);
   });
