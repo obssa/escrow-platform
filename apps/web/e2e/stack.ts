@@ -52,13 +52,19 @@ export default async function setup(): Promise<() => Promise<void>> {
   await admin.connect();
   await admin.query("DO $$ BEGIN CREATE ROLE escrow_app NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$");
   await admin.query("CREATE ROLE e2e_api LOGIN PASSWORD 'e2e-api' IN ROLE escrow_app");
+  await admin.query("DO $$ BEGIN CREATE ROLE escrow_audit NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$");
+  await admin.query("CREATE ROLE e2e_audit LOGIN PASSWORD 'e2e-audit' IN ROLE escrow_audit");
   await admin.end();
   const app = new URL(owner);
   app.username = "e2e_api";
   app.password = "e2e-api";
+  const audit = new URL(owner);
+  audit.username = "e2e_audit";
+  audit.password = "e2e-audit";
 
   const api = start("api", ["--import", "tsx", "src/main.ts"], root("apps/api"), {
     DATABASE_URL: app.toString(),
+    AUDIT_DATABASE_URL: audit.toString(),
     HANDOVER_CODE_SECRET: "k".repeat(32),
     ACCOUNTS_SECRET: "c".repeat(32),
     PAYOUT_FINGERPRINT_SECRET: "f".repeat(32),

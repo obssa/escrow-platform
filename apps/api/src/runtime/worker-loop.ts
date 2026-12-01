@@ -1,3 +1,4 @@
+import type { Queryable } from "@escrow/ledger";
 import { forgetOldCodes } from "../accounts/account-flow.js";
 import { forgetOldChallenges } from "../accounts/passkey-flow.js";
 import { moveDueDisputes } from "../deals/case-flow.js";
@@ -30,6 +31,8 @@ export interface WorkerOptions {
   readonly onError: (step: string, error: unknown) => void;
   /** Told the audit log's newest hash each time records are sealed, to keep outside the database (docs/04, threat 7). */
   readonly onSealed?: (head: AuditHead) => void;
+  /** The audit role's own connection, which alone may run the audit log's check (AUDIT_DATABASE_URL). */
+  readonly auditChecker?: Queryable;
   /** Extra work to do at the start of each round. The sandbox uses it to play the provider's part. */
   readonly beforeRound?: () => Promise<void>;
   /** How to wait. Tests replace it so they do not have to. */
@@ -53,7 +56,7 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
 /** Does every kind of background work once. `polling` adds the steps that ask the provider about open payments and payouts. */
 export async function round(
   ctx: ReleaseContext,
-  options: Pick<WorkerOptions, "pass" | "onError" | "beforeRound" | "onSealed">,
+  options: Pick<WorkerOptions, "pass" | "onError" | "beforeRound" | "onSealed" | "auditChecker">,
   polling: boolean,
   audit: AuditWatch = newAuditWatch(),
 ): Promise<void> {
@@ -70,10 +73,13 @@ export async function round(
     [
       "audit",
       () =>
-        watchAudit(ctx.pool, audit, Date.now(), {
-          sealed: (head) => options.onSealed?.(head),
-          problem: (error) => options.onError("audit", error),
-        }),
+        watchAudit(
+          ctx.pool,
+          audit,
+          Date.now(),
+          { sealed: (head) => options.onSealed?.(head), problem: (error) => options.onError("audit", error) },
+          options.auditChecker ?? null,
+        ),
     ],
     [
       "forget_codes",

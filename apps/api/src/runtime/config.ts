@@ -14,6 +14,14 @@ const schema = z.object({
     .string()
     .regex(/^postgres(ql)?:\/\//, "must be a postgres:// address")
     .optional(),
+  /**
+   * The audit check's own login, a member of escrow_audit: only it may run the audit log's check (docs/03, section 9).
+   * Unset, the log is sealed and watched but not checked, and start-up says so. Live mode will require it.
+   */
+  AUDIT_DATABASE_URL: z
+    .string()
+    .regex(/^postgres(ql)?:\/\//, "must be a postgres:// address")
+    .optional(),
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
   MODE: z.enum(["test", "live"]).default("test"),
@@ -69,6 +77,7 @@ const schema = z.object({
 export interface Config {
   readonly databaseUrl: string;
   readonly migrationDatabaseUrl: string | null;
+  readonly auditDatabaseUrl: string | null;
   readonly host: string;
   readonly port: number;
   readonly mode: "test";
@@ -119,6 +128,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
   return ok({
     databaseUrl: value.DATABASE_URL,
     migrationDatabaseUrl: value.MIGRATION_DATABASE_URL ?? null,
+    auditDatabaseUrl: value.AUDIT_DATABASE_URL ?? null,
     host: value.HOST,
     port: value.PORT,
     mode: value.MODE,

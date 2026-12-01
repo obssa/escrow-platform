@@ -4,6 +4,11 @@
 -- ledger and call ledger.post(), and nothing more. Migrations run as escrow_owner.
 CREATE ROLE escrow_app NOLOGIN;
 CREATE ROLE escrow_api LOGIN PASSWORD 'local-app' IN ROLE escrow_app;
+-- The audit log's check has its own login: only escrow_audit may run it. On a volume made before this, run these three
+-- lines once by hand.
+CREATE ROLE escrow_audit NOLOGIN;
+CREATE ROLE escrow_check LOGIN PASSWORD 'local-check' IN ROLE escrow_audit;
+GRANT CONNECT ON DATABASE escrow TO escrow_audit;
 -- The API sets this inside its own transactions; set for the database, it also covers any session opened by hand, the
 -- owner's included. On a volume made before this line, run it once by hand.
 ALTER DATABASE escrow SET idle_in_transaction_session_timeout = '30s';

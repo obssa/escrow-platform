@@ -94,14 +94,17 @@ export async function watchAudit(
   watch: AuditWatch,
   now: number,
   tell: { readonly sealed: (head: AuditHead) => void; readonly problem: (error: Error) => void },
+  /** The audit role's own connection, which alone may run the check; null when none is configured (said at start-up). */
+  checker: Queryable | null,
 ): Promise<void> {
   const problems: string[] = [];
   // What the check finds comes first: a changed record must never hide behind a lasting, lesser problem.
-  try {
-    problems.push(...(await checkAudit(db)));
-  } catch (error) {
-    problems.push(`the check failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  if (checker !== null)
+    try {
+      problems.push(...(await checkAudit(checker)));
+    } catch (error) {
+      problems.push(`the check failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   try {
     const done = await sealAudit(db, 1_000);
     if (done.sealed > 0) tell.sealed(done.head);

@@ -59,6 +59,9 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   }
 
   const pool = connect(config, report);
+  // The audit check's own login: only it may run the check (docs/03, section 9). One connection is enough.
+  const auditPool = config.auditDatabaseUrl === null ? null : connect({ databaseUrl: config.auditDatabaseUrl, poolSize: 1 }, report);
+  if (auditPool === null) report.error("audit_check", new Error("AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked"));
   // Worked out now, not on the first payout sent with the key held under its locks (review of #97).
   for (const key of [config.payoutFingerprintSecret, config.payoutFingerprintSecretPrevious]) if (key !== null) keyFingerprint(key, "payout");
 
@@ -106,6 +109,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     // The audit log's newest hash, into the service's own log: kept outside the database, it shows a rewritten chain.
     onSealed: (head) => report.info("audit_head", { hash: head.hash, seals: head.seals }),
     beforeRound: () => sandbox.pump(ctx),
+    ...(auditPool === null ? {} : { auditChecker: auditPool }),
   });
   report.info("listening", { url, mode: config.mode });
   // Say how many PINs and staff links were made with another accounts key, while a previous key is kept or whenever
@@ -137,6 +141,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await app.close();
       await worker;
       await pool.end();
+      await auditPool?.end();
       report.info("stopped");
     },
   };
