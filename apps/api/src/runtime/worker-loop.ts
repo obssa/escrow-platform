@@ -1,7 +1,7 @@
 import type { Queryable } from "@escrow/ledger";
 import { forgetOldCodes } from "../accounts/account-flow.js";
 import { forgetOldChallenges } from "../accounts/passkey-flow.js";
-import { watchBooks } from "../deals/books.js";
+import { newBooksWatch, watchBooks } from "../deals/books.js";
 import { moveDueDisputes } from "../deals/case-flow.js";
 import { expireOverdueDeals } from "../deals/expiry-flow.js";
 import { pollOpenPayments } from "../deals/funding-flow.js";
@@ -113,12 +113,13 @@ export async function runWorker(ctx: ReleaseContext, options: WorkerOptions): Pr
   // What the audit log's watch remembers from round to round.
   const audit = newAuditWatch();
   let booksAt = Number.NEGATIVE_INFINITY;
+  const books = newBooksWatch();
   while (!options.signal.aborted) {
     await round(ctx, options, rounds % options.pollEveryRounds === 0, audit);
     if (options.booksEveryMs !== undefined && Date.now() - booksAt >= options.booksEveryMs) {
       booksAt = Date.now();
       try {
-        await watchBooks(ctx, { problem: (error) => options.onError("books", error) });
+        await watchBooks(ctx, { problem: (error) => options.onError("books", error) }, books);
       } catch (error) {
         options.onError("books", error);
       }
