@@ -9,6 +9,7 @@ import {
   type MoneyJson,
   type Result,
   type RuleSet,
+  type TermsCheckCode,
 } from "@escrow/domain";
 import { type Json, requestHash } from "../platform/idempotency.js";
 
@@ -56,12 +57,12 @@ const within = (text: string, max: number): boolean => text.trim().length >= 1 &
  * A mistake in a set of terms, as a code a client can word in any language (docs/05, section 6), with the numbers its
  * words need. The English `text` stays for clients that show it as it is.
  */
-export type TermsCheck = { readonly code: string; readonly text: string; readonly min?: number; readonly max?: number };
+export type TermsCheck = { readonly code: TermsCheckCode; readonly text: string; readonly min?: number; readonly max?: number };
 
 /** Mistakes in a set of terms, as codes. An empty list means they may be proposed. */
 export function termsChecks(terms: Terms, rules: RuleSet, now: number): TermsCheck[] {
   const found: TermsCheck[] = [];
-  const add = (code: string, text: string, numbers: { readonly min?: number; readonly max?: number } = {}) => found.push({ code, text, ...numbers });
+  const add = (code: TermsCheckCode, text: string, numbers: { readonly min?: number; readonly max?: number } = {}) => found.push({ code, text, ...numbers });
   if (!(CATEGORIES as readonly string[]).includes(terms.category)) add("CATEGORY_UNKNOWN", "category is not known");
   if (!within(terms.item.title, LIMITS.title)) add("TITLE_LENGTH", "item title must be 1 to 120 characters", { min: 1, max: LIMITS.title });
   if (!within(terms.item.condition, LIMITS.condition)) add("CONDITION_LENGTH", "item condition must be 1 to 60 characters", { min: 1, max: LIMITS.condition });

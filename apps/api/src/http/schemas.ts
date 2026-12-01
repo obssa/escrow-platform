@@ -33,7 +33,9 @@ export const terms = z
     feePayer: z.enum(FEE_PAYERS),
     delivery: z.object({ method: z.enum(DELIVERY_METHODS), deadline: z.number().int().positive() }).strict(),
     inspectionHours: z.number().int(),
-    acceptancePoints: z.array(z.string().max(LIMITS.point)).max(LIMITS.maxPoints),
+    // How many points and how long each is are checked with the terms, so a client is told the limit as a code it can
+    // word (review of #94); the body's own size limit keeps the request small.
+    acceptancePoints: z.array(z.string()),
     returnRule: z.enum(RETURN_RULES),
   })
   .strict();
