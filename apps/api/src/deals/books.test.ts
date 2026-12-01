@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { err, ok } from "@escrow/domain";
-import { bufferToppedUp, post } from "@escrow/ledger";
+import { bufferToppedUp, customerLiabilities, post } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
-import { BOOKS_PAUSE_BY, checkBooks, watchBooks } from "./books.js";
+import { BOOKS_PAUSE_BY, checkBooks, newBooksWatch, watchBooks } from "./books.js";
 import { acceptDelivery, markDelivered, payoutsPaused, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
 
 /** The books' standing checks, and the pause they switch on (docs/03, section 2.3; security review, 1 Dec 2026). */
@@ -62,7 +62,9 @@ describe("the books' checks", () => {
     const short = context({ provider: kit.providerLike({ getBalance: () => Promise.resolve(ok({ available: { amount: 1n, currency: "ETB" as const } })) }) });
     const found = await checkBooks(short);
     expect(found.broken).toHaveLength(1);
-    expect(found.broken[0]).toMatch(/^the provider's balance \(1 santim\) does not cover what is owed to customers \(\d+\): short by \d+$/);
+    expect(found.broken[0]).toMatch(
+      /^the provider's balance \(1 santim, and \d+ in transfers in hand\) does not cover what is owed to customers \(\d+\): short by \d+$/,
+    );
     const { said, tell } = problems();
     await watchBooks(short, tell);
     expect(await payoutsPaused(context())).toBe(true);
@@ -107,5 +109,60 @@ describe("the books' checks", () => {
     expect(found).toEqual({ broken: [], unchecked: ["coverage not checked: the provider's balance could not be read (UNAVAILABLE)"] });
     expect(said).toEqual(["LoggableError: books: coverage not checked: the provider's balance could not be read (UNAVAILABLE)"]);
     expect(await payoutsPaused(context())).toBe(false);
+  });
+});
+
+describe("review of the security fixes: the books' coverage and a person's decision", () => {
+  const inTransit = async (): Promise<bigint> =>
+    BigInt(
+      (
+        await db.app.query(
+          "SELECT coalesce(sum(CASE WHEN direction = 'credit' THEN amount ELSE -amount END), 0)::text AS n FROM ledger.postings WHERE account_kind IN ('payout_in_transit', 'refund_in_transit')",
+        )
+      ).rows[0]?.n as string,
+    );
+  const reporting = (amount: bigint) =>
+    context({ provider: kit.providerLike({ getBalance: () => Promise.resolve(ok({ available: { amount, currency: "ETB" as const } })) }) });
+
+  it("counts a payout in hand at the provider towards what is owed, so a payout on its way is not a shortfall", async () => {
+    const deal = await active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).rows[0]?.id as string;
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    const owed = await customerLiabilities(db.app);
+    const inHand = await inTransit();
+    expect(inHand).toBeGreaterThan(0n);
+    // The provider shows what it holds without the payouts it has taken in hand: exactly enough is covered.
+    expect((await checkBooks(reporting(owed - inHand))).broken).toEqual([]);
+    expect((await checkBooks(reporting(owed - inHand - 1n))).broken[0]).toMatch(/short by 1$/);
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+  });
+
+  it("does not pause again for what a person looked at and allowed payouts despite; something new pauses", async () => {
+    const owed = await customerLiabilities(db.app);
+    const watch = newBooksWatch();
+    const { said, tell } = problems();
+    await watchBooks(reporting(1n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(true);
+    // A person looks, and allows payouts again.
+    await setPayoutsPaused(context(), "finance_1", false);
+    await watchBooks(reporting(1n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(false);
+    expect(said.at(-1)).toMatch(/^LoggableError: books: payouts allowed by a person while still: /);
+    // A different shortfall is new: paused again.
+    await watchBooks(reporting(2n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(true);
+    // Once the books are right, a later problem pauses even if it reads the same as before.
+    await setPayoutsPaused(context(), "finance_1", false);
+    await watchBooks(reporting(owed + 100_000_000_000n), tell, watch);
+    await watchBooks(reporting(2n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(true);
+  });
+
+  it("keeps what the ledger found when the provider's answer fails outright", async () => {
+    const throwing = context({ provider: kit.providerLike({ getBalance: () => Promise.reject(new Error("socket hang up")) }) });
+    expect(await checkBooks(throwing)).toEqual({ broken: [], unchecked: ["coverage not checked: the provider's balance could not be read (UNAVAILABLE)"] });
   });
 });

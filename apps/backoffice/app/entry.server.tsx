@@ -19,7 +19,8 @@ export const streamTimeout = 5_000;
 
 export default function handleRequest(request: Request, responseStatusCode: number, responseHeaders: Headers, routerContext: EntryContext) {
   const nonce = randomBytes(16).toString("base64");
-  if (process.env["NODE_ENV"] === "production")
+  // On everywhere but Vite's own dev server, so a server started without NODE_ENV still sends them.
+  if (process.env["NODE_ENV"] !== "development")
     for (const [name, value] of Object.entries(securityHeaders(nonce, config().publicUrl.startsWith("https://")))) responseHeaders.set(name, value);
 
   if (request.method.toUpperCase() === "HEAD") return new Response(null, { status: responseStatusCode, headers: responseHeaders });

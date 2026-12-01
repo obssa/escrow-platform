@@ -85,6 +85,16 @@ export const AUDIT_FORGET_MS = 24 * 60 * 60_000;
 export const AUDIT_STALL_MS = 10 * 60_000;
 
 /**
+ * An error as the log may name it: the database's code (SQLSTATE) or the error's kind, never its message, which can
+ * hold a value or a login (review of the security fixes, 1 Dec 2026).
+ */
+export function errorKind(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code)) return code;
+  return error instanceof Error ? error.name : typeof error;
+}
+
+/**
  * One round's audit work, each part on its own so one failing never skips the others (review of #90):
  * seal what is committed; check the newest seals and a slice of the older ones; and raise the alarm for a record
  * stuck waiting (a transaction left open, a table not sealed for its layout, sealing failing), a record stamped
@@ -104,13 +114,13 @@ export async function watchAudit(
     try {
       problems.push(...(await checkAudit(checker)));
     } catch (error) {
-      problems.push(`the check failed: ${error instanceof Error ? error.message : String(error)}`);
+      problems.push(`the check failed (${errorKind(error)})`);
     }
   try {
     const done = await sealAudit(db, 1_000);
     if (done.sealed > 0) tell.sealed(done.head);
   } catch (error) {
-    problems.push(`sealing failed: ${error instanceof Error ? error.message : String(error)}`);
+    problems.push(`sealing failed (${errorKind(error)})`);
   }
   try {
     const waiting = await pendingAudit(db);
@@ -129,7 +139,7 @@ export async function watchAudit(
       problems.push(`a record has waited ${Math.round((now - watch.oldestSince) / 60_000)} minutes to be sealed; ${cause}`);
     }
   } catch (error) {
-    problems.push(`could not see what waits: ${error instanceof Error ? error.message : String(error)}`);
+    problems.push(`could not see what waits (${errorKind(error)})`);
   }
   // A problem not said before is said at once; one said before, again every ten minutes. Each is named, twenty at a
   // time; those left are said next round. How long a record has waited changes every minute, so that one is known by

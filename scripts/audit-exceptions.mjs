@@ -10,6 +10,7 @@ let count = 0;
 const start = lines.findIndex((line) => /^auditConfig\s*:/.test(line));
 if (start >= 0) {
   for (const line of lines.slice(start + 1)) {
+    if (/^\s*(#.*)?$/.test(line)) continue;
     if (/^\S/.test(line)) break;
     const body = line.replace(/#.*$/, "");
     if (/\[\s*\S/.test(body)) problems.push(`write each audit exception on its own line, with its date: ${line.trim()}`);

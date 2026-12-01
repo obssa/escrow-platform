@@ -1,6 +1,7 @@
 import { KEY_POINTS, ok } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, START, terms, value } from "../../test/kit.js";
 import { getDeal } from "../deals/agreement-flow.js";
@@ -715,7 +716,7 @@ describe("the running service in test mode", () => {
     };
     // The owner (a superuser in the tests) as the application, and the application's login as the audit check's.
     await expect(start(config, { info: () => {}, error: () => {} })).rejects.toThrow(
-      /refused to start: the DATABASE_URL login is a superuser.*the AUDIT_DATABASE_URL login is not a member of escrow_audit; the AUDIT_DATABASE_URL login is a member of escrow_app/,
+      /refused to start: the DATABASE_URL login is a superuser, or can act as one.*the AUDIT_DATABASE_URL login is not a member of escrow_audit; the AUDIT_DATABASE_URL login is a member of escrow_app/,
     );
     expect(await loginProblems(db.app, "app")).toEqual([]);
     expect(await loginProblems(db.audit, "audit")).toEqual([]);
@@ -723,6 +724,23 @@ describe("the running service in test mode", () => {
       "is not a member of escrow_app",
       "is a member of escrow_audit, which only the audit check's login may be",
     ]);
+    // A login that can act as a role owning the system's tables is as strong as that role (review of the security fixes).
+    await db.owner.query("DO $$ BEGIN CREATE ROLE fake_owner NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$");
+    await db.owner.query("CREATE TABLE IF NOT EXISTS public.owned_elsewhere (id int)");
+    await db.owner.query("ALTER TABLE public.owned_elsewhere OWNER TO fake_owner");
+    const login = `granted_${Date.now().toString(36)}`;
+    await db.owner.query(`CREATE ROLE ${login} LOGIN PASSWORD 'granted-only' IN ROLE escrow_app`);
+    await db.owner.query(`GRANT fake_owner TO ${login}`);
+    const granted = new URL(db.appUri);
+    granted.username = login;
+    granted.password = "granted-only";
+    const pool = new pg.Pool({ connectionString: granted.toString(), max: 1 });
+    try {
+      expect(await loginProblems(pool, "app")).toEqual(["owns tables, schemas or functions of the system, or can act as a role that does"]);
+    } finally {
+      await pool.end();
+      await db.owner.query("DROP TABLE public.owned_elsewhere");
+    }
   });
 
   it("writes an error by its kind only, unless it was made to be logged, as the audit log's alarms are", () => {
