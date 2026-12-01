@@ -449,7 +449,7 @@ export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promis
 
 /* ---- Records of what happened ---- */
 
-async function recordEvidence(
+export async function recordEvidence(
   tx: Queryable,
   ctx: Context,
   deal: { readonly id: string; readonly agreement: Agreement },
@@ -508,7 +508,7 @@ async function used(tx: Queryable, ctx: Context, since: number, userId: string |
  * (The first load run found this lock held for the whole transaction made everyone wait in one queue.)
  * The earlier check in `assess` still refuses a deal that is clearly over the cap without waiting here.
  */
-async function withinPlatformCap(tx: Queryable, ctx: Context, rules: RuleSet, now: number, dealId: string): Promise<boolean> {
+export async function withinPlatformCap(tx: Queryable, ctx: Context, rules: RuleSet, now: number, dealId: string): Promise<boolean> {
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`limits:platform:${ctx.mode}`]);
   const decision = checkPlatformCap(rules, { todayWithThisDeal: await used(tx, ctx, dayStart(now), null, null) });
   if (decision.outcome !== "allow") return false;
@@ -532,9 +532,9 @@ export async function recordDecision(
   ]);
 }
 
-const OVER_DAILY_CAP: DealError = { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] };
+export const OVER_DAILY_CAP: DealError = { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] };
 
-interface Assessed {
+export interface Assessed {
   readonly quote: Quote;
   readonly decision: ReturnType<typeof checkDealLimits>;
   readonly price: Money;
@@ -544,7 +544,7 @@ interface Assessed {
  * Checks the terms, the limits of both sides and of the platform, and works out the money breakdown.
  * Takes locks so that two deals created at the same moment cannot both slip under one limit.
  */
-async function assess(
+export async function assess(
   tx: Queryable,
   ctx: Context,
   rules: RuleSet,
@@ -588,10 +588,10 @@ async function assess(
   return ok({ quote: quoted.value, decision, price });
 }
 
-const quoteView = (q: Quote): QuoteView =>
+export const quoteView = (q: Quote): QuoteView =>
   toStorable({ price: q.price, fee: q.fee, vat: q.vat, buyerPays: q.buyerPays, sellerReceives: q.sellerReceives }) as QuoteView;
 
-async function storeVersion(
+export async function storeVersion(
   tx: Queryable,
   dealId: string,
   agreement: Agreement,
@@ -675,7 +675,7 @@ async function isOrganisation(tx: Queryable, ctx: Context, party: string): Promi
   return ((await tx.query("SELECT app.is_organisation($1, $2) AS yes", [party, ctx.mode])).rows[0] as { yes: boolean }).yes;
 }
 
-async function isMember(tx: Queryable, organisationId: string, party: string): Promise<boolean> {
+export async function isMember(tx: Queryable, organisationId: string, party: string): Promise<boolean> {
   const found = await tx.query("SELECT 1 FROM app.organisation_members WHERE organisation_id = $1 AND member_id = $2 AND removed_at IS NULL", [
     organisationId,
     party,
@@ -683,7 +683,7 @@ async function isMember(tx: Queryable, organisationId: string, party: string): P
   return found.rows.length > 0;
 }
 
-async function mustLoad(tx: Queryable, ctx: Context, dealId: string): Promise<Result<DealRow, DealError>> {
+export async function mustLoad(tx: Queryable, ctx: Context, dealId: string): Promise<Result<DealRow, DealError>> {
   const deal = await loadDeal(tx, ctx, dealId, true);
   return deal === null ? err({ code: "NOT_FOUND" }) : ok(deal);
 }
@@ -778,7 +778,7 @@ export function acceptTerms(
 }
 
 /** Creates the holding the buyer pays into, with the amounts of the version both sides accepted. */
-async function openHolding(tx: Queryable, ctx: Context, deal: DealRow): Promise<void> {
+export async function openHolding(tx: Queryable, ctx: Context, deal: DealRow): Promise<void> {
   const terms = await tx.query("SELECT quote FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [deal.id, deal.agreement.version]);
   const q = (terms.rows[0] as { quote: QuoteView }).quote;
   const amount = (value: MoneyView): string => unwrap(fromJson(value)).amount.toString();

@@ -752,11 +752,24 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
   }
 
   const deal = "/v1/deals/01900000-0000-7000-8000-000000000000";
+  const LINK_TERMS = {
+    category: "phone_electronics",
+    item: { title: "Phone", condition: "New", included: "" },
+    price: { amount: "100000", currency: "ETB" },
+    feePayer: "seller",
+    delivery: { method: "shipped", hours: 72 },
+    inspectionHours: 24,
+    acceptancePoints: ["It turns on"],
+    returnRule: "return_for_refund",
+  };
   const STEP_UP_ROUTES = [
     // Who belongs to an organisation, and in which role, decides who may act on its money.
     ["/v1/orgs/:id/invites", { role: "viewer" }],
     ["/v1/orgs/:id/members/:memberId/role", { role: "viewer" }],
     ["/v1/orgs/:id/members/:memberId/remove", undefined],
+    // A payment link's terms are the organisation's acceptance, for every deal made from it.
+    ["/v1/orgs/:id/links", { terms: LINK_TERMS }],
+    ["/v1/orgs/:id/links/:linkId/terms", { terms: LINK_TERMS }],
     ["/v1/deals/:id/cancel-requests", {}],
     ["/v1/deals/:id/cancel-requests/:requestId/answer", { agree: true }],
     ["/v1/deals/:id/dispute-offers", { kind: "RELEASE" }],
@@ -776,7 +789,8 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
         .replace(":id", "01900000-0000-7000-8000-000000000000")
         .replace(":requestId", "01900000-0000-7000-8000-000000000001")
         .replace(":offerId", "01900000-0000-7000-8000-000000000002")
-        .replace(":memberId", "user_2");
+        .replace(":memberId", "user_2")
+        .replace(":linkId", "01900000-0000-7000-8000-000000000003");
       const refused = await call("POST", url, { headers: bearer, key: key(), ...(body === undefined ? {} : { body }) });
       expect([path, refused.status, refused.body.code]).toEqual([path, 403, "STEP_UP_NEEDED"]);
     }
@@ -1194,5 +1208,42 @@ describe("acting for an organisation (R3 step 3; docs/adr/0006-organisations-and
     expect((await call("GET", `/v1/deals/${dealId}`, as(viewer))).status).toBe(200);
     const refused = await call("POST", `/v1/deals/${dealId}/key-points/${KEY_POINTS[0]}/confirm`, { ...as(viewer), key: key(), body: { version: 1 } });
     expect([refused.status, refused.body.code]).toEqual([403, "FORBIDDEN"]);
+  });
+});
+
+describe("payment links over HTTP (R3 step 4)", () => {
+  it("makes a link, shows it to anyone by its code, and lets a signed-in buyer buy through it", async () => {
+    const owner = kit.person();
+    const org = (await call("POST", "/v1/orgs", { user: owner, key: key(), body: { name: "Link Trading PLC" } })).body.id as string;
+    kit.levels.set(org, "L2");
+    const { delivery: _delivery, ...rest } = terms();
+    const made = await call("POST", `/v1/orgs/${org}/links`, {
+      user: owner,
+      key: key(),
+      body: { terms: { ...rest, delivery: { method: "shipped", hours: 48 } }, maxDeals: 5 },
+    });
+    expect(made.status).toBe(201);
+    const code = made.body.code as string;
+
+    // No sign-in needed to read it, and it says nothing of who made it.
+    const shown = await call("GET", `/v1/links/${code}`);
+    expect(shown.status).toBe(200);
+    expect(shown.body.seller).toEqual({ name: "Link Trading PLC" });
+    expect(JSON.stringify(shown.body)).not.toContain(owner);
+    expect((await call("GET", "/v1/links/nosuchcode")).body.code).toBe("NOT_FOUND");
+
+    const body = { version: 1, confirmed: [...KEY_POINTS], buyerPays: shown.body.quote.buyerPays };
+    expect((await call("POST", `/v1/links/${code}/deals`, { key: key(), body })).status).toBe(401);
+    // Buying is a person's own: the organisation header is refused.
+    expect((await call("POST", `/v1/links/${code}/deals`, { user: owner, headers: { "x-escrow-organisation": org }, key: key(), body })).body.code).toBe(
+      "NOT_FOR_ORGANISATIONS",
+    );
+    const bought = await call("POST", `/v1/links/${code}/deals`, { user: kit.person(), key: key(), body });
+    expect([bought.status, bought.body.state, bought.body.sellerId]).toEqual([201, "AGREED", org]);
+
+    expect((await call("GET", `/v1/orgs/${org}/links`, { user: owner })).body.links[0]).toMatchObject({ code, dealsMade: 1, maxDeals: 5 });
+    const off = await call("POST", `/v1/orgs/${org}/links/${made.body.id}/disable`, { user: owner, key: key() });
+    expect(off.body.disabled).toBe(true);
+    expect((await call("POST", `/v1/links/${code}/deals`, { user: kit.person(), key: key(), body })).body.code).toBe("LINK_UNAVAILABLE");
   });
 });

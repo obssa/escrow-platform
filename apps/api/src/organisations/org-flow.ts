@@ -52,7 +52,7 @@ export interface OrgView {
 }
 
 /** The reader's role in the organisation, read in its own transaction; null when they are not a member. */
-async function roleIn(tx: Queryable, organisationId: string, memberId: string): Promise<OrgRole | null> {
+export async function roleIn(tx: Queryable, organisationId: string, memberId: string): Promise<OrgRole | null> {
   const found = await tx.query("SELECT role FROM app.organisation_members WHERE organisation_id = $1 AND member_id = $2 AND removed_at IS NULL", [
     organisationId,
     memberId,
@@ -91,7 +91,7 @@ async function event(
 }
 
 /** A member's role, after checking they are one and may do `permission`. */
-async function memberMay(
+export async function memberMay(
   tx: Queryable,
   ctx: OrgContext,
   organisationId: string,

@@ -1,4 +1,4 @@
-import { CATEGORIES, FEE_PAYERS } from "@escrow/domain";
+import { CATEGORIES, FEE_PAYERS, KEY_POINTS } from "@escrow/domain";
 import { z } from "zod";
 import { DECISION_REASONS } from "../deals/case-flow.js";
 import { DISPUTE_REASONS, DISPUTE_TERMS } from "../deals/dispute-flow.js";
@@ -132,3 +132,25 @@ export const seenVersionBody = z.object({ version: z.number().int().min(1) }).st
 export const orgCreateBody = z.object({ name: z.string().min(1).max(100) }).strict();
 export const orgRoleBody = z.object({ role: z.string().min(1).max(20) }).strict();
 export const orgJoinBody = z.object({ invite: z.string().min(1).max(100) }).strict();
+
+/** Payment links (ADR 0006, section 3): a deal's terms, with delivery a number of hours after buying. */
+export const linkTerms = terms
+  .omit({ delivery: true })
+  .extend({ delivery: z.object({ method: z.enum(DELIVERY_METHODS), hours: z.number().int() }).strict() })
+  .strict();
+export const linkCreateBody = z
+  .object({
+    terms: linkTerms,
+    maxDeals: z.number().int().min(1).max(100_000).nullable().optional(),
+    endsAt: z.number().int().positive().nullable().optional(),
+  })
+  .strict();
+export const linkTermsBody = z.object({ terms: linkTerms }).strict();
+/** Buying through a link: the version read, the key points confirmed (all of them) and what the buyer was shown they pay. */
+export const linkBuyBody = z
+  .object({
+    version: z.number().int().min(1),
+    confirmed: z.array(z.string().max(40)).max(KEY_POINTS.length * 2),
+    buyerPays: money,
+  })
+  .strict();
