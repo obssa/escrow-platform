@@ -218,6 +218,40 @@ describe("the audit log", { timeout: 120_000 }, () => {
     await unguarded("DELETE FROM app.switch_events WHERE changed_by = 'from_the_future'");
   });
 
+  it("after a logical restore, says how far the server's count is behind the log, and closes the gap", async () => {
+    const gap = async (): Promise<number> => Number((await db.owner.query("SELECT audit.restore_gap() AS n")).rows[0]?.n);
+    expect(await gap()).toBe(0);
+    // As a record copied from a server that had counted further: stamped ahead of this one.
+    const next = BigInt((await db.owner.query("SELECT pg_snapshot_xmax(pg_current_snapshot())::text AS x")).rows[0]?.x as string);
+    const ahead = next + 1500n;
+    await unguarded(
+      "INSERT INTO app.switch_events (name, is_on, changed_by, at, created_xid) VALUES ('payouts_paused', true, 'copied_ahead', now(), $1::text::xid8)",
+      [ahead.toString()],
+    );
+    expect(await gap()).toBeGreaterThan(1400);
+    expect((await pendingAudit(db.app)).impossible).toBe(1);
+    // Only the owner sees or closes the gap.
+    await expect(db.app.query("SELECT audit.restore_gap()")).rejects.toThrow(/permission denied/);
+    await expect(db.app.query(`CALL audit.advance_xid('${ahead}')`)).rejects.toThrow(/permission denied/);
+    // Never inside a transaction block, and never for a gap that would bring on wraparound protection.
+    await expect(db.owner.query(`CALL audit.advance_xid('${next + 2_000_000_000n}')`)).rejects.toThrow(/over a billion/);
+    await db.owner.query("BEGIN");
+    await expect(db.owner.query(`CALL audit.advance_xid('${ahead}')`)).rejects.toThrow(/invalid transaction termination/);
+    await db.owner.query("ROLLBACK");
+    await db.owner.query(`CALL audit.advance_xid('${ahead}')`);
+    expect(await gap()).toBe(0);
+    // The copied record is sealed in its place, and what is written now comes after it.
+    const later = (await record(db.app, "after_the_restore")).rows[0]?.id as string;
+    await sealAll();
+    const sealed = await db.app.query(
+      "SELECT s.row_id, s.row_xid::text AS xid FROM audit.seals s JOIN app.switch_events e ON e.id = s.row_id WHERE e.changed_by IN ('copied_ahead', 'after_the_restore') ORDER BY s.id",
+    );
+    expect(sealed.rows.map((row) => row.row_id)).toEqual([expect.any(String), later]);
+    expect(BigInt(sealed.rows[0]?.xid as string)).toBe(ahead);
+    expect((await pendingAudit(db.app)).impossible).toBe(0);
+    expect(await verifyAudit(db.app)).toEqual([]);
+  });
+
   it("does not seal a table whose columns or types changed until a layout is added, and keeps old seals whole after", async () => {
     await db.owner.query("ALTER TABLE app.switch_events ADD COLUMN note text");
     const id = (await record(db.app, "with_a_new_column")).rows[0]?.id as string;
