@@ -219,8 +219,14 @@ describe("the audit log", { timeout: 120_000 }, () => {
   });
 
   it("after a logical restore, says how far the server's count is behind the log, and closes the gap", async () => {
-    const gap = async (): Promise<number> => Number((await db.owner.query("SELECT audit.restore_gap() AS n")).rows[0]?.n);
-    expect(await gap()).toBe(0);
+    const state = async (oldNext?: bigint) => {
+      const row = (
+        await db.owner.query(`SELECT gap::text, target::text, behind FROM audit.restore_state(${oldNext === undefined ? "" : `'${oldNext}'::xid8`})`)
+      ).rows[0] as { gap: string; target: string; behind: string[] };
+      return { gap: BigInt(row.gap), target: BigInt(row.target), behind: row.behind };
+    };
+    expect((await state()).gap).toBe(0n);
+    expect((await state()).behind).toEqual([]);
     // As a record copied from a server that had counted further: stamped ahead of this one.
     const next = BigInt((await db.owner.query("SELECT pg_snapshot_xmax(pg_current_snapshot())::text AS x")).rows[0]?.x as string);
     const ahead = next + 1500n;
@@ -228,18 +234,22 @@ describe("the audit log", { timeout: 120_000 }, () => {
       "INSERT INTO app.switch_events (name, is_on, changed_by, at, created_xid) VALUES ('payouts_paused', true, 'copied_ahead', now(), $1::text::xid8)",
       [ahead.toString()],
     );
-    expect(await gap()).toBeGreaterThan(1400);
+    // The exact target, whatever other sessions on the server use meanwhile; the old server's next id raises it.
+    expect((await state()).target).toBe(ahead);
+    expect((await state()).gap).toBeGreaterThan(0n);
+    expect((await state(ahead + 1000n)).target).toBe(ahead + 999n);
     expect((await pendingAudit(db.app)).impossible).toBe(1);
     // Only the owner sees or closes the gap.
-    await expect(db.app.query("SELECT audit.restore_gap()")).rejects.toThrow(/permission denied/);
-    await expect(db.app.query(`CALL audit.advance_xid('${ahead}')`)).rejects.toThrow(/permission denied/);
+    await expect(db.app.query("SELECT * FROM audit.restore_state()")).rejects.toThrow(/permission denied/);
+    await expect(db.app.query("CALL audit.advance_xid()")).rejects.toThrow(/permission denied/);
     // Never inside a transaction block, and never for a gap that would bring on wraparound protection.
     await expect(db.owner.query(`CALL audit.advance_xid('${next + 2_000_000_000n}')`)).rejects.toThrow(/over a billion/);
     await db.owner.query("BEGIN");
-    await expect(db.owner.query(`CALL audit.advance_xid('${ahead}')`)).rejects.toThrow(/invalid transaction termination/);
+    await expect(db.owner.query("CALL audit.advance_xid()")).rejects.toThrow(/invalid transaction termination/);
     await db.owner.query("ROLLBACK");
-    await db.owner.query(`CALL audit.advance_xid('${ahead}')`);
-    expect(await gap()).toBe(0);
+    // It works out its own target.
+    await db.owner.query("CALL audit.advance_xid()");
+    expect((await state()).gap).toBe(0n);
     // The copied record is sealed in its place, and what is written now comes after it.
     const later = (await record(db.app, "after_the_restore")).rows[0]?.id as string;
     await sealAll();
@@ -250,6 +260,17 @@ describe("the audit log", { timeout: 120_000 }, () => {
     expect(BigInt(sealed.rows[0]?.xid as string)).toBe(ahead);
     expect((await pendingAudit(db.app)).impossible).toBe(0);
     expect(await verifyAudit(db.app)).toEqual([]);
+  });
+
+  it("names an id sequence left behind its table, as logical replication leaves it", async () => {
+    const behind = async () => (await db.owner.query("SELECT behind FROM audit.restore_state()")).rows[0]?.behind as string[];
+    await db.owner.query("SELECT setval(pg_get_serial_sequence('audit.seals', 'id'), 1)");
+    try {
+      expect(await behind()).toEqual(["audit.seals"]);
+    } finally {
+      await db.owner.query("SELECT setval(pg_get_serial_sequence('audit.seals', 'id'), (SELECT max(id) FROM audit.seals))");
+    }
+    expect(await behind()).toEqual([]);
   });
 
   it("does not seal a table whose columns or types changed until a layout is added, and keeps old seals whole after", async () => {
