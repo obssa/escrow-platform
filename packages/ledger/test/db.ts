@@ -16,6 +16,9 @@ export interface TestDatabase {
   /** Connected as the application: a login that is only a member of escrow_app. */
   readonly app: pg.Pool;
   readonly appUri: string;
+  /** Connected as a login that is only a member of escrow_audit: the one that may run the audit log's check. */
+  readonly audit: pg.Pool;
+  readonly auditUri: string;
   readonly ownerUri: string;
   close(): Promise<void>;
 }
@@ -49,13 +52,24 @@ export async function freshDatabase(options: { readonly migrated?: boolean; read
   appUri.password = password;
   const app = new pg.Pool({ connectionString: appUri.toString(), max: 10 });
 
+  await owner.query("DO $$ BEGIN CREATE ROLE escrow_audit NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$");
+  const auditLogin = `audit_${unique()}`;
+  await owner.query(`CREATE ROLE ${auditLogin} LOGIN PASSWORD '${password}' IN ROLE escrow_audit`);
+  const auditUri = new URL(ownerUri);
+  auditUri.username = auditLogin;
+  auditUri.password = password;
+  const audit = new pg.Pool({ connectionString: auditUri.toString(), max: 2 });
+
   return {
     owner,
     app,
     appUri: appUri.toString(),
+    audit,
+    auditUri: auditUri.toString(),
     ownerUri: ownerUri.toString(),
     close: async () => {
       await app.end();
+      await audit.end();
       await owner.end();
     },
   };

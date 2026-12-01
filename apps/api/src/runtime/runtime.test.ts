@@ -27,6 +27,7 @@ describe("configuration", () => {
       value: {
         databaseUrl: url,
         migrationDatabaseUrl: null,
+        auditDatabaseUrl: null,
         host: "127.0.0.1",
         port: 8080,
         mode: "test",
@@ -50,6 +51,7 @@ describe("configuration", () => {
     const config = readConfig({
       DATABASE_URL: url,
       MIGRATION_DATABASE_URL: "postgresql://owner@db/escrow",
+      AUDIT_DATABASE_URL: "postgresql://checker@db/escrow",
       HOST: "0.0.0.0",
       PORT: "9090",
       MODE: "test",
@@ -71,6 +73,7 @@ describe("configuration", () => {
       value: {
         databaseUrl: url,
         migrationDatabaseUrl: "postgresql://owner@db/escrow",
+        auditDatabaseUrl: "postgresql://checker@db/escrow",
         host: "0.0.0.0",
         port: 9090,
         mode: "test",
@@ -404,6 +407,7 @@ describe("the running service in test mode", () => {
     const config: Config = {
       databaseUrl: db.appUri,
       migrationDatabaseUrl: db.ownerUri,
+      auditDatabaseUrl: db.auditUri,
       host: "127.0.0.1",
       port: 0,
       mode: "test",
@@ -531,6 +535,7 @@ describe("the running service in test mode", () => {
     const config: Config = {
       databaseUrl: db.appUri,
       migrationDatabaseUrl: null,
+      auditDatabaseUrl: db.auditUri,
       host: "127.0.0.1",
       port: 0,
       mode: "test",
@@ -629,6 +634,7 @@ describe("the running service in test mode", () => {
     const config: Config = {
       databaseUrl: db.appUri,
       migrationDatabaseUrl: null,
+      auditDatabaseUrl: db.auditUri,
       host: "127.0.0.1",
       port: 0,
       mode: "test",
@@ -654,10 +660,40 @@ describe("the running service in test mode", () => {
     await expect(fetch(`${second.url}/healthz`)).rejects.toThrow();
   });
 
+  it("says at start-up when the audit log will not be checked, for want of the audit role's login", async () => {
+    const config: Config = {
+      databaseUrl: db.appUri,
+      migrationDatabaseUrl: null,
+      auditDatabaseUrl: null,
+      host: "127.0.0.1",
+      port: 0,
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 2,
+      handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: null,
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: null,
+      trustProxy: [],
+      apiClientSecret: null,
+      staffClientSecret: null,
+      passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
+    };
+    const errors: string[] = [];
+    const service = await start(config, { info: () => {}, error: (where, error) => void errors.push(`${where}: ${String(error)}`) });
+    await service.stop();
+    expect(errors.filter((line) => line.startsWith("audit_check"))).toEqual([
+      "audit_check: Error: AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked",
+    ]);
+  });
+
   it("while previous keys are kept, says how much still needs them", async () => {
     const config: Config = {
       databaseUrl: db.appUri,
       migrationDatabaseUrl: null,
+      auditDatabaseUrl: db.auditUri,
       host: "127.0.0.1",
       port: 0,
       mode: "test",
