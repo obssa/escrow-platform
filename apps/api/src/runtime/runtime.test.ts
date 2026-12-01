@@ -1,4 +1,4 @@
-import { KEY_POINTS } from "@escrow/domain";
+import { KEY_POINTS, ok } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js"
 import { acceptDelivery, markDelivered } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer } from "../http/server.js";
+import { transact } from "../platform/db.js";
 import { allMigrations } from "../platform/migrations.js";
 import { type Config, readConfig } from "./config.js";
 import { createSandbox } from "./sandbox.js";
@@ -563,6 +564,24 @@ describe("the running service in test mode", () => {
       await db.owner.query("ALTER TABLE IF EXISTS app.deals_gone RENAME TO deals");
       await service.stop();
     }
+  });
+
+  it("ends a transaction left idle, failing it rather than the process, and goes on working", async () => {
+    const pool = connect({ databaseUrl: db.appUri, poolSize: 1 }, { info: () => {}, error: () => {} });
+    expect((await pool.query("SHOW idle_in_transaction_session_timeout")).rows).toEqual([{ idle_in_transaction_session_timeout: "30s" }]);
+    await pool.end();
+    const seen: string[] = [];
+    const short = connect({ databaseUrl: db.appUri, poolSize: 1 }, { info: () => {}, error: (where) => void seen.push(where) }, 200);
+    const left = transact(short, async (tx) => {
+      await tx.query("SELECT 1");
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      await tx.query("SELECT 2");
+      return ok(true);
+    });
+    await expect(left).rejects.toThrow();
+    // The broken connection was closed, not handed out again: the next transaction gets a new one.
+    expect(await transact(short, async (tx) => ok((await tx.query("SELECT 3 AS n")).rows[0]))).toEqual(ok({ n: 3 }));
+    await short.end();
   });
 
   it("reports a database connection that breaks while idle instead of crashing", async () => {

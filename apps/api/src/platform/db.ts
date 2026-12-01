@@ -10,7 +10,14 @@ import type { Queryable } from "@escrow/ledger";
  */
 
 export interface Connection extends Queryable {
-  release(): void;
+  /** Given an error, the connection is broken: the pool closes it instead of handing it out again. */
+  release(error?: Error): void;
+  /**
+   * The server can end a session while it is held (a transaction left idle too long, a restart). A pg client says so
+   * by an "error" event, which with no listener would end the process: transactions listen while they hold one.
+   */
+  on?(event: "error", listener: (error: Error) => void): unknown;
+  removeListener?(event: "error", listener: (error: Error) => void): unknown;
 }
 
 /** A connection pool. A pg Pool fits. */
@@ -43,6 +50,12 @@ async function rollback(connection: Connection): Promise<void> {
 export async function transact<T, E>(pool: Pool, work: (tx: Queryable) => Promise<Result<T, E>>, attempts = 3): Promise<Result<T, E>> {
   for (let attempt = 1; ; attempt += 1) {
     const connection = await pool.connect();
+    // An error the server sends while this connection is held breaks it: its next query fails, and the process carries on.
+    let broken: Error | undefined;
+    const onError = (error: Error): void => {
+      broken = error;
+    };
+    connection.on?.("error", onError);
     try {
       await connection.query("BEGIN");
       const result = await work(connection);
@@ -52,7 +65,8 @@ export async function transact<T, E>(pool: Pool, work: (tx: Queryable) => Promis
       await rollback(connection);
       if (attempt >= attempts || !isRetryable(error)) throw error;
     } finally {
-      connection.release();
+      connection.removeListener?.("error", onError);
+      connection.release(broken);
     }
   }
 }

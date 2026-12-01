@@ -4,6 +4,8 @@
 -- ledger and call ledger.post(), and nothing more. Migrations run as escrow_owner.
 CREATE ROLE escrow_app NOLOGIN;
 CREATE ROLE escrow_api LOGIN PASSWORD 'local-app' IN ROLE escrow_app;
+-- The API sets this on its own connections too; set here, it also covers a session opened by hand with this login.
+ALTER ROLE escrow_api SET idle_in_transaction_session_timeout = '30s';
 
 -- Only the roles that need this database may connect to it. Roles are server-wide, so without this a
 -- login made for another database on the same server could reach this one's ledger function.
