@@ -35,13 +35,16 @@ async function moneyInTransit(db: Pick<ReleaseContext, "pool">["pool"], currency
        SELECT sum(CASE WHEN p.direction = k.normal_side THEN p.amount ELSE -p.amount END) AS balance
          FROM ledger.postings p JOIN ledger.account_kinds k ON k.kind = p.account_kind
         WHERE p.account_kind IN ('payout_in_transit', 'refund_in_transit') AND p.currency = $1
-          -- Booked in transit before the provider is asked. Only a transfer it has answered for (its own reference is
-          -- kept) and that is still on its way is in its hands: one it never took, or failed and gave back, is still
-          -- in its balance, and counting it again would hide a shortfall (review of #113).
-          AND (EXISTS (SELECT 1 FROM app.payouts o WHERE p.account_kind = 'payout_in_transit' AND o.id::text = p.account_subject
-                        AND o.state = 'SUBMITTED' AND o.provider_reference IS NOT NULL)
-               OR EXISTS (SELECT 1 FROM app.refunds r WHERE p.account_kind = 'refund_in_transit' AND r.id::text = p.account_subject
-                        AND r.state = 'SUBMITTED' AND r.provider_reference IS NOT NULL))
+          -- Booked in transit before the provider is asked. Only a transfer still on its way whose current attempt the
+          -- provider holds (it accepted it, or said it has it) is in its hands: one it never took, or failed and gave
+          -- back, is still in its balance, and counting it again would hide a shortfall (reviews of #113 and #116). Per
+          -- attempt, so a requeued transfer the provider has not yet taken is not counted for its earlier attempt.
+          AND (EXISTS (SELECT 1 FROM app.payouts o JOIN app.transfer_attempts t ON t.reference = coalesce(o.retry_reference, o.id)
+                        WHERE p.account_kind = 'payout_in_transit' AND o.id::text = p.account_subject
+                          AND o.state = 'SUBMITTED' AND t.provider_has_it_at IS NOT NULL)
+               OR EXISTS (SELECT 1 FROM app.refunds r JOIN app.transfer_attempts t ON t.reference = coalesce(r.retry_reference, r.id)
+                        WHERE p.account_kind = 'refund_in_transit' AND r.id::text = p.account_subject
+                          AND r.state = 'SUBMITTED' AND t.provider_has_it_at IS NOT NULL))
         GROUP BY p.account_kind, p.account_subject
      ) per_account`,
     [currency],
@@ -49,15 +52,23 @@ async function moneyInTransit(db: Pick<ReleaseContext, "pool">["pool"], currency
   return BigInt((found.rows[0] as { total: string }).total);
 }
 
-/** The kinds of thing found wrong, and by how much coverage was short (0 when it was not). */
+/**
+ * What was found wrong, item by item: each entry, account or chart problem named with its kind (`tampered:17`,
+ * `negative:customer_payable:...`), and the sizes of the two that are amounts. Every item counts, not only the ones a
+ * finding names (review of #116).
+ */
 export interface Allowed {
-  readonly kinds: readonly string[];
+  readonly items: readonly string[];
+  /** How far the trial balance is off, as a size (0 when it is not). */
+  readonly trialBalance: bigint;
+  /** By how much coverage is short (0 when it is not). */
   readonly shortfall: bigint;
 }
 
 /**
- * What the books' watch remembers: what it last paused payouts for, so a person's decision to allow payouts despite it
- * stands while nothing new is found and coverage is short by no more. Kept in memory: a restart pauses once again.
+ * What the books' watch remembers: what it paused payouts for when it first paused them, so a person's decision to
+ * allow payouts despite it stands while nothing new is found and no amount grows. What is found while payouts stay
+ * paused is said, but does not count as allowed. Kept in memory: a restart pauses once again.
  */
 export interface BooksWatch {
   pausedFor: Allowed | null;
@@ -68,7 +79,7 @@ export const newBooksWatch = (): BooksWatch => ({ pausedFor: null });
 export interface BooksFindings {
   /** Something is wrong with the money: payouts must stop until a person has looked. */
   readonly broken: readonly string[];
-  /** What kind of thing each broken finding is (one per kind), and by how much coverage is short. */
+  /** Each thing found wrong, and the sizes of the amounts. */
   readonly found: Allowed;
   /** Something could not be checked this time (the provider did not answer, say). Said, but nothing is paused. */
   readonly unchecked: readonly string[];
@@ -77,22 +88,38 @@ export interface BooksFindings {
 /** Runs the checks. Findings hold only entry ids, account kinds and ids, and amounts in santim: no personal data. */
 export async function checkBooks(ctx: Pick<ReleaseContext, "pool" | "provider">): Promise<BooksFindings> {
   const broken: string[] = [];
-  const kinds: string[] = [];
+  const items: string[] = [];
+  let trialBalance = 0n;
   let shortfall = 0n;
   const unchecked: string[] = [];
-  const add = (kind: string, said: string): void => {
-    kinds.push(kind);
+  const add = (kind: string, found: readonly string[], said: string): void => {
+    items.push(...found.map((each) => `${kind}:${each}`));
     broken.push(said);
   };
   const books = await checkLedger(ctx.pool);
-  if (books.unbalancedEntries.length > 0) add("unbalanced", `entries that do not balance: ${named(books.unbalancedEntries.map(String))}`);
-  if (books.trialBalanceDifference !== 0n) add("trial_balance", `the trial balance is off by ${books.trialBalanceDifference} santim`);
-  if (books.negativeBalances.length > 0)
-    add("negative", `accounts owed to customers below zero: ${named(books.negativeBalances.map((d) => `${d.accountKind}:${d.accountSubject}`))}`);
-  if (books.drift.length > 0)
-    add("drift", `running balances that differ from the journal: ${named(books.drift.map((d) => `${d.accountKind}:${d.accountSubject}`))}`);
-  if (books.tamperedEntries.length > 0) add("tampered", `entries changed after they were written: ${named(books.tamperedEntries.map(String))}`);
-  if (books.chartProblems.length > 0) add("chart", `the chart of accounts differs from the code: ${named(books.chartProblems)}`);
+  const accounts = (list: readonly { readonly accountKind: string; readonly accountSubject: string }[]) =>
+    list.map((d) => `${d.accountKind}:${d.accountSubject}`);
+  if (books.unbalancedEntries.length > 0) {
+    const entries = books.unbalancedEntries.map(String);
+    add("unbalanced", entries, `entries that do not balance: ${named(entries)}`);
+  }
+  if (books.trialBalanceDifference !== 0n) {
+    trialBalance = books.trialBalanceDifference < 0n ? -books.trialBalanceDifference : books.trialBalanceDifference;
+    add("trial_balance", [""], `the trial balance is off by ${books.trialBalanceDifference} santim`);
+  }
+  if (books.negativeBalances.length > 0) {
+    const found = accounts(books.negativeBalances);
+    add("negative", found, `accounts owed to customers below zero: ${named(found)}`);
+  }
+  if (books.drift.length > 0) {
+    const found = accounts(books.drift);
+    add("drift", found, `running balances that differ from the journal: ${named(found)}`);
+  }
+  if (books.tamperedEntries.length > 0) {
+    const entries = books.tamperedEntries.map(String);
+    add("tampered", entries, `entries changed after they were written: ${named(entries)}`);
+  }
+  if (books.chartProblems.length > 0) add("chart", books.chartProblems, `the chart of accounts differs from the code: ${named(books.chartProblems)}`);
 
   // Whatever happens to the provider's answer, what the ledger checks found is kept.
   let balance: Awaited<ReturnType<ReleaseContext["provider"]["getBalance"]>>;
@@ -111,6 +138,7 @@ export async function checkBooks(ctx: Pick<ReleaseContext, "pool" | "provider">)
         shortfall = coverage.shortfall;
         add(
           "coverage",
+          [""],
           `the provider's balance (${available.amount} santim, and ${inHand} in transfers in hand) does not cover what is owed to customers (${coverage.liabilities}): short by ${coverage.shortfall}`,
         );
       }
@@ -118,12 +146,18 @@ export async function checkBooks(ctx: Pick<ReleaseContext, "pool" | "provider">)
       unchecked.push(`coverage not checked: ${errorName(error)}`);
     }
   } else unchecked.push(`coverage not checked: the provider's balance could not be read (${balance.error.code})`);
-  return { broken, found: { kinds, shortfall }, unchecked };
+  return { broken, found: { items, trialBalance, shortfall }, unchecked };
 }
 
-/** Whether everything found now was already found when a person allowed payouts: no new kind, and no larger shortfall. */
-const allowedAlready = (now: Allowed, allowed: Allowed | null): boolean =>
-  allowed !== null && now.kinds.every((kind) => allowed.kinds.includes(kind)) && now.shortfall <= allowed.shortfall;
+/**
+ * Whether everything found now was already found when a person allowed payouts: no new entry, account or problem, the
+ * trial balance off by no more, and coverage short by no more.
+ */
+function allowedAlready(now: Allowed, allowed: Allowed | null): boolean {
+  if (allowed === null) return false;
+  const known = new Set(allowed.items);
+  return now.items.every((item) => known.has(item)) && now.trialBalance <= allowed.trialBalance && now.shortfall <= allowed.shortfall;
+}
 
 /** The name of an error and its code, never its text, which may quote data (platform/loggable.ts). */
 function errorName(error: unknown): string {
@@ -134,8 +168,8 @@ function errorName(error: unknown): string {
 
 /**
  * Checks the books; on anything broken, pauses payouts and says why. What it paused for, which a person has since
- * looked at and allowed payouts despite, is said again but does not pause again while no new kind of problem appears
- * and coverage is short by no more; anything else pauses. A pause a person made for their own reasons is not taken as
+ * looked at and allowed payouts despite, is said again but does not pause again while no new entry, account or problem
+ * appears and no amount grows; anything else pauses. A pause a person made for their own reasons is not taken as
  * their having looked at these findings: once they switch payouts on, the books pause for them (review of #113).
  */
 export async function watchBooks(
@@ -149,7 +183,11 @@ export async function watchBooks(
     const said = found.broken.join("; ");
     const pause = await payoutSwitch(ctx);
     if (pause.paused) {
-      if (pause.changedById === BOOKS_PAUSE_BY) watch.pausedFor = found.found;
+      // What the books first paused for is what a person reads and may allow; anything found since, while payouts
+      // stay paused, is said here but pauses again once they are switched on (review of #116). After a restart,
+      // nothing is remembered, so what is found now is what they stay paused for.
+      if (pause.changedById === BOOKS_PAUSE_BY) watch.pausedFor ??= found.found;
+      else watch.pausedFor = null;
       tell.problem(new LoggableError(`books: payouts stay paused: ${said}`));
     } else if (allowedAlready(found.found, watch.pausedFor)) {
       tell.problem(new LoggableError(`books: payouts allowed by a person while still: ${said}`));

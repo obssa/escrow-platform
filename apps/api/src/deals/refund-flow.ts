@@ -19,7 +19,7 @@ import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Context, loadDeal, recordDecision, TS, UUID } from "./agreement-flow.js";
-import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
+import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, providerHasIt, recordAttempt, watchedAttempts } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
   bounded,
@@ -311,7 +311,10 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
     // A refusal can mean the provider already has a refund under this reference (an earlier send whose
     // answer was lost). Only when the provider confirms it has none is the money owed back again.
     const known = await bounded(confirmTransfer(ctx.provider, "refund", expected), PROVIDER_CALL_MS, { outcome: "retry", error: NO_ANSWER.error });
-    if (known.outcome === "confirmed" || known.outcome === "not_yet") return "submitted";
+    if (known.outcome === "confirmed" || known.outcome === "not_yet") {
+      await providerHasIt(ctx.pool, refund.reference, ctx.now());
+      return "submitted";
+    }
     if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") return "retry";
     if (known.outcome === "mismatch") {
       await flagRefund(ctx, refund, `${known.reason}_MISMATCH`);
@@ -323,6 +326,7 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
     // Nothing is booked when another worker has taken the refund over since: its send counts.
     return (await failRefund(ctx, refund, `PROVIDER_${made.error.code}`, sender)) ? "refused" : "nothing_to_do";
   }
+  await providerHasIt(ctx.pool, refund.reference, ctx.now());
   // The provider's own id for the refund. Kept whichever worker learns it first.
   await ctx.pool.query("UPDATE app.refunds SET provider_reference = $2 WHERE id = $1 AND provider_reference IS NULL", [
     refund.id,
@@ -439,7 +443,11 @@ export async function settleRefund(ctx: FundingContext, refundId: string): Promi
     outcome: "retry",
     error: NO_ANSWER.error,
   });
-  if (outcome.outcome === "not_yet") return "not_yet";
+  if (outcome.outcome === "not_yet") {
+    // The provider has it, still on its way.
+    await providerHasIt(ctx.pool, refund.reference, ctx.now());
+    return "not_yet";
+  }
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
   if (outcome.outcome === "retry") return outcome.error.code === "NOT_FOUND" ? "not_yet" : "retry";
   if (outcome.outcome === "mismatch") {

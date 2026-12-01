@@ -38,7 +38,7 @@ import { type HeldReason, payeeHeldUntil } from "./payee-hold.js";
 export { type HeldReason, payeeHeldUntil };
 
 import { keyFingerprint } from "../platform/key-fingerprint.js";
-import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
+import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, providerHasIt, recordAttempt, watchedAttempts } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
   bounded,
@@ -862,8 +862,12 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
         // Requeued since it was read (perhaps with its account changed): try again with what is true now.
         if (current.attempt !== payout.attempt || current.reference !== payout.reference) return ok("changed");
         // Asked again under the payee's account lock, which trusting a device or adding a passkey also takes: one trusted
-        // since the first look is seen (review of #81).
-        if (UUID.test(payout.seller_id)) await tx.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR SHARE", [payout.seller_id]);
+        // since the first look is seen (review of #81). For an organisation, the accounts of its owners and finance members,
+        // and its membership, the same way (review of #117).
+        if (UUID.test(payout.seller_id)) {
+          await tx.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR SHARE", [payout.seller_id]);
+          await tx.query("SELECT app.lock_organisation_payees($1)", [payout.seller_id]);
+        }
         if ((await payeeHeldUntil(ctx, payout.seller_id, tx)).until > ctx.now()) return ok("new_device");
         // Sent again under the same reference: only to the account it was first sent to (reviews of #81 and #83). If the
         // account is no longer the same, or the first send kept no fingerprint, nothing more goes out under it: a person
@@ -914,7 +918,10 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
     // A refusal can mean the provider already has a transfer under this reference (an earlier send whose
     // answer was lost). Only when the provider confirms it has none is the money owed to the seller again.
     const known = await bounded(confirmTransfer(ctx.provider, "transfer", expected), PROVIDER_CALL_MS, { outcome: "retry", error: NO_ANSWER.error });
-    if (known.outcome === "confirmed" || known.outcome === "not_yet") return "submitted";
+    if (known.outcome === "confirmed" || known.outcome === "not_yet") {
+      await providerHasIt(ctx.pool, payout.reference, ctx.now());
+      return "submitted";
+    }
     if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") return "retry";
     if (known.outcome === "mismatch") {
       await flagPayout(ctx, payout, `${known.reason}_MISMATCH`);
@@ -926,6 +933,7 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
     // Nothing is booked when another worker has taken the payout over since: its send counts.
     return (await failPayout(ctx, payout, `PROVIDER_${transfer.error.code}`, sender)) ? "refused" : "nothing_to_do";
   }
+  await providerHasIt(ctx.pool, payout.reference, ctx.now());
   // The provider's own id for the transfer. Kept whichever worker learns it first.
   await ctx.pool.query("UPDATE app.payouts SET provider_reference = $2 WHERE id = $1 AND provider_reference IS NULL", [
     payout.id,
@@ -958,7 +966,11 @@ export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promi
       error: NO_ANSWER.error,
     },
   );
-  if (outcome.outcome === "not_yet") return "not_yet";
+  if (outcome.outcome === "not_yet") {
+    // The provider has it, still on its way.
+    await providerHasIt(ctx.pool, payout.reference, ctx.now());
+    return "not_yet";
+  }
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
   if (outcome.outcome === "retry") return outcome.error.code === "NOT_FOUND" ? "not_yet" : "retry";
   if (outcome.outcome === "mismatch") {

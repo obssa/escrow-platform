@@ -18,6 +18,16 @@ export type AttemptKind = "payout" | "refund";
 /** How long a given-up reference is watched. Reconciliation against the provider's report covers the rest. */
 export const GIVEN_UP_WATCH_MS = 3 * 24 * 3_600_000;
 
+/**
+ * Records that the provider holds the transfer made under this reference: it accepted it, or said it has it. Per
+ * attempt, so a requeue under a new reference starts again from "not held". The books count money in transit as in the
+ * provider's hands only for the current attempt of a payout or refund still on its way, and only once this is set
+ * (deals/books.ts; review of #116).
+ */
+export async function providerHasIt(db: Pick<Queryable, "query">, reference: string, now: number): Promise<void> {
+  await db.query(`UPDATE app.transfer_attempts SET provider_has_it_at = ${TS(2)} WHERE reference = $1 AND provider_has_it_at IS NULL`, [reference, now]);
+}
+
 /** Records a reference when a request is about to be made under it. Safe to call for every request. */
 export async function recordAttempt(
   tx: Queryable,

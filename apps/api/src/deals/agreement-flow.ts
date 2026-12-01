@@ -107,7 +107,8 @@ export function transactAs<T, E>(
   const organisation = actor.organisation;
   if (organisation === undefined) return transact(pool, work);
   return transactFor(pool, organisation.id, async (tx): Promise<Result<T, E | { readonly code: "FORBIDDEN" }>> => {
-    const found = await tx.query("SELECT role FROM app.organisation_members WHERE organisation_id = $1 AND member_id = $2 AND removed_at IS NULL", [
+    // FOR SHARE: a removal or change of role waits until this action commits, so it takes effect on the next one.
+    const found = await tx.query("SELECT role FROM app.organisation_members WHERE organisation_id = $1 AND member_id = $2 AND removed_at IS NULL FOR SHARE", [
       organisation.id,
       actor.userId,
     ]);
@@ -698,7 +699,12 @@ export async function asParty(
   const loaded = await mustLoad(tx, ctx, dealId);
   if (!loaded.ok) return loaded;
   const side = sideOf(loaded.value, actor);
-  return side === null ? err({ code: "NOT_FOUND" }) : ok({ deal: loaded.value, side });
+  if (side === null) return err({ code: "NOT_FOUND" });
+  // Someone who joined an organisation after buying from it never acts for it in that deal: one person on both sides
+  // (review of #117).
+  const other = side === "buyer" ? loaded.value.seller_id : loaded.value.buyer_id;
+  if (actor.organisation !== undefined && other === actor.userId) return err({ code: "SAME_PARTY" });
+  return ok({ deal: loaded.value, side });
 }
 
 async function saveAgreement(tx: Queryable, ctx: Context, deal: DealRow, agreement: Agreement): Promise<DealRow> {
