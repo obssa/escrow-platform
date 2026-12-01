@@ -99,7 +99,8 @@ describe("an organisation as the seller", () => {
     value(await acceptDelivery(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id }));
 
     // Paid to the organisation, after the wait that follows its making (its first owner is new to its payouts).
-    const payoutId = (await db.app.query("SELECT id, seller_id FROM app.payouts WHERE deal_id = $1", [deal.id])).rows[0] as { id: string; seller_id: string };
+    const payoutId = (await db.app.query("SELECT o.id, d.seller_id FROM app.payouts o JOIN app.deals d ON d.id = o.deal_id WHERE o.deal_id = $1", [deal.id]))
+      .rows[0] as { id: string; seller_id: string };
     expect(payoutId.seller_id).toBe(id);
     expect(await sendPayout(context(), payoutId.id)).toBe("new_device");
     clock.now = START + 25 * HOUR;
@@ -188,8 +189,8 @@ describe("deals kept apart by row-level security (docs/04, threat 8)", () => {
     const { deal } = await sold(a.id, a.owner);
     const copy = `INSERT INTO app.deals (mode, state, buyer_id, seller_id, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement,
                     acceptance_deadline, created_at, updated_at, terms_set_at, organisation_id)
-                  SELECT mode, state, buyer_id, $2, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement,
-                    acceptance_deadline, created_at, updated_at, terms_set_at, $2::uuid FROM app.deals WHERE id = $1`;
+                  SELECT mode, state, buyer_id, $2::text, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement,
+                    acceptance_deadline, created_at, updated_at, terms_set_at, $2::text::uuid FROM app.deals WHERE id = $1`;
     const attempt = async (tenant: string | null, sql: string, values: unknown[]) => {
       const run = async (tx: Queryable) => ok(await tx.query(sql, values));
       return sqlStateOf(tenant === null ? transact(db.app, run) : transactFor(db.app, tenant, run));
