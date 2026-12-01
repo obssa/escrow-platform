@@ -34,9 +34,24 @@ export interface Running {
   stop(): Promise<void>;
 }
 
+/**
+ * How long the audit check's connection may take to connect, and a check to answer, before the worker gives up on it
+ * for that round (review of #105): an address that drops packets must not hold sealing and the rest of the round back.
+ * Client-side limits, which a pooler in transaction mode allows.
+ */
+export const AUDIT_CHECK_LIMITS = { connectMs: 10_000, queryMs: 120_000 } as const;
+
 /** The application's connection pool. A connection that breaks while idle is reported and replaced; it must never crash the process. */
-export function connect(config: Pick<Config, "databaseUrl" | "poolSize">, report: Reporter): pg.Pool {
-  const pool = new pg.Pool({ connectionString: config.databaseUrl, max: config.poolSize });
+export function connect(
+  config: Pick<Config, "databaseUrl" | "poolSize">,
+  report: Reporter,
+  limits?: { readonly connectMs: number; readonly queryMs: number },
+): pg.Pool {
+  const pool = new pg.Pool({
+    connectionString: config.databaseUrl,
+    max: config.poolSize,
+    ...(limits === undefined ? {} : { connectionTimeoutMillis: limits.connectMs, query_timeout: limits.queryMs }),
+  });
   pool.on("error", (error) => report.error("database_pool", error));
   return pool;
 }
@@ -60,7 +75,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
 
   const pool = connect(config, report);
   // The audit check's own login: only it may run the check (docs/03, section 9). One connection is enough.
-  const auditPool = config.auditDatabaseUrl === null ? null : connect({ databaseUrl: config.auditDatabaseUrl, poolSize: 1 }, report);
+  const auditPool = config.auditDatabaseUrl === null ? null : connect({ databaseUrl: config.auditDatabaseUrl, poolSize: 1 }, report, AUDIT_CHECK_LIMITS);
   if (auditPool === null) report.error("audit_check", new Error("AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked"));
   // Worked out now, not on the first payout sent with the key held under its locks (review of #97).
   for (const key of [config.payoutFingerprintSecret, config.payoutFingerprintSecretPrevious]) if (key !== null) keyFingerprint(key, "payout");

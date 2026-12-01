@@ -1,6 +1,7 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { connect } from "../runtime/start.js";
 import { AUDIT_STALL_MS, auditHead, checkAudit, newAuditWatch, pendingAudit, sealAudit, verifyAudit, watchAudit } from "./audit.js";
 import { allMigrations } from "./migrations.js";
 
@@ -209,11 +210,39 @@ describe("the audit log", { timeout: 120_000 }, () => {
 
   it("lets only the audit role run the check, so no other session can move it on and keep what it finds", async () => {
     await expect(db.app.query("SELECT audit.check()")).rejects.toThrow(/permission denied/);
+    // Exactly who may: the audit role, and no one by default (a re-created function would give it back to everyone).
+    const may = async (role: string) =>
+      (await db.owner.query("SELECT has_function_privilege($1, 'audit.check()', 'EXECUTE') AS may", [role])).rows[0]?.may as boolean;
+    expect(await may("escrow_audit")).toBe(true);
+    expect(await may("escrow_app")).toBe(false);
+    expect(await may("public")).toBe(false);
     expect(await checkAudit(db.audit)).toEqual([]);
     // With no audit connection the watch still seals and watches, but never tries the check as the application.
     const problems: string[] = [];
     await watchAudit(db.app, newAuditWatch(), 0, { sealed: () => {}, problem: (error) => problems.push(error.message) }, null);
     expect(problems.some((p) => p.includes("the check failed"))).toBe(false);
+  });
+
+  it("gives up quickly on an audit connection that cannot be reached, and seals all the same", async () => {
+    // An address no packet comes back from (TEST-NET-1, RFC 5737), as after a typo or a firewall rule.
+    const lost = connect(
+      { databaseUrl: "postgres://nobody:nothing@192.0.2.1:5432/escrow", poolSize: 1 },
+      { info: () => {}, error: () => {} },
+      {
+        connectMs: 300,
+        queryMs: 300,
+      },
+    );
+    const id = (await record(db.app, "sealed_without_the_check")).rows[0]?.id as string;
+    const problems: string[] = [];
+    const began = Date.now();
+    for (let round = 0; round < 50 && (await db.app.query("SELECT 1 FROM audit.seals WHERE row_id = $1", [id])).rows.length === 0; round += 1)
+      await watchAudit(db.app, newAuditWatch(), round, { sealed: () => {}, problem: (error) => problems.push(error.message) }, lost);
+    expect((await db.app.query("SELECT 1 FROM audit.seals WHERE row_id = $1", [id])).rows).toHaveLength(1);
+    expect(problems.some((p) => p.includes("the check failed"))).toBe(true);
+    // Each round gave up on the check within its limit rather than the system's (minutes).
+    expect(Date.now() - began).toBeLessThan(45_000);
+    await lost.end();
   });
 
   it("reports at once a record stamped beyond any transaction the server has reached", async () => {
@@ -276,6 +305,11 @@ describe("the audit log", { timeout: 120_000 }, () => {
     await db.owner.query("SELECT setval(pg_get_serial_sequence('audit.seals', 'id'), 1)");
     try {
       expect(await behind()).toEqual(["audit.seals"]);
+      // Set to be called next: at the highest id it is still behind; one above, it is right.
+      await db.owner.query("SELECT setval(pg_get_serial_sequence('audit.seals', 'id'), (SELECT max(id) FROM audit.seals), false)");
+      expect(await behind()).toEqual(["audit.seals"]);
+      await db.owner.query("SELECT setval(pg_get_serial_sequence('audit.seals', 'id'), (SELECT max(id) + 1 FROM audit.seals), false)");
+      expect(await behind()).toEqual([]);
     } finally {
       await db.owner.query("SELECT setval(pg_get_serial_sequence('audit.seals', 'id'), (SELECT max(id) FROM audit.seals))");
     }
