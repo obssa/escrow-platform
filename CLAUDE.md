@@ -26,7 +26,7 @@ This is an escrow platform that holds other people's money. Correctness comes be
 
 - Windows 11, Docker Desktop with WSL2. Scripts must be Node or pnpm tasks, not bash-only.
 - Node 24, pnpm pinned in `package.json` (`corepack enable`).
-- Commands: `pnpm lint`, `pnpm format`, `pnpm typecheck`, `pnpm test`, `pnpm check:contrast`, `pnpm test:prototype`, `pnpm serve:prototype`, and `pnpm sandbox:db`, `pnpm sandbox`, `pnpm sandbox:demo` to run the service in test mode; `pnpm sandbox:web` and `pnpm sandbox:backoffice` serve the web app (port 5173) and the back office (port 5174) against it.
+- Commands: `pnpm lint`, `pnpm format`, `pnpm typecheck`, `pnpm test`, `pnpm check:contrast`, `pnpm test:prototype`, `pnpm serve:prototype`, and `pnpm sandbox:db`, `pnpm sandbox`, `pnpm sandbox:demo` to run the service in test mode; `pnpm sandbox:web` and `pnpm sandbox:backoffice` serve the web app (port 5173) and the back office (port 5174) against it. `pnpm drill:restore` runs the audit log's restore procedure on two throwaway servers (needs Docker).
 - Browser tests on Windows: set `PW_CHANNEL=msedge`.
 - `pnpm test` starts a real PostgreSQL in Docker for the ledger tests, so Docker must be running.
 
