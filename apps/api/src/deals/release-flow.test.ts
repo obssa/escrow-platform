@@ -1,9 +1,11 @@
+import { createHmac } from "node:crypto";
 import { err, ok, PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import type { PaymentProvider, TransferStatus } from "@escrow/payments";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
+import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { allMigrations } from "../platform/migrations.js";
 import { publish } from "../platform/queue.js";
 import { getDeal } from "./agreement-flow.js";
@@ -14,6 +16,7 @@ import {
   checkElapsedInspection,
   markDelivered,
   payeeHeldUntil,
+  payoutsOnOtherKeys,
   payoutsPaused,
   pollSubmittedPayouts,
   releaseElapsedInspections,
@@ -691,7 +694,9 @@ describe("review of #83: where an attempt went, kept as a fingerprint", () => {
       "SELECT column_name FROM information_schema.columns WHERE table_name = 'payouts' AND column_name LIKE 'sent_destination%'",
     );
     expect(columns.rows).toEqual([]);
-    await expect(db.app.query("UPDATE app.transfer_attempts SET destination_hash = NULL WHERE owner_id = $1", [payoutId])).rejects.toThrow(/set once/);
+    await expect(
+      db.app.query("UPDATE app.transfer_attempts SET destination_hash = NULL, destination_key = NULL WHERE owner_id = $1", [payoutId]),
+    ).rejects.toThrow(/set once/);
   });
 
   it("never sends again under a reference whose first send kept no fingerprint", async () => {
@@ -700,7 +705,7 @@ describe("review of #83: where an attempt went, kept as a fingerprint", () => {
     expect(await sendPayout(context(), payoutId)).toBe("retry");
     // As a payout sent before fingerprints were kept.
     await db.owner.query(
-      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.transfer_attempts SET destination_hash = NULL WHERE owner_id = '${payoutId}'; COMMIT;`,
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.transfer_attempts SET destination_hash = NULL, destination_key = NULL WHERE owner_id = '${payoutId}'; COMMIT;`,
     );
     // While the first request may still arrive, it waits; once it cannot, and the provider never had it, a person takes over.
     expect(await sendPayout(context(), payoutId)).toBe("held");
@@ -854,7 +859,7 @@ describe("review of #86: the seller is told nothing more than is true; reasons k
     sim.faults.outages = 1;
     expect(await sendPayout(context(), payoutId)).toBe("retry");
     await db.owner.query(
-      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.transfer_attempts SET destination_hash = NULL WHERE owner_id = '${payoutId}'; COMMIT;`,
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.transfer_attempts SET destination_hash = NULL, destination_key = NULL WHERE owner_id = '${payoutId}'; COMMIT;`,
     );
     await db.owner.query("UPDATE app.payouts SET unanswered_at = now() - interval '3 minutes' WHERE id = $1", [payoutId]);
     expect(await sendPayout(context(), payoutId)).toBe("refused");
@@ -893,5 +898,84 @@ describe("review of #87: marks that outlive their cause, and what the view says"
     await db.app.query("UPDATE app.payouts SET attention = 'AMOUNT_MISMATCH' WHERE id = $1", [payoutId]);
     await db.owner.query("UPDATE app.payouts SET state = 'CONFIRMED' WHERE id = $1", [payoutId]);
     expect(value(await getDeal(context(), { userId: seller }, deal.id)).payout).toMatchObject({ state: "CONFIRMED", withStaff: false });
+  });
+});
+
+describe("the payout fingerprint's own key, named on each attempt", () => {
+  const A = "f".repeat(32);
+  const B = "g".repeat(32);
+  const keyed = (current: string, previous?: string) =>
+    context({
+      secrets: {
+        handoverCode: "h".repeat(32),
+        accounts: "a".repeat(64),
+        payoutFingerprint: current,
+        ...(previous === undefined ? {} : { payoutFingerprintPrevious: previous }),
+      },
+    });
+  /** A payout whose first send got no answer, so it is sent again under the same reference. */
+  const sentOnce = async (): Promise<{ payoutId: string; seller: string }> => {
+    const { payoutId, seller } = await released();
+    sim.faults.outages = 1;
+    expect(await sendPayout(keyed(A), payoutId)).toBe("retry");
+    clock.now += HOUR;
+    return { payoutId, seller };
+  };
+
+  it("keys the fingerprint with its own secret, never the handover code's, and names the key beside it", async () => {
+    const { payoutId, seller } = await sentOnce();
+    const kept = await one("SELECT reference, destination_hash, destination_key FROM app.transfer_attempts WHERE owner_id = $1", [payoutId]);
+    expect(kept.destination_key).toBe(keyFingerprint(A));
+    expect(kept.destination_key).not.toContain(A.slice(0, 8));
+    const destination = kit.destinations.get(seller);
+    const account = `{"accountNumber":"${destination?.accountNumber}","institution":"${destination?.institution}","kind":"${destination?.kind}"}`;
+    const withHandover = createHmac("sha256", "h".repeat(32)).update(`payout-destination:${kept.reference}:${account}`).digest("hex");
+    const withOwn = createHmac("sha256", A).update(`payout-destination:${kept.reference}:${account}`).digest("hex");
+    expect(kept.destination_hash).toBe(withOwn);
+    expect(kept.destination_hash).not.toBe(withHandover);
+    // Written once, with the attempt: neither the key's name nor the fingerprint changes after.
+    await expect(db.app.query("UPDATE app.transfer_attempts SET destination_key = NULL WHERE owner_id = $1", [payoutId])).rejects.toThrow(/set once/);
+  });
+
+  it("keeps sending again after the key is rotated, while the previous key is configured, and counts what still needs it", async () => {
+    const { payoutId } = await sentOnce();
+    // Under the new key, payouts first sent under the old one are counted: the old key must stay until none are left.
+    const onA = await payoutsOnOtherKeys(keyed(A));
+    expect(await payoutsOnOtherKeys(keyed(B, A))).toBeGreaterThan(onA);
+    expect(await sendPayout(keyed(B, A), payoutId)).toBe("submitted");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: null });
+  });
+
+  it("still sees a changed account through the previous key", async () => {
+    const { payoutId, seller } = await sentOnce();
+    kit.destinations.set(seller, { kind: "bank", institution: "cbe", accountNumber: "6666666", accountName: "Changed" });
+    expect(await sendPayout(keyed(B, A), payoutId)).toBe("held");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_CHANGED" });
+  });
+
+  it("sends nothing more, and tells a person, when the key that made the fingerprint is no longer held", async () => {
+    const { payoutId } = await sentOnce();
+    expect(await sendPayout(keyed(B), payoutId)).toBe("held");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_UNKNOWN" });
+  });
+
+  it("treats a fingerprint kept before keys were named as kept with none", async () => {
+    const { payoutId } = await sentOnce();
+    // As an attempt kept before this change: a fingerprint, but no key named.
+    await db.owner.query(
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.transfer_attempts SET destination_key = NULL WHERE owner_id = '${payoutId}'; COMMIT;`,
+    );
+    expect(await sendPayout(keyed(A), payoutId)).toBe("held");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_UNKNOWN" });
+    // Nor can a key be named on it afterwards, nor a key without a fingerprint.
+    await expect(db.app.query("UPDATE app.transfer_attempts SET destination_key = $2 WHERE owner_id = $1", [payoutId, keyFingerprint(A)])).rejects.toThrow(
+      /set once/,
+    );
+    await expect(
+      db.owner.query(
+        "INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, destination_key) VALUES (gen_random_uuid(), 'payout', $1, 9, now(), $2)",
+        [payoutId, keyFingerprint(A)],
+      ),
+    ).rejects.toThrow(/transfer_attempts_key_with_hash/);
   });
 });

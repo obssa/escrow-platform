@@ -61,6 +61,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     DATABASE_URL: app.toString(),
     HANDOVER_CODE_SECRET: "k".repeat(32),
     ACCOUNTS_SECRET: "c".repeat(32),
+    PAYOUT_FINGERPRINT_SECRET: "f".repeat(32),
     API_CLIENT_SECRET: "w".repeat(32),
     MIGRATION_DATABASE_URL: owner,
     PORT: String(API_PORT),

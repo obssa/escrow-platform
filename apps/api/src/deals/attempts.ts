@@ -26,12 +26,13 @@ export async function recordAttempt(
   reference: string,
   attempt: number,
   now: number,
-  destinationHash: string | null = null,
+  destination: { readonly hash: string; readonly key: string } | null = null,
 ): Promise<void> {
   await tx.query(
-    `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, destination_hash) VALUES ($1, $2, $3, $4, ${TS(5)}, $6)
+    `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, destination_hash, destination_key)
+     VALUES ($1, $2, $3, $4, ${TS(5)}, $6, $7)
      ON CONFLICT (reference) DO NOTHING`,
-    [reference, kind, ownerId, attempt, now, destinationHash],
+    [reference, kind, ownerId, attempt, now, destination?.hash ?? null, destination?.key ?? null],
   );
 }
 
