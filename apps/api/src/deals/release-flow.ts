@@ -746,21 +746,22 @@ function sameDestination(
 ): "DESTINATION_CHANGED" | "DESTINATION_UNKNOWN" | null {
   if (before.destination_hash === null || before.destination_key === null) return "DESTINATION_UNKNOWN";
   const keys = [ctx.secrets.payoutFingerprint, ...(ctx.secrets.payoutFingerprintPrevious === undefined ? [] : [ctx.secrets.payoutFingerprintPrevious])];
-  const key = keys.find((candidate) => keyFingerprint(candidate) === before.destination_key);
+  const key = keys.find((candidate) => keyFingerprint(candidate, "payout") === before.destination_key);
   if (key === undefined) return "DESTINATION_UNKNOWN";
   return destinationFingerprint(key, reference, destination) === before.destination_hash ? null : "DESTINATION_CHANGED";
 }
 
 /**
- * How many payouts not yet paid were first sent with a fingerprint key other than the current one: while any are, the
- * previous key must stay configured, or they go to a person when sent again.
+ * How many payouts not yet paid were first sent under their current reference with a fingerprint key other than the
+ * current one: while any are, the previous key must stay configured, or they go to a person when sent again. Ones whose
+ * fingerprint names no key (kept before keys were named) are not counted: no key helps them (review of #97).
  */
 export async function payoutsOnOtherKeys(ctx: Pick<ReleaseContext, "pool" | "mode" | "secrets">): Promise<number> {
   const found = await ctx.pool.query(
     `SELECT count(*)::int AS n FROM app.payouts p JOIN app.deals d ON d.id = p.deal_id
      JOIN app.transfer_attempts t ON t.reference = coalesce(p.retry_reference, p.id)
-     WHERE d.mode = $1 AND p.state <> 'CONFIRMED' AND t.destination_hash IS NOT NULL AND t.destination_key IS DISTINCT FROM $2`,
-    [ctx.mode, keyFingerprint(ctx.secrets.payoutFingerprint)],
+     WHERE d.mode = $1 AND p.state <> 'CONFIRMED' AND t.destination_key IS NOT NULL AND t.destination_key <> $2`,
+    [ctx.mode, keyFingerprint(ctx.secrets.payoutFingerprint, "payout")],
   );
   return (found.rows[0] as { n: number }).n;
 }
@@ -779,7 +780,7 @@ async function accountChanged(ctx: ReleaseContext, payout: PayoutRow, reason: "D
   });
   const neverMade = known.outcome === "failed" || (known.outcome === "retry" && known.error.code === "NOT_FOUND");
   // Booked under the reason that was found: an account with no fingerprint kept is never reported as a changed one
-  // (review of #86). A rotated key cannot be told from a changed account until key ids are kept: it shows as changed.
+  // (review of #86). A key no longer held shows as unknown, never as changed: each fingerprint names its key (#97).
   return neverMade && (await failPayout(ctx, payout, reason, null, true)) ? "refused" : "held";
 }
 
@@ -881,7 +882,7 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
         // From here until the provider answers, the outcome of this request is unknown.
         await recordAttempt(tx, "payout", current.id, current.reference, current.state === "SUBMITTED" ? current.attempt : current.attempt + 1, ctx.now(), {
           hash: destinationFingerprint(ctx.secrets.payoutFingerprint, current.reference, destination),
-          key: keyFingerprint(ctx.secrets.payoutFingerprint),
+          key: keyFingerprint(ctx.secrets.payoutFingerprint, "payout"),
         });
         return ok(await requestStarts(tx, "payouts", current.id));
       },
