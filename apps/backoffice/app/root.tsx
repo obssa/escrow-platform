@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import { Form, isRouteErrorResponse, Link, Links, Meta, NavLink, Outlet, Scripts, ScrollRestoration, useRouteError, useRouteLoaderData } from "react-router";
 import "../../../prototype/styles/tokens.css";
 import "../../web/app/styles/app.css";
 import "./styles/backoffice.css";
+import { NonceContext } from "./lib/security.js";
 import { currentStaff } from "./lib/session.server.js";
 import { may, ROLE_LABEL } from "./lib/staff.js";
 
@@ -20,8 +21,17 @@ export async function loader({ request }: { request: Request }) {
   return { staff: await currentStaff(request) };
 }
 
+/**
+ * Every page shows staff-only detail (dispute statements, ledger rows, payouts): no cache may keep one, so it is gone
+ * from the browser after sign-out (security review, 1 Dec 2026).
+ */
+export function headers() {
+  return { "Cache-Control": "private, no-store", Vary: "Cookie" };
+}
+
 export function Layout({ children }: { readonly children: ReactNode }) {
   const data = useRouteLoaderData<typeof loader>("root");
+  const nonce = useContext(NonceContext);
   return (
     <html lang="en">
       <head>
@@ -61,8 +71,8 @@ export function Layout({ children }: { readonly children: ReactNode }) {
           Test mode: no real money. Staff may also sign in by a chosen name and role, which live mode does not allow.
         </p>
         {children}
-        <ScrollRestoration />
-        <Scripts />
+        <ScrollRestoration nonce={nonce} />
+        <Scripts nonce={nonce} />
       </body>
     </html>
   );

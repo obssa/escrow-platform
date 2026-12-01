@@ -516,3 +516,17 @@ describe("mistakes in the terms, in the reader's language", () => {
     expect(termsCheckMessage({ code: "TITLE_LENGTH" })).toMatch(/\w/);
   });
 });
+
+describe("the pages' security headers", () => {
+  it("are the same in the web app and the back office, with HSTS only over https", async () => {
+    expect(readFileSync(new URL("./security.ts", import.meta.url), "utf8")).toBe(
+      readFileSync(new URL("../../../backoffice/app/lib/security.ts", import.meta.url), "utf8"),
+    );
+    const { securityHeaders } = await import("./security.js");
+    const plain = securityHeaders("abc123", false);
+    expect(plain["Content-Security-Policy"]).toContain("script-src 'self' 'nonce-abc123' 'strict-dynamic'");
+    expect(plain["Content-Security-Policy"]).toContain("form-action 'self'");
+    expect(plain["Strict-Transport-Security"]).toBeUndefined();
+    expect(securityHeaders("abc123", true)["Strict-Transport-Security"]).toBe("max-age=31536000; includeSubDomains");
+  });
+});
