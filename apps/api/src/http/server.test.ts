@@ -753,6 +753,10 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
 
   const deal = "/v1/deals/01900000-0000-7000-8000-000000000000";
   const STEP_UP_ROUTES = [
+    // Who belongs to an organisation, and in which role, decides who may act on its money.
+    ["/v1/orgs/:id/invites", { role: "viewer" }],
+    ["/v1/orgs/:id/members/:memberId/role", { role: "viewer" }],
+    ["/v1/orgs/:id/members/:memberId/remove", undefined],
     ["/v1/deals/:id/cancel-requests", {}],
     ["/v1/deals/:id/cancel-requests/:requestId/answer", { agree: true }],
     ["/v1/deals/:id/dispute-offers", { kind: "RELEASE" }],
@@ -771,7 +775,8 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
       const url = path
         .replace(":id", "01900000-0000-7000-8000-000000000000")
         .replace(":requestId", "01900000-0000-7000-8000-000000000001")
-        .replace(":offerId", "01900000-0000-7000-8000-000000000002");
+        .replace(":offerId", "01900000-0000-7000-8000-000000000002")
+        .replace(":memberId", "user_2");
       const refused = await call("POST", url, { headers: bearer, key: key(), ...(body === undefined ? {} : { body }) });
       expect([path, refused.status, refused.body.code]).toEqual([path, 403, "STEP_UP_NEEDED"]);
     }

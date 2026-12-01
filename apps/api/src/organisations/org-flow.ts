@@ -59,9 +59,13 @@ async function roleIn(tx: Queryable, organisationId: string, memberId: string): 
   return isOrgRole(role) ? role : null;
 }
 
-/** The organisation's row, locked: member changes go one at a time, so the owner count is always right. */
+/**
+ * Member changes to one organisation go one at a time, so the owner count is always right. An advisory lock, as for
+ * phone numbers and limits: the service may not update an organisation's row, so it may not lock it FOR UPDATE either.
+ */
 async function lockOrganisation(tx: Queryable, ctx: OrgContext, organisationId: string): Promise<boolean> {
-  const found = await tx.query("SELECT 1 FROM app.organisations WHERE id = $1 AND mode = $2 FOR UPDATE", [organisationId, ctx.mode]);
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`org:${organisationId}`]);
+  const found = await tx.query("SELECT 1 FROM app.organisations WHERE id = $1 AND mode = $2", [organisationId, ctx.mode]);
   return found.rows.length > 0;
 }
 
