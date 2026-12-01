@@ -36,6 +36,10 @@ export interface Pool extends Queryable {
 /** Errors PostgreSQL raises when two transactions got in each other's way. Running the work again is the right answer. */
 const RETRYABLE = new Set(["40001", "40P01"]);
 
+function hasCode(error: unknown): boolean {
+  return typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string";
+}
+
 export function isRetryable(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const { code } = error as { code?: unknown };
@@ -71,15 +75,17 @@ export async function transact<T, E>(
     };
     connection.on("error", onError);
     try {
-      // One round trip: the limit holds for this transaction only.
+      // One round trip: the limit holds for this transaction only. Two statements in one query need pg's simple protocol,
+      // which it uses for a query without parameters (never set `queryMode: "extended"` on the pool).
       await connection.query(`BEGIN; SET LOCAL idle_in_transaction_session_timeout = ${Math.trunc(idleInTransactionMs)}`);
       const result = await work(connection);
       await connection.query(result.ok ? "COMMIT" : "ROLLBACK");
       return result;
     } catch (error) {
       await rollback(connection);
-      // The server's own reason (a transaction left idle too long, a restart) rather than only "not queryable".
-      if (broken !== undefined && error !== broken) throw new Error(`the database ended the session: ${broken.message}`, { cause: broken });
+      // An error from the server itself (it has a SQLSTATE: a shutdown during a statement, say) is passed on as it is. Only
+      // a bare "not queryable" is replaced by the server's own reason, kept from the first error it sent (review of #99).
+      if (broken !== undefined && error !== broken && !hasCode(error)) throw new Error(`the database ended the session: ${broken.message}`, { cause: broken });
       if (attempt >= attempts || !isRetryable(error)) throw error;
     } finally {
       connection.removeListener("error", onError);

@@ -103,9 +103,14 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     ["ACCOUNTS_SECRET_PREVIOUS", value.ACCOUNTS_SECRET_PREVIOUS],
     ["PAYOUT_FINGERPRINT_SECRET", value.PAYOUT_FINGERPRINT_SECRET],
     ["PAYOUT_FINGERPRINT_SECRET_PREVIOUS", value.PAYOUT_FINGERPRINT_SECRET_PREVIOUS],
+    // The apps' own secrets too: the public web app holds API_CLIENT_SECRET, so no key may be it (review of #99).
+    ["API_CLIENT_SECRET", value.API_CLIENT_SECRET],
+    ["STAFF_CLIENT_SECRET", value.STAFF_CLIENT_SECRET],
   ] as const;
   keys.forEach(([name, key], index) => {
     const same = keys.slice(0, index).find(([, earlier]) => earlier !== undefined && earlier === key);
+    // That pair is named above, with why.
+    if (name === "STAFF_CLIENT_SECRET" && same?.[0] === "API_CLIENT_SECRET") return;
     if (key !== undefined && same !== undefined) clash.push(`${name}: must differ from ${same[0]}`);
   });
   if (clash.length > 0) return err(clash);
