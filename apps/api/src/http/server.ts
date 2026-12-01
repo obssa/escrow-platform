@@ -41,6 +41,16 @@ import {
   resolvePayoutHoldAsMade,
   switchPayouts,
 } from "../deals/release-flow.js";
+import {
+  acceptInvite,
+  changeRole,
+  createOrganisation,
+  inviteMember,
+  organisationFor,
+  organisationsOf,
+  removeMember,
+  revokeInvite,
+} from "../organisations/org-flow.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
@@ -58,6 +68,9 @@ import {
   handoverBody,
   offerAnswerBody,
   offerBody,
+  orgCreateBody,
+  orgJoinBody,
+  orgRoleBody,
   passkeyBody,
   passkeySignInBody,
   pauseBody,
@@ -244,6 +257,110 @@ export const routes: readonly Route[] = [
           idempotencyKey: call.idempotencyKey,
           dealId: id(call),
           ...(call.body as z.infer<typeof changeTermsBody>),
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs",
+    summary: "Make an organisation (a business account), with the person making it as its first owner.",
+    access: "user",
+    idempotent: true,
+    body: orgCreateBody,
+    handle: async (call) =>
+      answer(
+        await createOrganisation(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, name: (call.body as z.infer<typeof orgCreateBody>).name }),
+        201,
+      ),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs",
+    summary: "The organisations the caller belongs to, with their role in each.",
+    access: "user",
+    handle: async (call) => ({ status: 200, body: { organisations: (await organisationsOf(call.ctx, call.actor)) as unknown as Json } }),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id",
+    summary: "One organisation as a member sees it: its members, and its open invitations for those who manage members.",
+    access: "user",
+    handle: async (call) => plain((await organisationFor(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/invites",
+    summary: "An owner or admin invites someone with a role. The invitation is shown once.",
+    access: "user",
+    idempotent: true,
+    stepUp: true,
+    body: orgRoleBody,
+    handle: async (call) =>
+      answer(
+        await inviteMember(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          role: (call.body as z.infer<typeof orgRoleBody>).role,
+        }),
+        201,
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/invites/:inviteId/revoke",
+    summary: "An owner or admin withdraws an invitation not yet used.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) =>
+      answer(
+        await revokeInvite(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          inviteId: (call.params as Readonly<Record<string, string>>)["inviteId"] ?? "",
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/join",
+    summary: "Join an organisation with an invitation, signed in as yourself.",
+    access: "user",
+    idempotent: true,
+    body: orgJoinBody,
+    handle: async (call) =>
+      answer(await acceptInvite(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, invite: (call.body as z.infer<typeof orgJoinBody>).invite })),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/members/:memberId/role",
+    summary: "An owner or admin changes a member's role. Only an owner makes or unmakes an owner; one owner always stays.",
+    access: "user",
+    idempotent: true,
+    stepUp: true,
+    body: orgRoleBody,
+    handle: async (call) =>
+      answer(
+        await changeRole(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          memberId: (call.params as Readonly<Record<string, string>>)["memberId"] ?? "",
+          role: (call.body as z.infer<typeof orgRoleBody>).role,
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/members/:memberId/remove",
+    summary: "An owner or admin removes a member, or a member leaves. One owner always stays.",
+    access: "user",
+    idempotent: true,
+    stepUp: true,
+    handle: async (call) =>
+      answer(
+        await removeMember(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          memberId: (call.params as Readonly<Record<string, string>>)["memberId"] ?? "",
         }),
       ),
   },
