@@ -19,7 +19,7 @@ import { type Entry, fundingConfirmed, post, type Queryable, unmatchedPayment } 
 import { confirmCollection, type Headers, type PaymentProvider, receiveCallback } from "@escrow/payments";
 import { transact } from "../platform/db.js";
 import { publish, storeCallback } from "../platform/queue.js";
-import { type Actor, asParty, type Context, loadDeal, type MoneyView, MS, recordEvent, TS, UUID } from "./agreement-flow.js";
+import { type Actor, asParty, type Context, loadDeal, type MoneyView, MS, recordEvent, TS, transactAs, UUID } from "./agreement-flow.js";
 import { queueReturn } from "./refund-flow.js";
 import { bounded, PROVIDER_CALL_MS } from "./sending.js";
 
@@ -39,6 +39,8 @@ export interface FundingContext extends Context {
 
 export type FundingError =
   | { readonly code: "NOT_FOUND" }
+  /** Acting for an organisation, without a role that allows this. */
+  | { readonly code: "FORBIDDEN" }
   | { readonly code: "ONLY_THE_BUYER_PAYS" }
   | { readonly code: "WRONG_STATE"; readonly state: DealState }
   | { readonly code: "FUNDING_WINDOW_CLOSED" }
@@ -107,7 +109,7 @@ async function setPayment(
  */
 export async function startPayment(ctx: FundingContext, actor: Actor, dealId: string): Promise<Result<PaymentView, FundingError>> {
   // 1. Find or create the open payment, under the deal's lock.
-  const opened = await transact(ctx.pool, async (tx): Promise<Result<PaymentRow, FundingError>> => {
+  const opened = await transactAs(ctx.pool, actor, async (tx): Promise<Result<PaymentRow, FundingError>> => {
     const found = await asParty(tx, ctx, actor, dealId);
     if (!found.ok) return err({ code: "NOT_FOUND" });
     const { deal, side } = found.value;

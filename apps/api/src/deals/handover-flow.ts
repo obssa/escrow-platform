@@ -1,10 +1,9 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { decideHandover, err, type HoldingState, hoursAfter, ok, type Result } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
-import { transact } from "../platform/db.js";
 import { type Answer, idempotent } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealRow, type DealView, recordEvent, TS, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealRow, type DealView, recordEvent, scopeOf, TS, transactAs, view } from "./agreement-flow.js";
 import { type ReleaseContext, type ReleaseError, recordReleaseDecision, releaseHoldings, rulesOf, setDealState } from "./release-flow.js";
 
 /**
@@ -65,8 +64,8 @@ export async function issueHandoverCode(
 ): Promise<Result<IssuedCode, HandoverError>> {
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
   let shown: string | null = null;
-  const id = { scope: `${actor.userId} deals.handover_code`, key: input.idempotencyKey, request: { dealId: input.dealId } };
-  const answer = await transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} deals.handover_code`, key: input.idempotencyKey, request: { dealId: input.dealId } };
+  const answer = await transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<IssuedCode["response"], HandoverError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });
@@ -114,11 +113,11 @@ export function enterHandoverCode(
 ): Promise<Result<Answer<Handover>, HandoverError>> {
   // The code itself is never part of what is stored with the request: only whether it was right.
   const id = {
-    scope: `${actor.userId} deals.handover`,
+    scope: `${scopeOf(actor)} deals.handover`,
     key: input.idempotencyKey,
     request: { dealId: input.dealId, code: hashOf(ctx, input.dealId, input.code) },
   };
-  return transact(ctx.pool, (tx) =>
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<Handover, HandoverError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return err({ code: "NOT_FOUND" });

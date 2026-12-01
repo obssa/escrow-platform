@@ -38,7 +38,8 @@ import {
   unwrap,
 } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
-import { type Pool, transact } from "../platform/db.js";
+import { isOrgRole, type OrgPermission, orgMay } from "../organisations/roles.js";
+import { type Pool, transact, transactFor } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, type Json } from "../platform/idempotency.js";
 import { payeeHeldUntil } from "./payee-hold.js";
 import { canonicalTerms, fingerprint, price as priceOf, type Terms, type TermsCheck, termsChecks } from "./terms.js";
@@ -76,10 +77,44 @@ export interface Context {
 /** The signed-in person making the request. */
 export interface Actor {
   readonly userId: string;
+  /**
+   * The organisation the person acts for, and what the request needs of their role in it (ADR 0006, section 1). The
+   * organisation is then the party: the person is who acted for it.
+   */
+  readonly organisation?: { readonly id: string; readonly permission: OrgPermission };
   /** The session they signed in with, when they did so for real (not by the test-mode header). */
   readonly session?: { readonly sessionId: string; readonly provenAt: number };
   /** True when named by the test-mode header, which exists only in test mode. */
   readonly test?: true;
+}
+
+/** Who the actor is in a deal: the organisation they act for, or themselves. */
+export const partyOf = (actor: Actor): string => actor.organisation?.id ?? actor.userId;
+
+/** Whose idempotency keys these are: the person's own, apart from the ones they use for each organisation. */
+export const scopeOf = (actor: Actor): string => (actor.organisation === undefined ? actor.userId : `${actor.userId}@${actor.organisation.id}`);
+
+/**
+ * Runs a party's action in one transaction. For an organisation, the transaction acts for it (row-level security shows
+ * only its deals) and first checks, inside it, that the person still has a role that allows this: a member removed or
+ * moved a moment ago is refused, replays included.
+ */
+export function transactAs<T, E>(
+  pool: Pool,
+  actor: Actor,
+  work: (tx: Queryable) => Promise<Result<T, E>>,
+): Promise<Result<T, E | { readonly code: "FORBIDDEN" }>> {
+  const organisation = actor.organisation;
+  if (organisation === undefined) return transact(pool, work);
+  return transactFor(pool, organisation.id, async (tx): Promise<Result<T, E | { readonly code: "FORBIDDEN" }>> => {
+    const found = await tx.query("SELECT role FROM app.organisation_members WHERE organisation_id = $1 AND member_id = $2 AND removed_at IS NULL", [
+      organisation.id,
+      actor.userId,
+    ]);
+    const role = (found.rows[0] as { role: string } | undefined)?.role;
+    if (!isOrgRole(role) || !orgMay(role, organisation.permission)) return err({ code: "FORBIDDEN" });
+    return work(tx);
+  });
 }
 
 export type DealError =
@@ -87,6 +122,12 @@ export type DealError =
   | { readonly code: "NOT_FOUND" }
   | { readonly code: "UNKNOWN_PARTY"; readonly side: Side }
   | { readonly code: "SAME_PARTY" }
+  /** The person no longer has the role in the organisation that this asks for. */
+  | { readonly code: "FORBIDDEN" }
+  /** A person names an organisation as the other side; buyers reach an organisation through its payment links. */
+  | { readonly code: "COUNTERPARTY_IS_ORGANISATION" }
+  /** An organisation sells; it does not buy yet (ADR 0006, section 5). */
+  | { readonly code: "ORGANISATION_SELLS_ONLY" }
   | { readonly code: "INVALID_TERMS"; readonly problems: readonly string[]; readonly checks: readonly Omit<TermsCheck, "text">[] }
   | { readonly code: "RULES_UNAVAILABLE"; readonly reason: RuleSetError["code"] }
   | { readonly code: "OVER_LIMITS"; readonly reasons: readonly LimitReason[] }
@@ -241,7 +282,10 @@ export async function loadDeal(tx: Queryable, ctx: Context, dealId: string, lock
   return (result.rows[0] as DealRow | undefined) ?? null;
 }
 
-const sideOf = (deal: DealRow, actor: Actor): Side | null => (actor.userId === deal.buyer_id ? "buyer" : actor.userId === deal.seller_id ? "seller" : null);
+const sideOf = (deal: DealRow, actor: Actor): Side | null => {
+  const party = partyOf(actor);
+  return party === deal.buyer_id ? "buyer" : party === deal.seller_id ? "seller" : null;
+};
 
 export async function view(tx: Queryable, deal: DealRow, yourSide: Side): Promise<DealView> {
   const terms = await tx.query("SELECT version, fingerprint, document, quote FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [
@@ -416,9 +460,9 @@ async function recordEvidence(
 ): Promise<void> {
   const level = (await ctx.parties.levelOf(actor.userId)) ?? "L0";
   await tx.query(
-    `INSERT INTO app.agreement_evidence (deal_id, version, fingerprint, side, user_id, level, action, point, at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${TS(9)})`,
-    [deal.id, deal.agreement.version, deal.agreement.fingerprint, side, actor.userId, level, action, point, ctx.now()],
+    `INSERT INTO app.agreement_evidence (deal_id, version, fingerprint, side, user_id, level, action, point, at, organisation_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${TS(9)}, $10)`,
+    [deal.id, deal.agreement.version, deal.agreement.fingerprint, side, actor.userId, level, action, point, ctx.now(), actor.organisation?.id ?? null],
   );
 }
 
@@ -446,16 +490,10 @@ export async function recordEvent(
 /* ---- Limits and the money breakdown, shared by proposing and changing ---- */
 
 async function used(tx: Queryable, ctx: Context, since: number, userId: string | null, exceptDealId: string | null): Promise<Money> {
-  const result = await tx.query(
-    // Limits count the money each deal holds: what the buyer pays in, in the current version of its terms,
-    // on the day that version was set. A change of terms counts like a new deal on the day of the change.
-    `SELECT coalesce(sum((t.quote -> 'buyerPays' ->> 'amount')::bigint), 0)::text AS total
-     FROM app.deals d JOIN app.deal_terms t ON t.deal_id = d.id AND t.version = d.terms_version
-     WHERE d.mode = $1 AND d.terms_set_at >= ${TS(2)} AND d.state NOT IN ('CANCELLED', 'EXPIRED')
-       AND ($3::text IS NULL OR d.buyer_id = $3 OR d.seller_id = $3)
-       AND ($4::uuid IS NULL OR d.id <> $4)`,
-    [ctx.mode, since, userId, exceptDealId],
-  );
+  // Limits count the money each deal holds: what the buyer pays in, in the current version of its terms, on the day
+  // that version was set. A change of terms counts like a new deal on the day of the change. Every deal on the
+  // platform counts, whatever the transaction acts for: the function sees them all and returns only the sum (0053).
+  const result = await tx.query(`SELECT app.held_since($1, ${TS(2)}, $3, $4)::text AS total`, [ctx.mode, since, userId, exceptDealId]);
   return unwrap(money(BigInt((result.rows[0] as { total: string }).total)));
 }
 
@@ -580,14 +618,19 @@ export function proposeDeal(
   input: { readonly idempotencyKey: string; readonly side: Side; readonly counterpartyId: string; readonly terms: Terms },
 ): Promise<Result<Answer<DealView>, DealError>> {
   const id = {
-    scope: `${actor.userId} deals.propose`,
+    scope: `${scopeOf(actor)} deals.propose`,
     key: input.idempotencyKey,
     request: { side: input.side, counterpartyId: input.counterpartyId, terms: canonicalTerms(input.terms) },
   };
-  return transact(ctx.pool, (tx) =>
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
-      if (input.counterpartyId === actor.userId) return err({ code: "SAME_PARTY" });
-      const [buyerId, sellerId] = input.side === "buyer" ? [actor.userId, input.counterpartyId] : [input.counterpartyId, actor.userId];
+      const party = partyOf(actor);
+      if (input.counterpartyId === party || input.counterpartyId === actor.userId) return err({ code: "SAME_PARTY" });
+      if (actor.organisation !== undefined && input.side !== "seller") return err({ code: "ORGANISATION_SELLS_ONLY" });
+      if (await isOrganisation(tx, ctx, input.counterpartyId)) return err({ code: "COUNTERPARTY_IS_ORGANISATION" });
+      // An organisation never deals with its own members: that would be one side on both.
+      if (actor.organisation !== undefined && (await isMember(tx, actor.organisation.id, input.counterpartyId))) return err({ code: "SAME_PARTY" });
+      const [buyerId, sellerId] = input.side === "buyer" ? [party, input.counterpartyId] : [input.counterpartyId, party];
       const now = ctx.now();
 
       const rules = ruleSetAt(ctx.ruleSets, now, ctx.mode);
@@ -598,8 +641,8 @@ export function proposeDeal(
       const agreement = unwrap(propose(input.side, fingerprint(input.terms)));
       const state = unwrap(transition(dealMachine, "DRAFT", "send", input.side));
       const inserted = await tx.query(
-        `INSERT INTO app.deals (mode, state, buyer_id, seller_id, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement, acceptance_deadline, created_at, updated_at, terms_set_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, ${TS(12)}, ${TS(13)}, ${TS(13)}, ${TS(13)}) RETURNING id`,
+        `INSERT INTO app.deals (mode, state, buyer_id, seller_id, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement, acceptance_deadline, created_at, updated_at, terms_set_at, organisation_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, ${TS(12)}, ${TS(13)}, ${TS(13)}, ${TS(13)}, $14) RETURNING id`,
         [
           ctx.mode,
           state,
@@ -614,6 +657,7 @@ export function proposeDeal(
           JSON.stringify(agreement),
           acceptanceDeadline(rules.value, now),
           now,
+          actor.organisation?.id ?? null,
         ],
       );
       const dealId = (inserted.rows[0] as { id: string }).id;
@@ -625,6 +669,18 @@ export function proposeDeal(
       return ok(await view(tx, unwrap(await mustLoad(tx, ctx, dealId)), input.side));
     }),
   );
+}
+
+async function isOrganisation(tx: Queryable, ctx: Context, party: string): Promise<boolean> {
+  return ((await tx.query("SELECT app.is_organisation($1, $2) AS yes", [party, ctx.mode])).rows[0] as { yes: boolean }).yes;
+}
+
+async function isMember(tx: Queryable, organisationId: string, party: string): Promise<boolean> {
+  const found = await tx.query("SELECT 1 FROM app.organisation_members WHERE organisation_id = $1 AND member_id = $2 AND removed_at IS NULL", [
+    organisationId,
+    party,
+  ]);
+  return found.rows.length > 0;
 }
 
 async function mustLoad(tx: Queryable, ctx: Context, dealId: string): Promise<Result<DealRow, DealError>> {
@@ -657,11 +713,11 @@ export function confirmKeyPoint(
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly point: string; readonly version: number },
 ): Promise<Result<Answer<DealView>, DealError>> {
   const id = {
-    scope: `${actor.userId} deals.confirm_point`,
+    scope: `${scopeOf(actor)} deals.confirm_point`,
     key: input.idempotencyKey,
     request: { dealId: input.dealId, point: input.point, version: input.version },
   };
-  return transact(ctx.pool, (tx) =>
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return found;
@@ -690,8 +746,8 @@ export function acceptTerms(
   actor: Actor,
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly version: number },
 ): Promise<Result<Answer<DealView>, DealError>> {
-  const id = { scope: `${actor.userId} deals.accept`, key: input.idempotencyKey, request: { dealId: input.dealId, version: input.version } };
-  return transact(ctx.pool, (tx) =>
+  const id = { scope: `${scopeOf(actor)} deals.accept`, key: input.idempotencyKey, request: { dealId: input.dealId, version: input.version } };
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return found;
@@ -754,11 +810,11 @@ export function requestTermsChange(
   input: { readonly idempotencyKey: string; readonly dealId: string; readonly terms: Terms; readonly reason: string },
 ): Promise<Result<Answer<DealView>, DealError>> {
   const id = {
-    scope: `${actor.userId} deals.change_terms`,
+    scope: `${scopeOf(actor)} deals.change_terms`,
     key: input.idempotencyKey,
     request: { dealId: input.dealId, terms: canonicalTerms(input.terms), reason: input.reason },
   };
-  return transact(ctx.pool, (tx) =>
+  return transactAs(ctx.pool, actor, (tx) =>
     idempotent(tx, id, async (): Promise<Result<DealView, DealError>> => {
       const found = await asParty(tx, ctx, actor, input.dealId);
       if (!found.ok) return found;
@@ -832,10 +888,15 @@ export function requestTermsChange(
 
 /** A deal as one of its two parties sees it. */
 export async function getDeal(ctx: Context, actor: Actor, dealId: string): Promise<Result<DealView, DealError>> {
-  const deal = await loadDeal(ctx.pool, ctx, dealId, false);
-  const side = deal === null ? null : sideOf(deal, actor);
-  if (deal === null || side === null) return err({ code: "NOT_FOUND" });
-  const seen = await view(ctx.pool, deal, side);
+  // For an organisation, read as it, so its membership is checked and only its deals are seen.
+  const found = await transactAs(ctx.pool, actor, async (tx): Promise<Result<{ readonly deal: DealRow; readonly seen: DealView }, DealError>> => {
+    const deal = await loadDeal(tx, ctx, dealId, false);
+    const side = deal === null ? null : sideOf(deal, actor);
+    if (deal === null || side === null) return err({ code: "NOT_FOUND" });
+    return ok({ deal, seen: await view(tx, deal, side) });
+  });
+  if (!found.ok) return found;
+  const { deal, seen } = found.value;
   // A payout not yet paid: whether, and until when, a new device on the seller's own account holds it. The page says a
   // payout already handed over is on its way, without promising a wait, but still warns them (reviews of #86 and #87).
   if (seen.payout === null || !["QUEUED", "APPROVED", "AWAITING_APPROVAL", "SUBMITTED"].includes(seen.payout.state)) return ok(seen);

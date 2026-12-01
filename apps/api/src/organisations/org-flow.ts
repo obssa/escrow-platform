@@ -37,7 +37,9 @@ export type OrgError =
   | { readonly code: "INVITE_INVALID" }
   | { readonly code: "ALREADY_MEMBER" }
   /** An organisation always keeps at least one owner. */
-  | { readonly code: "LAST_OWNER" };
+  | { readonly code: "LAST_OWNER" }
+  /** Live organisations wait for business verification (ADR 0006, section 1). */
+  | { readonly code: "ORGANISATIONS_TEST_ONLY" };
 
 export interface OrgView {
   readonly id: string;
@@ -110,6 +112,7 @@ export async function createOrganisation(
   input: { readonly idempotencyKey: string; readonly name: string },
 ): Promise<Result<Answer<{ readonly id: string; readonly name: string }>, OrgError>> {
   if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
+  if (ctx.mode !== "test") return err({ code: "ORGANISATIONS_TEST_ONLY" });
   const name = input.name.trim();
   if (name.length < 1 || name.length > ORG_LIMITS.nameLength) return err({ code: "INVALID_REQUEST" });
   const id = randomUUID();

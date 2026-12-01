@@ -51,6 +51,7 @@ import {
   removeMember,
   revokeInvite,
 } from "../organisations/org-flow.js";
+import { type OrgPermission, orgMay } from "../organisations/roles.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
@@ -147,6 +148,11 @@ export interface Route {
    */
   readonly stepUp?: boolean | ((body: unknown) => boolean);
   /**
+   * A route a member may use for an organisation they belong to, with the `X-Escrow-Organisation` header, and what
+   * their role must allow (ADR 0006, section 1). Any other route refuses the header.
+   */
+  readonly actsFor?: OrgPermission;
+  /**
    * A staff action that moves money or changes the team: the staff member must have confirmed with their passkey in the
    * last five minutes (security review, 1 Dec 2026). The test-mode header, which exists only in test mode, is not asked.
    */
@@ -199,6 +205,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals",
     summary: "Propose a deal: write the terms and send them to the other side.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     body: proposeBody,
     handle: async ({ ctx, actor, idempotencyKey, body }) =>
@@ -209,6 +216,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id",
     summary: "A deal as the caller sees it: the terms, the money breakdown and where each side stands.",
     access: "user",
+    actsFor: "org.read",
     handle: async (call) => plain(await getDeal(call.ctx, call.actor, id(call))),
   },
   {
@@ -216,6 +224,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/key-points/:point/confirm",
     summary: "Confirm one of the six key points of the version of the terms the person was shown.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     body: seenVersionBody,
     handle: async (call) =>
@@ -233,6 +242,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/accept",
     summary: "Accept the version of the terms the person was shown. Refused until every key point is confirmed, and if the terms changed since.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     body: seenVersionBody,
     handle: async (call) =>
@@ -249,6 +259,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/terms",
     summary: "Ask for different terms. Makes a new version that both sides must accept.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     body: changeTermsBody,
     handle: async (call) =>
@@ -369,6 +380,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/cancel",
     summary: "Either side cancels a deal that is not paid yet. Once the money is held, cancelling needs both sides.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     handle: async (call) => answer(await cancelDeal(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
   },
@@ -377,6 +389,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/cancel-requests",
     summary: "One side asks to cancel a paid deal. If the other side agrees, the buyer gets the money back.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     stepUp: true,
     handle: async (call) => answer(await askToCancel(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
@@ -386,6 +399,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/cancel-requests/:requestId/answer",
     summary: "The other side agrees to cancel (the deal is cancelled and the buyer refunded) or declines.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     stepUp: (body) => (body as z.infer<typeof cancelAnswerBody>).agree,
     body: cancelAnswerBody,
@@ -404,6 +418,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/cancel-requests/:requestId/withdraw",
     summary: "The side that asked to cancel takes the request back.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     handle: async (call) =>
       answer(await withdrawCancelRequest(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call), requestId: param(call, "requestId") })),
@@ -413,6 +428,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/disputes",
     summary: "Open a dispute about one agreed point or term. The money freezes until the two sides agree or a person decides.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     body: disputeBody,
     handle: async (call) => {
@@ -433,6 +449,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/dispute-offers",
     summary: "Offer an outcome to a dispute: release everything to the seller, or refund everything to the buyer. Replaces any open offer.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     stepUp: true,
     body: offerBody,
@@ -446,6 +463,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/dispute-offers/:offerId/answer",
     summary: "The other side accepts the offer (it is carried out at once and the dispute is settled) or declines it.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     stepUp: (body) => (body as z.infer<typeof offerAnswerBody>).accept,
     body: offerAnswerBody,
@@ -464,6 +482,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/dispute-offers/:offerId/withdraw",
     summary: "The side that made an offer takes it back.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     handle: async (call) =>
       answer(await withdrawOffer(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call), offerId: param(call, "offerId") })),
@@ -473,6 +492,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/disputes/appeal",
     summary: "Either side appeals a case handler's decision before its appeal time ends. Another case handler decides finally.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     body: appealBody,
     handle: async (call) =>
@@ -496,6 +516,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/deliver",
     summary: "The seller marks the deal delivered. The buyer's checking time starts.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     handle: async (call) => answer(await markDelivered(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, dealId: id(call) })),
   },
@@ -527,6 +548,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/handover",
     summary: "The seller enters the code the buyer gave. A correct code accepts the deal; five wrong ones lock it.",
     access: "user",
+    actsFor: "deals.act",
     idempotent: true,
     body: handoverBody,
     handle: async (call) =>
@@ -1231,6 +1253,14 @@ async function callFor(
     const found = await auth.user(headers);
     if (found === null) throw new Refusal("UNAUTHENTICATED");
     actor = found;
+  }
+  const organisation = headers["x-escrow-organisation"];
+  if (organisation !== undefined) {
+    if (route.access !== "user" || route.actsFor === undefined) throw new Refusal("NOT_FOR_ORGANISATIONS");
+    // Checked here, and again inside the transaction (deals/agreement-flow.ts, transactAs).
+    const membership = (await organisationsOf(ctx, actor)).find((each) => each.id === organisation);
+    if (membership === undefined || !orgMay(membership.role, route.actsFor)) throw new Refusal("FORBIDDEN");
+    actor = { ...actor, organisation: { id: membership.id, permission: route.actsFor } };
   }
   if (route.access === "staff") {
     const found = await auth.staff(headers);
