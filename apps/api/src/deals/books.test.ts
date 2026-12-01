@@ -151,8 +151,11 @@ describe("review of the security fixes: the books' coverage and a person's decis
     await watchBooks(reporting(1n), tell, watch);
     expect(await payoutsPaused(context())).toBe(false);
     expect(said.at(-1)).toMatch(/^LoggableError: books: payouts allowed by a person while still: /);
-    // A different shortfall is new: paused again.
+    // Money moves, so the figures change, but the shortfall is no larger: the decision stands (review of #113).
     await watchBooks(reporting(2n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(false);
+    // A larger shortfall is new: paused again.
+    await watchBooks(reporting(0n), tell, watch);
     expect(await payoutsPaused(context())).toBe(true);
     // Once the books are right, a later problem pauses even if it reads the same as before.
     await setPayoutsPaused(context(), "finance_1", false);
@@ -163,6 +166,62 @@ describe("review of the security fixes: the books' coverage and a person's decis
 
   it("keeps what the ledger found when the provider's answer fails outright", async () => {
     const throwing = context({ provider: kit.providerLike({ getBalance: () => Promise.reject(new Error("socket hang up")) }) });
-    expect(await checkBooks(throwing)).toEqual({ broken: [], unchecked: ["coverage not checked: the provider's balance could not be read (UNAVAILABLE)"] });
+    expect(await checkBooks(throwing)).toEqual({
+      broken: [],
+      found: { kinds: [], shortfall: 0n },
+      unchecked: ["coverage not checked: the provider's balance could not be read (UNAVAILABLE)"],
+    });
+  });
+});
+
+describe("review of #113: what is in the provider's hands, and whose decision a pause is", () => {
+  const reporting = (amount: bigint) =>
+    context({ provider: kit.providerLike({ getBalance: () => Promise.resolve(ok({ available: { amount, currency: "ETB" as const } })) }) });
+
+  it("does not take a person's own pause for a look at the books: once they switch payouts on, the books pause", async () => {
+    const watch = newBooksWatch();
+    const { said, tell } = problems();
+    await setPayoutsPaused(context(), "finance_1", true);
+    await watchBooks(reporting(1n), tell, watch);
+    expect(said.at(-1)).toMatch(/^LoggableError: books: payouts stay paused: /);
+    await setPayoutsPaused(context(), "finance_1", false);
+    await watchBooks(reporting(1n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(true);
+    expect(said.at(-1)).toMatch(/^LoggableError: books: payouts paused: /);
+  });
+
+  it("says when the coverage check itself fails, naming only the error's code", async () => {
+    const failing = new Proxy(db.app, {
+      get(target, property) {
+        if (property === "query")
+          return (text: string, values?: unknown[]) =>
+            text.includes("app.payouts o")
+              ? Promise.reject(Object.assign(new Error("relation app.payouts is gone"), { code: "42P01" }))
+              : target.query(text, values);
+        const member: unknown = Reflect.get(target, property, target);
+        return typeof member === "function" ? member.bind(target) : member;
+      },
+    });
+    expect(await checkBooks({ ...reporting(1n), pool: failing })).toEqual({
+      broken: [],
+      found: { kinds: [], shortfall: 0n },
+      unchecked: ["coverage not checked: Error 42P01"],
+    });
+  });
+
+  // Last: it leaves a payout the provider never answered for.
+  it("counts only transfers the provider has taken: one it never answered for is still in its balance", async () => {
+    const deal = await active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).rows[0]?.id as string;
+    const silent = context({ provider: kit.providerLike({ createTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" as const })) }) });
+    expect(await sendPayout(silent, payoutId)).toBe("retry");
+    // Booked as on its way, but the provider holds it still: a balance one santim short of what is owed is short.
+    const booked = (await db.app.query("SELECT amount::text AS amount FROM app.payouts WHERE id = $1", [payoutId])).rows[0]?.amount as string;
+    expect(BigInt(booked)).toBeGreaterThan(0n);
+    const owed = await customerLiabilities(db.app);
+    expect((await checkBooks(reporting(owed - 1n))).broken[0]).toMatch(/and 0 in transfers in hand.*short by 1$/);
+    expect((await checkBooks(reporting(owed))).broken).toEqual([]);
   });
 });

@@ -7,13 +7,20 @@ import { LoggableError } from "../platform/loggable.js";
  * security or own a table of the system: with any of those the database's guards are gone (security review,
  * 1 Dec 2026). Empty when all is well.
  */
+/**
+ * Built-in roles as good as a superuser here: they run programs or write files on the server, or write every table
+ * whatever its grants (review of #113).
+ */
+const POWERFUL = ["pg_execute_server_program", "pg_read_server_files", "pg_write_server_files", "pg_write_all_data"] as const;
+
 export async function loginProblems(db: Queryable, part: "app" | "audit"): Promise<readonly string[]> {
   // The login itself and every role it can act as (SET ROLE): granting the owner to the application's login is the
   // same as using the owner's (review of the security fixes, 1 Dec 2026).
   const found = await db.query(
-    `WITH mine AS (SELECT oid, rolsuper, rolcreaterole, rolbypassrls FROM pg_roles WHERE pg_has_role(current_user, oid, 'MEMBER'))
+    `WITH mine AS (SELECT oid, rolname, rolsuper, rolcreaterole, rolbypassrls, rolreplication FROM pg_roles WHERE pg_has_role(current_user, oid, 'MEMBER'))
      SELECT coalesce(bool_or(rolsuper), false) AS super, coalesce(bool_or(rolcreaterole), false) AS createrole,
-            coalesce(bool_or(rolbypassrls), false) AS bypassrls,
+            coalesce(bool_or(rolbypassrls), false) AS bypassrls, coalesce(bool_or(rolreplication), false) AS replication,
+            coalesce(array_agg(rolname::text ORDER BY rolname) FILTER (WHERE rolname IN (${POWERFUL.map((r) => `'${r}'`).join(", ")})), '{}') AS powerful,
             EXISTS (SELECT 1 FROM pg_roles g WHERE g.rolname = 'escrow_app') AND pg_has_role(current_user, 'escrow_app', 'MEMBER') AS app,
             EXISTS (SELECT 1 FROM pg_roles g WHERE g.rolname = 'escrow_audit') AND pg_has_role(current_user, 'escrow_audit', 'MEMBER') AS audit,
             EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -23,11 +30,22 @@ export async function loginProblems(db: Queryable, part: "app" | "audit"): Promi
                         WHERE f.proowner IN (SELECT oid FROM mine) AND n.nspname IN ('app', 'ledger', 'audit')) AS owns
        FROM mine`,
   );
-  const login = found.rows[0] as { super: boolean; createrole: boolean; bypassrls: boolean; app: boolean; audit: boolean; owns: boolean };
+  const login = found.rows[0] as {
+    super: boolean;
+    createrole: boolean;
+    bypassrls: boolean;
+    replication: boolean;
+    powerful: readonly string[];
+    app: boolean;
+    audit: boolean;
+    owns: boolean;
+  };
   const problems: string[] = [];
   if (login.super) problems.push("is a superuser, or can act as one");
   if (login.createrole) problems.push("may make roles");
   if (login.bypassrls) problems.push("bypasses row-level security");
+  if (login.replication) problems.push("may start replication, which reads every row");
+  if (login.powerful.length > 0) problems.push(`is a member of ${login.powerful.join(", ")}`);
   if (login.owns) problems.push("owns tables, schemas or functions of the system, or can act as a role that does");
   if (!login.super) {
     if (part === "app" && !login.app) problems.push("is not a member of escrow_app");
