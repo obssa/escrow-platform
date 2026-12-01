@@ -46,11 +46,14 @@ export function isRetryable(error: unknown): boolean {
   return typeof code === "string" && RETRYABLE.has(code);
 }
 
-async function rollback(connection: Connection): Promise<void> {
+/** Whether the transaction was rolled back. When not, the connection must not go back to the pool (review of #115). */
+async function rollback(connection: Connection): Promise<boolean> {
   try {
     await connection.query("ROLLBACK");
+    return true;
   } catch {
-    // The connection is already broken. The pool replaces it; the original error is the one worth reporting.
+    // The connection is broken, or in a state nobody knows; the original error is the one worth reporting.
+    return false;
   }
 }
 
@@ -75,6 +78,8 @@ export async function transact<T, E>(
       broken ??= error;
     };
     connection.on("error", onError);
+    // Set when the connection must be thrown away whatever the server said: never given back with a transaction open.
+    let unsafe: Error | undefined;
     try {
       // One round trip: the limit holds for this transaction only. Two statements in one query need pg's simple protocol,
       // which it uses for a query without parameters (never set `queryMode: "extended"` on the pool).
@@ -85,14 +90,15 @@ export async function transact<T, E>(
       await connection.query(result.ok ? "COMMIT" : "ROLLBACK");
       return result;
     } catch (error) {
-      await rollback(connection);
+      // A transaction left open would carry its settings, the organisation it acted for among them, to the next borrower.
+      if (!(await rollback(connection))) unsafe = new Error("the transaction could not be rolled back");
       // An error from the server itself (it has a SQLSTATE: a shutdown during a statement, say) is passed on as it is. Only
       // a bare "not queryable" is replaced by the server's own reason, kept from the first error it sent (review of #99).
       if (broken !== undefined && error !== broken && !hasCode(error)) throw new Error(`the database ended the session: ${broken.message}`, { cause: broken });
       if (attempt >= attempts || !isRetryable(error)) throw error;
     } finally {
       connection.removeListener("error", onError);
-      connection.release(broken);
+      connection.release(broken ?? unsafe);
     }
   }
 }
@@ -102,7 +108,7 @@ const TENANT = /^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 /**
  * Runs `work` in one transaction that acts for one organisation (ADR 0006, section 2): its own tables show only that
- * organisation's rows, and deals only its deals. Every organisation route uses this, never `transact` alone.
+ * organisation's rows. Every organisation route uses this, never `transact` alone.
  */
 export function transactFor<T, E>(pool: Pool, tenant: string, work: (tx: Queryable) => Promise<Result<T, E>>, attempts = 3): Promise<Result<T, E>> {
   if (!TENANT.test(tenant)) throw new Error("a tenant is an organisation's id or *");

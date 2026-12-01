@@ -38,11 +38,17 @@ async function made(name = "Sample Trading PLC") {
   return { owner, id: org.id };
 }
 
+/** An invitation as first shown, which is never null. */
+function shown(invite: string | null): string {
+  if (invite === null) throw new Error("no invitation was shown");
+  return invite;
+}
+
 /** Someone joined to an organisation with a role, by invitation. */
 async function joined(organisationId: string, by: string, role: string) {
   const someone = person();
   const { invite } = value(await inviteMember(context(), { userId: by }, { idempotencyKey: key(), organisationId, role })).response;
-  value(await acceptInvite(context(), { userId: someone }, { idempotencyKey: key(), invite }));
+  value(await acceptInvite(context(), { userId: someone }, { idempotencyKey: key(), invite: shown(invite) }));
   return someone;
 }
 
@@ -79,27 +85,44 @@ describe("organisations and their members", () => {
       ok((await tx.query("SELECT token_hash FROM app.organisation_invites WHERE organisation_id = $1", [id])).rows),
     );
     expect(JSON.stringify(kept)).not.toContain(invite);
-    expect(value(await acceptInvite(context(), { userId: someone }, { idempotencyKey: key(), invite })).response).toEqual({
+    expect(value(await acceptInvite(context(), { userId: someone }, { idempotencyKey: key(), invite: shown(invite) })).response).toEqual({
       organisationId: id,
       role: "finance",
     });
     // Once only.
-    expect(failure(await acceptInvite(context(), { userId: person() }, { idempotencyKey: key(), invite }))).toEqual({ code: "INVITE_INVALID" });
+    expect(failure(await acceptInvite(context(), { userId: person() }, { idempotencyKey: key(), invite: shown(invite) }))).toEqual({ code: "INVITE_INVALID" });
     expect(failure(await acceptInvite(context(), { userId: person() }, { idempotencyKey: key(), invite: "x".repeat(43) }))).toEqual({ code: "INVITE_INVALID" });
     expect(failure(await acceptInvite(context(), { userId: person() }, { idempotencyKey: key(), invite: "bad" }))).toEqual({ code: "INVITE_INVALID" });
     // Someone already in it is told so.
     const second = value(await inviteMember(context(), { userId: owner }, { idempotencyKey: key(), organisationId: id, role: "viewer" })).response;
-    expect(failure(await acceptInvite(context(), { userId: someone }, { idempotencyKey: key(), invite: second.invite }))).toEqual({ code: "ALREADY_MEMBER" });
+    expect(failure(await acceptInvite(context(), { userId: someone }, { idempotencyKey: key(), invite: shown(second.invite) }))).toEqual({
+      code: "ALREADY_MEMBER",
+    });
     // Withdrawn, or too late: refused.
     const listed = value(await organisationFor(context(), { userId: owner }, id)).invites;
     expect(listed.map((i) => i.role)).toEqual(["viewer"]);
     value(await revokeInvite(context(), { userId: owner }, { idempotencyKey: key(), organisationId: id, inviteId: listed[0]?.id ?? "" }));
-    expect(failure(await acceptInvite(context(), { userId: person() }, { idempotencyKey: key(), invite: second.invite }))).toEqual({ code: "INVITE_INVALID" });
+    expect(failure(await acceptInvite(context(), { userId: person() }, { idempotencyKey: key(), invite: shown(second.invite) }))).toEqual({
+      code: "INVITE_INVALID",
+    });
     const late = value(await inviteMember(context(), { userId: owner }, { idempotencyKey: key(), organisationId: id, role: "viewer" })).response;
     clock.now += ORG_LIMITS.inviteDays * DAY + 1;
-    expect(failure(await acceptInvite(context(), { userId: person() }, { idempotencyKey: key(), invite: late.invite }))).toEqual({ code: "INVITE_INVALID" });
+    expect(failure(await acceptInvite(context(), { userId: person() }, { idempotencyKey: key(), invite: shown(late.invite) }))).toEqual({
+      code: "INVITE_INVALID",
+    });
     // Members see each other; only those who manage members see invitations.
     expect(value(await organisationFor(context(), { userId: someone }, id))).toMatchObject({ role: "finance", invites: [] });
+  });
+
+  it("shows an invitation once and keeps it nowhere, not in the record of the request either (review of #115)", async () => {
+    const { owner, id } = await made();
+    const k = key();
+    const first = value(await inviteMember(context(), { userId: owner }, { idempotencyKey: k, organisationId: id, role: "owner" }));
+    const invite = shown(first.response.invite);
+    const again = value(await inviteMember(context(), { userId: owner }, { idempotencyKey: k, organisationId: id, role: "owner" }));
+    expect(again).toEqual({ response: { invite: null, expiresAt: first.response.expiresAt }, replayed: true });
+    const stored = await db.owner.query("SELECT count(*)::int AS n FROM app.idempotency_keys WHERE response::text LIKE '%' || $1 || '%'", [invite]);
+    expect(stored.rows[0]).toEqual({ n: 0 });
   });
 
   it("lets each role do only what it may: admins never touch owners, and one owner always stays", async () => {

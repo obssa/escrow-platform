@@ -121,6 +121,25 @@ describe("transactions", () => {
     expect(released).toBe(1);
   });
 
+  it("throws away a connection whose transaction could not be rolled back, so nothing it set reaches the next borrower (review of #115)", async () => {
+    const given: (Error | boolean | undefined)[] = [];
+    const stuck: Pool = {
+      query: () => Promise.reject(new Error("unused")),
+      connect: () =>
+        Promise.resolve({
+          query: (sql: string) => (sql.startsWith("BEGIN") ? Promise.resolve({ rows: [], rowCount: 0 }) : Promise.reject(new Error("refused"))),
+          release: (destroy?: Error | boolean) => {
+            given.push(destroy);
+          },
+          on: () => undefined,
+          removeListener: () => undefined,
+        }),
+    };
+    await expect(transact(stuck, () => Promise.reject(new Error("work failed")))).rejects.toThrow("work failed");
+    expect(given).toHaveLength(1);
+    expect(given[0]).toBeInstanceOf(Error);
+  });
+
   it("passes on the server's own error as it is, and replaces only a bare one with the server's first reason", async () => {
     let listener: ((error: Error) => void) | undefined;
     const ended = (thrown: Error): Pool => ({

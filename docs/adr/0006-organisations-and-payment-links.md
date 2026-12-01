@@ -20,7 +20,7 @@ An organisation has its own id (a UUID) and takes part in a deal the way a perso
 
 docs/02 asks for row-level security on every table that carries an `organisation_id`, so a mistake in one query cannot show one organisation another's data (docs/04, threat 8).
 
-- Each transaction that acts for an organisation sets `SET LOCAL app.tenant = '<organisation id>'`, in the same round trip as `BEGIN` (it works through PgBouncer in transaction mode, as the idle limit does). One helper does this; organisation routes use only it.
+- Each transaction that acts for an organisation sets `app.tenant` to the organisation's id for that transaction only (`set_config(..., true)`, the same as `SET LOCAL`), right after `BEGIN`, as a query with a parameter (it works through PgBouncer in transaction mode, as the idle limit does). One helper does this (`transactFor`); organisation routes use only it. A connection whose transaction could not be rolled back is thrown away, never given back with the setting on it.
 - Policies on the organisation's own tables (members, invitations, payment links, exports): a row is visible only when `app.tenant` is its organisation, or `'*'`, which system work (the worker, staff) sets on purpose. Unset, nothing is visible: these fail closed.
 - Policy on deals and what hangs off them: in an organisation's transaction, only that organisation's deals; with `app.tenant` unset (a person's own requests, where `asParty` already decides who sees a deal) or `'*'`, every deal. A person who buys from an organisation must still see their deal.
 - What anyone may see of a payment link before signing in (its seller's name, the terms) is read through one `SECURITY DEFINER` function by the link's public code, returning only those fields.
