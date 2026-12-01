@@ -94,7 +94,14 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   for (const key of [config.payoutFingerprintSecret, config.payoutFingerprintSecretPrevious]) if (key !== null) keyFingerprint(key, "payout");
 
   const now = (): number => Date.now();
-  const sandbox = createSandbox(now);
+  const sandbox = createSandbox(now, config.chapa === null ? null : { ...config.chapa, returnUrl: `${config.passkeyOrigin}/deals`, pool });
+  if (config.chapa !== null)
+    report.info("payment_provider", {
+      provider: "chapa",
+      mode: "test",
+      webhooks: config.chapa.webhookSecret === null ? "off" : "on",
+      payouts: config.chapa.bankCode === null ? "off" : "on",
+    });
   const ctx: ServerContext = {
     pool,
     ruleSets: [PLACEHOLDER_RULE_SET],

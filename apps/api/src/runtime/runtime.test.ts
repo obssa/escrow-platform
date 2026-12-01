@@ -25,6 +25,22 @@ describe("configuration", () => {
   const payout = "p".repeat(32);
   const accounts = "a".repeat(32);
 
+  it("talks to Chapa's test mode only when asked, with a test key, never a live one", () => {
+    const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout };
+    const key = "CHASECK_TEST-abcdefghijklmnop";
+    expect(readConfig({ ...base, PAYMENT_PROVIDER: "chapa" })).toEqual({ ok: false, error: ["CHAPA_TEST_SECRET_KEY: needed when PAYMENT_PROVIDER is chapa"] });
+    const live = readConfig({ ...base, PAYMENT_PROVIDER: "chapa", CHAPA_TEST_SECRET_KEY: "CHASECK-abcdefghijklmnop" });
+    expect(live.ok ? [] : live.error).toEqual(["CHAPA_TEST_SECRET_KEY: must be a Chapa test secret key (CHASECK_TEST-...); live keys are refused"]);
+    const chosen = readConfig({ ...base, PAYMENT_PROVIDER: "chapa", CHAPA_TEST_SECRET_KEY: key, CHAPA_TEST_BANK_CODE: "855" });
+    expect(chosen.ok && chosen.value.chapa).toEqual({ secretKey: key, webhookSecret: null, bankCode: "855", account: "0900123456" });
+    // A key set without choosing Chapa changes nothing: the simulator stays.
+    const unchosen = readConfig({ ...base, CHAPA_TEST_SECRET_KEY: key });
+    expect(unchosen.ok && unchosen.value.chapa).toBeNull();
+    // The webhook secret is a key like the others: never one of them.
+    const same = readConfig({ ...base, PAYMENT_PROVIDER: "chapa", CHAPA_TEST_SECRET_KEY: key, CHAPA_WEBHOOK_SECRET: payout });
+    expect(same.ok ? [] : same.error).toEqual(["CHAPA_WEBHOOK_SECRET: must differ from PAYOUT_FINGERPRINT_SECRET"]);
+  });
+
   it("needs only the database address and the handover code secret, and fills in safe defaults", () => {
     expect(readConfig({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout })).toEqual({
       ok: true,
@@ -47,6 +63,7 @@ describe("configuration", () => {
         staffClientSecret: null,
         passkeyOrigin: "http://localhost:5173",
         staffPasskeyOrigin: "http://localhost:5174",
+        chapa: null,
       },
     });
   });
@@ -93,6 +110,7 @@ describe("configuration", () => {
         staffClientSecret: `${secret}-office`,
         passkeyOrigin: "https://app.example.et",
         staffPasskeyOrigin: "https://office.example.et",
+        chapa: null,
       },
     });
   });
@@ -427,6 +445,7 @@ describe("the running service in test mode", () => {
       staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
     };
     running = await start(config, reporter);
   });
@@ -555,6 +574,7 @@ describe("the running service in test mode", () => {
       staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
     };
     const seen = new Set<string>();
     const service = await start(config, { info: () => {}, error: (where) => void seen.add(where) });
@@ -654,6 +674,7 @@ describe("the running service in test mode", () => {
       staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
     };
     const events: string[] = [];
     const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });
@@ -684,6 +705,7 @@ describe("the running service in test mode", () => {
       staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
     };
     const errors: string[] = [];
     const service = await start(config, { info: () => {}, error: (where, error) => void errors.push(`${where}: ${String(error)}`) });
@@ -713,6 +735,7 @@ describe("the running service in test mode", () => {
       staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
     };
     // The owner (a superuser in the tests) as the application, and the application's login as the audit check's.
     await expect(start(config, { info: () => {}, error: () => {} })).rejects.toThrow(
@@ -795,6 +818,7 @@ describe("the running service in test mode", () => {
       staffClientSecret: null,
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
     };
     const events: [string, unknown][] = [];
     const third = await start(config, { info: (event, data) => void events.push([event, data]), error: (where) => void events.push([`error:${where}`, null]) });

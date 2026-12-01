@@ -12,6 +12,7 @@
     "load-run": "tsx --env-file-if-exists=../../.env scripts/load-run.ts",
     "staff:invite": "tsx --env-file-if-exists=../../.env scripts/staff-invite.ts",
     "drill:restore": "tsx scripts/restore-drill.ts",
+    "chapa:probe": "tsx --env-file-if-exists=../../.env scripts/chapa-probe.ts",
     "migrate": "tsx --env-file-if-exists=../../.env scripts/migrate.ts"
   },
   "dependencies": {
