@@ -233,7 +233,9 @@ async function checkCode(tx: Queryable, ctx: AccountContext, invite: InviteRow, 
   if (invite.code_hash === null) return null;
   // A code made with a key no longer configured can be checked by none: the link is no longer valid, and nothing is
   // counted as a wrong try (review of #79).
-  const configured = [ctx.secrets.accounts, ...(ctx.secrets.accountsPrevious === undefined ? [] : [ctx.secrets.accountsPrevious])].map(keyFingerprint);
+  const configured = [ctx.secrets.accounts, ...(ctx.secrets.accountsPrevious === undefined ? [] : [ctx.secrets.accountsPrevious])].map((key) =>
+    keyFingerprint(key),
+  );
   // A code with no key recorded was made before codes were bound to their link: no key can check it (review of #80).
   if (invite.code_key === null || !configured.includes(invite.code_key)) return { code: "INVITE_INVALID" };
   if (code === undefined || plainCode(code) === "") return { code: "CODE_NEEDED" };

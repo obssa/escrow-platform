@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
-import pg from "pg";
 import { STAFF_ROLES, type StaffRole } from "../http/auth.js";
 import { readConfig } from "../runtime/config.js";
+import { connect } from "../runtime/start.js";
 import { inviteStaff, STAFF_LIMITS } from "./staff-flow.js";
 
 /**
@@ -39,7 +39,7 @@ export async function inviteCommand(
     for (const problem of config.error) print(problem);
     return 1;
   }
-  const pool = new pg.Pool({ connectionString: config.value.databaseUrl, max: 1 });
+  const pool = connect({ databaseUrl: config.value.databaseUrl, poolSize: 1 }, { info: () => {}, error: (where) => print(`Database error (${where}).`) });
   try {
     const admins = await pool.query("SELECT count(*)::int AS n FROM app.staff WHERE mode = $1 AND role = 'administrator' AND disabled_at IS NULL", [
       config.value.mode,

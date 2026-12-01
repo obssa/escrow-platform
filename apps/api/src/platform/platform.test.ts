@@ -113,6 +113,8 @@ describe("transactions", () => {
           release: () => {
             released += 1;
           },
+          on: () => undefined,
+          removeListener: () => undefined,
         }),
     };
     await expect(transact(broken, () => Promise.resolve(ok(1)))).rejects.toThrow("connection lost");

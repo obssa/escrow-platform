@@ -925,8 +925,9 @@ describe("the payout fingerprint's own key, named on each attempt", () => {
   it("keys the fingerprint with its own secret, never the handover code's, and names the key beside it", async () => {
     const { payoutId, seller } = await sentOnce();
     const kept = await one("SELECT reference, destination_hash, destination_key FROM app.transfer_attempts WHERE owner_id = $1", [payoutId]);
-    expect(kept.destination_key).toBe(keyFingerprint(A));
-    expect(kept.destination_key).not.toContain(A.slice(0, 8));
+    expect(kept.destination_key).toBe(keyFingerprint(A, "payout"));
+    // Its own salt: the same value as an accounts key would not show as the same fingerprint.
+    expect(keyFingerprint(A, "payout")).not.toBe(keyFingerprint(A, "accounts"));
     const destination = kit.destinations.get(seller);
     const account = `{"accountNumber":"${destination?.accountNumber}","institution":"${destination?.institution}","kind":"${destination?.kind}"}`;
     const withHandover = createHmac("sha256", "h".repeat(32)).update(`payout-destination:${kept.reference}:${account}`).digest("hex");
@@ -939,11 +940,43 @@ describe("the payout fingerprint's own key, named on each attempt", () => {
 
   it("keeps sending again after the key is rotated, while the previous key is configured, and counts what still needs it", async () => {
     const { payoutId } = await sentOnce();
-    // Under the new key, payouts first sent under the old one are counted: the old key must stay until none are left.
-    const onA = await payoutsOnOtherKeys(keyed(A));
-    expect(await payoutsOnOtherKeys(keyed(B, A))).toBeGreaterThan(onA);
     expect(await sendPayout(keyed(B, A), payoutId)).toBe("submitted");
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: null });
+  });
+
+  it("counts exactly the payouts not yet paid whose current reference was first sent under another key", async () => {
+    const before = await payoutsOnOtherKeys(keyed(B, A));
+    const { payoutId } = await sentOnce();
+    expect(await payoutsOnOtherKeys(keyed(B, A))).toBe(before + 1);
+    // Not under the key that made it; not in the other mode.
+    expect(await payoutsOnOtherKeys({ ...keyed(B, A), mode: "live" })).toBe(0);
+    // One whose fingerprint names no key is not counted: no key helps it.
+    const unnamed = await sentOnce();
+    await db.owner.query(
+      `BEGIN; SET LOCAL session_replication_role = replica; UPDATE app.transfer_attempts SET destination_key = NULL WHERE owner_id = '${unnamed.payoutId}'; COMMIT;`,
+    );
+    expect(await payoutsOnOtherKeys(keyed(B, A))).toBe(before + 1);
+    // Paid: no longer counted.
+    expect(await sendPayout(keyed(B, A), payoutId)).toBe("submitted");
+    sim.processOutgoing();
+    expect(await settlePayout(keyed(B, A), payoutId)).toBe("confirmed");
+    expect(await payoutsOnOtherKeys(keyed(B, A))).toBe(before);
+  });
+
+  it("counts a requeued payout by its new reference only", async () => {
+    const { payoutId } = await sentOnce();
+    const before = await payoutsOnOtherKeys(keyed(B));
+    // Its first reference goes to a person (no key held), its failure is booked, and a person requeues it.
+    expect(await sendPayout(keyed(B), payoutId)).toBe("held");
+    clock.now += HOUR;
+    await db.owner.query("UPDATE app.payouts SET unanswered_at = now() - interval '3 minutes' WHERE id = $1", [payoutId]);
+    expect(await sendPayout(keyed(B), payoutId)).toBe("refused");
+    expect(await payoutsOnOtherKeys(keyed(B))).toBe(before);
+    value(await requeuePayout(keyed(B), "finance_1", { idempotencyKey: key(), payoutId, reason: "DESTINATION_FIXED" }));
+    // Its new reference has no attempt under the old key: it no longer needs that key.
+    expect(await payoutsOnOtherKeys(keyed(B))).toBe(before - 1);
+    expect(await sendPayout(keyed(B), payoutId)).toBe("submitted");
+    expect(await payoutsOnOtherKeys(keyed(B))).toBe(before - 1);
   });
 
   it("still sees a changed account through the previous key", async () => {
@@ -968,13 +1001,13 @@ describe("the payout fingerprint's own key, named on each attempt", () => {
     expect(await sendPayout(keyed(A), payoutId)).toBe("held");
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_UNKNOWN" });
     // Nor can a key be named on it afterwards, nor a key without a fingerprint.
-    await expect(db.app.query("UPDATE app.transfer_attempts SET destination_key = $2 WHERE owner_id = $1", [payoutId, keyFingerprint(A)])).rejects.toThrow(
-      /set once/,
-    );
+    await expect(
+      db.app.query("UPDATE app.transfer_attempts SET destination_key = $2 WHERE owner_id = $1", [payoutId, keyFingerprint(A, "payout")]),
+    ).rejects.toThrow(/set once/);
     await expect(
       db.owner.query(
         "INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, destination_key) VALUES (gen_random_uuid(), 'payout', $1, 9, now(), $2)",
-        [payoutId, keyFingerprint(A)],
+        [payoutId, keyFingerprint(A, "payout")],
       ),
     ).rejects.toThrow(/transfer_attempts_key_with_hash/);
   });

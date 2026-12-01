@@ -95,13 +95,19 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     clash.push("STAFF_CLIENT_SECRET: must differ from API_CLIENT_SECRET, which the public web app holds");
   // A staff passkey must never be usable on the web app, nor a customer's on the back office (review of #74).
   if (value.STAFF_PASSKEY_ORIGIN === value.PASSKEY_ORIGIN) clash.push("STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN");
-  // Its own key, so a rotation of one never touches another; and a rotation that changes nothing is a mistake.
-  for (const [name, other] of [
+  // Each key is its own, so a rotation of one never touches another, a key kept from one purpose is never reused for
+  // another, and a rotation that changes nothing is a mistake (review of #97).
+  const keys = [
     ["HANDOVER_CODE_SECRET", value.HANDOVER_CODE_SECRET],
     ["ACCOUNTS_SECRET", value.ACCOUNTS_SECRET],
+    ["ACCOUNTS_SECRET_PREVIOUS", value.ACCOUNTS_SECRET_PREVIOUS],
+    ["PAYOUT_FINGERPRINT_SECRET", value.PAYOUT_FINGERPRINT_SECRET],
     ["PAYOUT_FINGERPRINT_SECRET_PREVIOUS", value.PAYOUT_FINGERPRINT_SECRET_PREVIOUS],
-  ] as const)
-    if (value.PAYOUT_FINGERPRINT_SECRET === other) clash.push(`PAYOUT_FINGERPRINT_SECRET: must differ from ${name}`);
+  ] as const;
+  keys.forEach(([name, key], index) => {
+    const same = keys.slice(0, index).find(([, earlier]) => earlier !== undefined && earlier === key);
+    if (key !== undefined && same !== undefined) clash.push(`${name}: must differ from ${same[0]}`);
+  });
   if (clash.length > 0) return err(clash);
   // Real money needs real sign-in and a real payment provider. Neither exists yet, so live mode cannot be started at all.
   if (value.MODE !== "test") return err(["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."]);

@@ -55,7 +55,10 @@ import { canonicalTerms, fingerprint, price as priceOf, type Terms, type TermsCh
  * takes the deal's row lock so two actions on one deal never interleave.
  */
 
-/** Looks up people. The real one arrives with sign-in and identity checks. */
+/**
+ * Looks up people. The real one arrives with sign-in and identity checks. It is asked inside transactions, which the
+ * server ends after 30 seconds idle (platform/db.ts): a remote one must answer well within that, or be asked first.
+ */
 export interface PartyDirectory {
   /** The person's verification level, or null when there is no such person. */
   levelOf(userId: string): Promise<Level | null>;

@@ -6,6 +6,7 @@ import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { payoutsOnOtherKeys } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
+import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { allMigrations } from "../platform/migrations.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import type { Config } from "./config.js";
@@ -33,16 +34,9 @@ export interface Running {
   stop(): Promise<void>;
 }
 
-/**
- * How long a transaction may sit idle before the server ends its session. The application never waits inside one (no
- * provider call, no message), so only a fault leaves one open, and an open one would hold back the audit log's sealing
- * (docs/03, section 9) and keep its locks.
- */
-export const IDLE_IN_TRANSACTION_MS = 30_000;
-
 /** The application's connection pool. A connection that breaks while idle is reported and replaced; it must never crash the process. */
-export function connect(config: Pick<Config, "databaseUrl" | "poolSize">, report: Reporter, idleInTransactionMs = IDLE_IN_TRANSACTION_MS): pg.Pool {
-  const pool = new pg.Pool({ connectionString: config.databaseUrl, max: config.poolSize, idle_in_transaction_session_timeout: idleInTransactionMs });
+export function connect(config: Pick<Config, "databaseUrl" | "poolSize">, report: Reporter): pg.Pool {
+  const pool = new pg.Pool({ connectionString: config.databaseUrl, max: config.poolSize });
   pool.on("error", (error) => report.error("database_pool", error));
   return pool;
 }
@@ -65,6 +59,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   }
 
   const pool = connect(config, report);
+  // Worked out now, not on the first payout sent with the key held under its locks (review of #97).
+  for (const key of [config.payoutFingerprintSecret, config.payoutFingerprintSecretPrevious]) if (key !== null) keyFingerprint(key, "payout");
 
   const now = (): number => Date.now();
   const sandbox = createSandbox(now);
@@ -124,13 +120,14 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       } catch (error) {
         report.error(name, error);
       }
-  // While a previous payout fingerprint key is kept, say how many payouts still need it: it may be dropped only at zero.
-  if (config.payoutFingerprintSecretPrevious !== null)
-    try {
-      report.info("payouts_on_previous_key", { count: await payoutsOnOtherKeys(ctx) });
-    } catch (error) {
-      report.error("payouts_on_previous_key", error);
-    }
+  // Say how many payouts not yet paid were first sent under another payout fingerprint key, while a previous key is
+  // kept or whenever there are any: the previous key may be dropped only at zero, and without it they go to a person.
+  try {
+    const count = await payoutsOnOtherKeys(ctx);
+    if (count > 0 || config.payoutFingerprintSecretPrevious !== null) report.info("payouts_on_previous_key", { count });
+  } catch (error) {
+    report.error("payouts_on_previous_key", error);
+  }
 
   return {
     url,
