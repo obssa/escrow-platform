@@ -38,6 +38,8 @@ jobs:
         run: pnpm test
       - name: Colour contrast (WCAG 2.2 AA, both themes)
         run: pnpm check:contrast
+      - name: Audit exceptions within their dates
+        run: pnpm check:audit-exceptions
       - name: Dependency audit
         run: pnpm audit --audit-level high
       - name: Install test browser
