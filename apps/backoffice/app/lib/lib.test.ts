@@ -279,6 +279,17 @@ describe("calling the API as staff", () => {
     vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
     expect(await api("GET", "/v1/staff/work", staff)).toMatchObject({ ok: false, problem: { status: 503, code: "API_UNAVAILABLE" } });
   });
+
+  it("sends a staff member to confirm with their passkey when the API asks, and back to the work queue when the page is not known", async () => {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(new Response(JSON.stringify({ code: "STAFF_STEP_UP_NEEDED", title: "Confirm it is you with your passkey first" }), { status: 403 })),
+    );
+    const thrown = await api("POST", "/v1/staff/payouts/p1/approve", staff, { idempotencyKey: "k2" }).catch((error: unknown) => error);
+    expect(thrown).toBeInstanceOf(Response);
+    expect((thrown as Response).headers.get("Location")).toBe("/confirm?back=%2F");
+    // Without a staff member (signing in), it is only a problem.
+    expect(await api("POST", "/v1/staff-auth/step-up", null)).toMatchObject({ ok: false, problem: { code: "STAFF_STEP_UP_NEEDED" } });
+  });
 });
 
 describe("signing in with a passkey", () => {
@@ -417,5 +428,15 @@ describe("the page to come back to after confirming with the passkey", () => {
     expect(pageAddress("http://localhost:5174/_root.data?index")).toBe("/");
     expect(pageAddress("http://localhost:5174/deals/abc.data?_routes=routes%2Fdeal&tab=ledger")).toBe("/deals/abc?tab=ledger");
     expect(pageAddress("http://localhost:5174/team")).toBe("/team");
+  });
+});
+
+describe("the pages' security headers in the back office", () => {
+  it("are strict, with the response's nonce, and HSTS only over https", async () => {
+    const { securityHeaders } = await import("./security.js");
+    expect(securityHeaders("n0nce", false)["Content-Security-Policy"]).toContain("script-src 'self' 'nonce-n0nce' 'strict-dynamic'");
+    expect(securityHeaders("n0nce", false)["X-Frame-Options"]).toBe("DENY");
+    expect(securityHeaders("n0nce", false)["Strict-Transport-Security"]).toBeUndefined();
+    expect(securityHeaders("n0nce", true)["Strict-Transport-Security"]).toBe("max-age=31536000; includeSubDomains");
   });
 });
