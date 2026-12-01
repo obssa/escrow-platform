@@ -15,7 +15,8 @@ import {
   STEPS,
   stepOf,
 } from "./deal.js";
-import { birr, bothCalendars, fieldOfPath, limitMessage, problemMessage, status, termsCheckMessage } from "./format.js";
+import { birr, bothCalendars, fieldOfPath, limitMessage, problemMessage, status, termsCheckMessage, whenText } from "./format.js";
+import { messagesFor } from "./messages.js";
 
 // Obviously not a real secret: long enough for the rule, nothing else.
 const SECRET = "s".repeat(32);
@@ -38,6 +39,10 @@ describe("money and dates on screen", () => {
     expect(both.gregorian).toContain("29 Nov 2026");
     expect(both.gregorian).toContain("21:30");
     expect(both.ethiopian).toBe("20 Hedar 2019");
+    // One line of text: the reader's own calendar first.
+    expect(whenText(at)).toBe(`${both.gregorian} (${both.ethiopian})`);
+    const am = bothCalendars(at, "am");
+    expect(whenText(at, "am")).toBe(`${am.ethiopian} (${am.gregorian})`);
   });
 
   it("has one wording for each deal state, and a fallback", () => {
@@ -497,5 +502,16 @@ describe("mistakes in the terms, in the reader's language", () => {
     expect(fieldOfPath("terms.price.amount")).toBe("price");
     expect(fieldOfPath("counterpartyId")).toBe("otherPerson");
     expect(fieldOfPath("terms.unknown")).toBeNull();
+  });
+
+  it("answers a label that is a question rather than checking it, and words a check that carries no numbers", () => {
+    const en = messagesFor("en").newDeal;
+    const am = messagesFor("am").newDeal;
+    expect(en.checkField("Who pays the fee?")).toBe("Answer “Who pays the fee?”");
+    expect(en.checkField("Price")).toBe("Check “Price”.");
+    expect(am.checkField("ማን?")).toContain("መልስ");
+    expect(am.checkField("ዋጋ")).toContain("ያረጋግጡ");
+    expect(termsCheckMessage({ code: "POINTS_REPEAT" })).toBe("Write each point only once.");
+    expect(termsCheckMessage({ code: "TITLE_LENGTH" })).toMatch(/\w/);
   });
 });
