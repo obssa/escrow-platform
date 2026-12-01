@@ -1,4 +1,4 @@
-import { KEY_POINTS } from "@escrow/domain";
+import { KEY_POINTS, TERMS_CHECK_CODES } from "@escrow/domain";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { SIGNATURE_HEADER } from "@escrow/payments";
 import type { FastifyInstance } from "fastify";
@@ -945,6 +945,10 @@ describe("the service itself", () => {
     expect(served.status).toBe(200);
     expect(served.body).toEqual(JSON.parse(JSON.stringify(openApi())));
     expect(served.body.openapi).toBe("3.1.0");
+    // A refusal's coded mistakes are described, with every code the API can send (docs/05, section 6).
+    const problemSchema = served.body.components.schemas.Problem;
+    expect(problemSchema.properties.checks.items.properties.code.enum).toEqual([...TERMS_CHECK_CODES]);
+    expect(Object.keys(problemSchema.properties)).toEqual(expect.arrayContaining(["code", "checks", "problems", "issues"]));
 
     const described = Object.entries(served.body.paths as Record<string, Record<string, unknown>>).flatMap(([path, methods]) =>
       Object.keys(methods).map((method) => `${method.toUpperCase()} ${path}`),

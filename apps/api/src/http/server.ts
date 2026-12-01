@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { Result } from "@escrow/domain";
+import { type Result, TERMS_CHECK_CODES } from "@escrow/domain";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -1098,10 +1098,40 @@ async function callFor(
 
 /* ---- The API description ---- */
 
+/**
+ * A refusal, as RFC 9457 problem details. Besides the four fields every problem has, a refusal may carry details
+ * (problem.ts, DETAILS); the ones a client words for its reader are described here (docs/05, section 6).
+ */
 const PROBLEM_SCHEMA = {
   type: "object",
   required: ["type", "title", "status", "code"],
-  properties: { type: { type: "string" }, title: { type: "string" }, status: { type: "integer" }, code: { type: "string" } },
+  properties: {
+    type: { type: "string" },
+    title: { type: "string", description: "In English, for people reading logs: a client shows its own words for `code`." },
+    status: { type: "integer" },
+    code: { type: "string", description: "What went wrong, as a stable code: what a client words for its reader." },
+    checks: {
+      type: "array",
+      description:
+        "INVALID_TERMS: each mistake in the terms as a code, with the limits its words need, in the order of `problems`. A client words these in its reader's language.",
+      items: {
+        type: "object",
+        required: ["code"],
+        properties: { code: { type: "string", enum: [...TERMS_CHECK_CODES] }, min: { type: "integer" }, max: { type: "integer" } },
+        additionalProperties: false,
+      },
+    },
+    problems: {
+      type: "array",
+      items: { type: "string" },
+      description: "INVALID_TERMS: the same mistakes as `checks`, in English, for a client that does not know a code yet.",
+    },
+    issues: {
+      type: "array",
+      description: "A request the API could not read: where (`path`, dotted) and why, in English.",
+      items: { type: "object", required: ["path", "message"], properties: { path: { type: "string" }, message: { type: "string" } } },
+    },
+  },
   additionalProperties: true,
 };
 
