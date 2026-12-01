@@ -1,5 +1,6 @@
 import { createCookie, createCookieSessionStorage, redirect } from "react-router";
 import { addressKey, plainAddress } from "./addresses.js";
+import { api } from "./api.server.js";
 import { webConfig } from "./config.server.js";
 
 /**
@@ -116,6 +117,11 @@ export async function signInAccount(
 ): Promise<Response> {
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));
+  // A copy of the earlier cookie must not stay usable once the new session starts (security review, 1 Dec 2026), as in
+  // the back office (review of #74).
+  const before = session.get("token");
+  if (typeof before === "string" && TOKEN.test(before) && before !== signedIn.session)
+    await api("POST", "/v1/auth/sign-out", { user: { kind: "account", userId: String(session.get("accountId") ?? ""), token: before } });
   for (const key of ["userId", "pending"] as const) session.unset(key);
   session.set("accountId", signedIn.accountId);
   session.set("token", signedIn.session);

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useContext } from "react";
 import {
   Form,
   isRouteErrorResponse,
@@ -17,6 +17,7 @@ import "./styles/app.css";
 import { LANG_NAME, LANGS } from "./lib/i18n.js";
 import { useLang, useMessages } from "./lib/lang.js";
 import { langOf } from "./lib/lang.server.js";
+import { NonceContext } from "./lib/security.js";
 import { currentCaller, currentUser } from "./lib/session.server.js";
 
 /** A small icon drawn inline, so no extra request is needed on a slow connection. */
@@ -46,6 +47,7 @@ export function Layout({ children }: { readonly children: ReactNode }) {
   const lang = useLang();
   const t = useMessages().shell;
   const location = useLocation();
+  const nonce = useContext(NonceContext);
   return (
     <html lang={lang}>
       <head>
@@ -89,8 +91,8 @@ export function Layout({ children }: { readonly children: ReactNode }) {
           {t.testMode}
         </p>
         {children}
-        <ScrollRestoration />
-        <Scripts />
+        <ScrollRestoration nonce={nonce} />
+        <Scripts nonce={nonce} />
       </body>
     </html>
   );
