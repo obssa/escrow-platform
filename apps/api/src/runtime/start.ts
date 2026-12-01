@@ -33,9 +33,16 @@ export interface Running {
   stop(): Promise<void>;
 }
 
+/**
+ * How long a transaction may sit idle before the server ends its session. The application never waits inside one (no
+ * provider call, no message), so only a fault leaves one open, and an open one would hold back the audit log's sealing
+ * (docs/03, section 9) and keep its locks.
+ */
+export const IDLE_IN_TRANSACTION_MS = 30_000;
+
 /** The application's connection pool. A connection that breaks while idle is reported and replaced; it must never crash the process. */
-export function connect(config: Pick<Config, "databaseUrl" | "poolSize">, report: Reporter): pg.Pool {
-  const pool = new pg.Pool({ connectionString: config.databaseUrl, max: config.poolSize });
+export function connect(config: Pick<Config, "databaseUrl" | "poolSize">, report: Reporter, idleInTransactionMs = IDLE_IN_TRANSACTION_MS): pg.Pool {
+  const pool = new pg.Pool({ connectionString: config.databaseUrl, max: config.poolSize, idle_in_transaction_session_timeout: idleInTransactionMs });
   pool.on("error", (error) => report.error("database_pool", error));
   return pool;
 }
