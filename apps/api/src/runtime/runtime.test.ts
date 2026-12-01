@@ -737,6 +737,14 @@ describe("the running service in test mode", () => {
     const pool = new pg.Pool({ connectionString: granted.toString(), max: 1 });
     try {
       expect(await loginProblems(pool, "app")).toEqual(["owns tables, schemas or functions of the system, or can act as a role that does"]);
+      // Built-in roles that write every table or reach the server's files, and replication, end the guards too (review of #113).
+      await db.owner.query(`GRANT pg_write_all_data TO ${login}`);
+      await db.owner.query(`ALTER ROLE ${login} REPLICATION`);
+      expect(await loginProblems(pool, "app")).toEqual([
+        "may start replication, which reads every row",
+        "is a member of pg_write_all_data",
+        "owns tables, schemas or functions of the system, or can act as a role that does",
+      ]);
     } finally {
       await pool.end();
       await db.owner.query("DROP TABLE public.owned_elsewhere");

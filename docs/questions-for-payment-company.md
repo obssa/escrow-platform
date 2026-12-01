@@ -61,3 +61,7 @@ Take this list to each provider you speak to. The answers set real limits in the
 
 32. When we open a payment with an expiry time, does your checkout (and any payment request already sent to the customer's phone) stop accepting payment at that time? If not, how long after it can the customer still pay? We keep watching a closed payment for three days after its expiry time, so this decides whether that is long enough.
 33. How long after a customer's payment can we still refund it to the same account or wallet? A deal can stay open for weeks before it is cancelled. If a refund is refused because the payment is too old, what is the other way to return the money?
+
+## 10. Added 1 Dec 2026
+
+34. When you accept a transfer or refund we ask for, does the balance your balance endpoint reports go down at once, or only when the transfer completes? If a transfer fails, when does the money show in that balance again? We check every hour that this balance, with the transfers you have accepted and not finished, covers everything we owe customers.

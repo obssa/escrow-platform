@@ -183,17 +183,19 @@ export async function inviteMember(
   ctx: OrgContext,
   member: Member,
   input: { readonly idempotencyKey: string; readonly organisationId: string; readonly role: string },
-): Promise<Result<Answer<{ readonly invite: string; readonly expiresAt: number }>, OrgError>> {
+): Promise<Result<Answer<{ readonly invite: string | null; readonly expiresAt: number }>, OrgError>> {
   if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
   if (!UUID.test(input.organisationId)) return err({ code: "NOT_FOUND" });
   const role = input.role;
   if (!isOrgRole(role)) return err({ code: "INVALID_REQUEST" });
   const made = token();
-  return transactFor(ctx.pool, input.organisationId, (tx) =>
+  // The invitation is shown once and never stored, not even in the record of this request: a repeat of it gets
+  // `invite: null` (as staff invitations do). If it was lost, withdraw it and make another (review of #115).
+  const done = await transactFor(ctx.pool, input.organisationId, (tx) =>
     idempotent(
       tx,
       { scope: `user:${member.userId} orgs.invite`, key: input.idempotencyKey, request: { organisationId: input.organisationId, role } },
-      async () => {
+      async (): Promise<Result<{ readonly expiresAt: number }, OrgError>> => {
         const by = await memberMay(tx, ctx, input.organisationId, member, "members.manage");
         if (!by.ok) return by;
         if (!mayGiveRole(by.value, null, role)) return err({ code: "FORBIDDEN" });
@@ -203,10 +205,12 @@ export async function inviteMember(
           [input.organisationId, role, made.hash, member.userId, ctx.now(), expiresAt],
         );
         await event(tx, ctx, input.organisationId, "invited", member.userId, null, role);
-        return ok({ invite: made.value, expiresAt });
+        return ok({ expiresAt });
       },
     ),
   );
+  if (!done.ok) return done;
+  return ok({ response: { invite: done.value.replayed ? null : made.value, expiresAt: done.value.response.expiresAt }, replayed: done.value.replayed });
 }
 
 /** An owner or admin withdraws an invitation not yet used. */
