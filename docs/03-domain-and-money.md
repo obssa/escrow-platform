@@ -64,7 +64,7 @@ A double-entry ledger, append-only. A **journal entry** records one business eve
 | 5   | **Coverage:** the provider's reported balance ≥ all customer liabilities        | Daily, against the provider's own report |
 | 6   | Ledger `provider_balance` equals the provider's report after timing differences | Daily reconciliation                     |
 
-If check 2, 3, 5 or 6 fails, payouts pause automatically and you are alerted.
+If check 2, 3, 5 or 6 fails, payouts pause automatically and you are alerted. Built (#110): the worker runs checks 1 to 5, the tamper and chart checks, and coverage against the provider's own balance, at start-up and every hour (`deals/books.ts`); anything wrong switches the pause on (recorded as `system:books`) and is logged in full; only a person switches payouts on again, and while the books stay wrong each hour pauses them again. A provider that does not answer is said, not paused for. Check 6 needs reconciliation, not built yet. The operating buffer at the provider (our own money, which covers its charges) is part of what makes coverage hold.
 
 ### 2.4 Performance
 

@@ -3,6 +3,7 @@ import { migrate } from "@escrow/ledger";
 import pg from "pg";
 import { pinsOnOtherKeys } from "../accounts/account-flow.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
+import { BOOKS_CHECK_MS } from "../deals/books.js";
 import { payoutsOnOtherKeys } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
@@ -131,6 +132,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     pass: { limit: 50, leaseSeconds: 60, retrySeconds: 5, concurrency: workerConcurrency(config.poolSize) },
     intervalMs: config.workerIntervalMs,
     pollEveryRounds: 10,
+    booksEveryMs: BOOKS_CHECK_MS,
     signal: stopping.signal,
     onError: (step, error) => report.error(`worker.${step}`, error),
     // The audit log's newest hash, into the service's own log: kept outside the database, it shows a rewritten chain.

@@ -1,6 +1,7 @@
 import type { Queryable } from "@escrow/ledger";
 import { forgetOldCodes } from "../accounts/account-flow.js";
 import { forgetOldChallenges } from "../accounts/passkey-flow.js";
+import { watchBooks } from "../deals/books.js";
 import { moveDueDisputes } from "../deals/case-flow.js";
 import { expireOverdueDeals } from "../deals/expiry-flow.js";
 import { pollOpenPayments } from "../deals/funding-flow.js";
@@ -33,6 +34,8 @@ export interface WorkerOptions {
   readonly onSealed?: (head: AuditHead) => void;
   /** The audit role's own connection, which alone may run the audit log's check (AUDIT_DATABASE_URL). */
   readonly auditChecker?: Queryable;
+  /** Check the books this often (docs/03, section 2.3), and once at the start; pausing payouts on anything wrong. Unset, never. */
+  readonly booksEveryMs?: number;
   /** Extra work to do at the start of each round. The sandbox uses it to play the provider's part. */
   readonly beforeRound?: () => Promise<void>;
   /** How to wait. Tests replace it so they do not have to. */
@@ -109,8 +112,17 @@ export async function runWorker(ctx: ReleaseContext, options: WorkerOptions): Pr
   let rounds = 0;
   // What the audit log's watch remembers from round to round.
   const audit = newAuditWatch();
+  let booksAt = Number.NEGATIVE_INFINITY;
   while (!options.signal.aborted) {
     await round(ctx, options, rounds % options.pollEveryRounds === 0, audit);
+    if (options.booksEveryMs !== undefined && Date.now() - booksAt >= options.booksEveryMs) {
+      booksAt = Date.now();
+      try {
+        await watchBooks(ctx, { problem: (error) => options.onError("books", error) });
+      } catch (error) {
+        options.onError("books", error);
+      }
+    }
     rounds += 1;
     await wait(options.intervalMs, options.signal);
   }
