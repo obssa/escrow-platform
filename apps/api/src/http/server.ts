@@ -29,6 +29,7 @@ import { openDispute } from "../deals/dispute-flow.js";
 import { answerOffer, makeOffer, withdrawOffer } from "../deals/dispute-offer-flow.js";
 import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
+import { buyFromLink } from "../deals/link-deal-flow.js";
 import { liftRefundHold, requeueRefund, resolveRefundHoldAsMade } from "../deals/refund-flow.js";
 import {
   acceptDelivery,
@@ -51,6 +52,7 @@ import {
   removeMember,
   revokeInvite,
 } from "../organisations/org-flow.js";
+import { changeLinkTerms, createLink, disableLink, listLinks, publicLink } from "../organisations/payment-links.js";
 import { type OrgPermission, orgMay } from "../organisations/roles.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
@@ -67,6 +69,9 @@ import {
   disputeBody,
   handledBody,
   handoverBody,
+  linkBuyBody,
+  linkCreateBody,
+  linkTermsBody,
   offerAnswerBody,
   offerBody,
   orgCreateBody,
@@ -373,6 +378,82 @@ export const routes: readonly Route[] = [
           organisationId: id(call),
           memberId: (call.params as Readonly<Record<string, string>>)["memberId"] ?? "",
         }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/links",
+    summary: "An owner or admin makes a payment link: terms the organisation accepts once, for every deal made from it.",
+    access: "user",
+    idempotent: true,
+    stepUp: true,
+    body: linkCreateBody,
+    handle: async (call) =>
+      answer(
+        await createLink(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          ...(call.body as z.infer<typeof linkCreateBody>),
+        }),
+        201,
+      ),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/links",
+    summary: "An organisation's payment links, newest first, for any member.",
+    access: "user",
+    handle: async (call) => plain((await listLinks(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/links/:linkId/terms",
+    summary: "An owner or admin changes a payment link's terms: a new version for deals made from now on.",
+    access: "user",
+    idempotent: true,
+    stepUp: true,
+    body: linkTermsBody,
+    handle: async (call) =>
+      answer(
+        await changeLinkTerms(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          linkId: param(call, "linkId"),
+          terms: (call.body as z.infer<typeof linkTermsBody>).terms,
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/links/:linkId/disable",
+    summary: "An owner or admin switches a payment link off for good. Deals already made from it carry on.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) =>
+      answer(await disableLink(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, organisationId: id(call), linkId: param(call, "linkId") })),
+  },
+  {
+    method: "GET",
+    path: "/v1/links/:code",
+    summary: "A payment link as anyone with it sees it: the seller's name, the terms, and what a deal made now would cost.",
+    access: "public",
+    handle: async (call) => plain((await publicLink(call.ctx, param(call, "code"))) as Result<Json, Failure>),
+  },
+  {
+    method: "POST",
+    path: "/v1/links/:code/deals",
+    summary: "Buy through a payment link: the deal is made from the version read, with every key point confirmed, agreed and ready to pay.",
+    access: "user",
+    idempotent: true,
+    body: linkBuyBody,
+    handle: async (call) =>
+      answer(
+        await buyFromLink(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          code: param(call, "code"),
+          ...(call.body as z.infer<typeof linkBuyBody>),
+        }),
+        201,
       ),
   },
   {

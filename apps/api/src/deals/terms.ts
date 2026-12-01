@@ -114,3 +114,45 @@ export function canonicalTerms(terms: Terms): Json {
 export function fingerprint(terms: Terms): string {
   return requestHash(canonicalTerms(terms));
 }
+
+/* ---- The terms of a payment link (ADR 0006, section 3) ---- */
+
+/**
+ * A payment link's terms: a deal's terms, except that delivery is a time after buying, since one link makes deals on
+ * many days. Each deal made from it gets the instant `deliveryHours` after it is made as its delivery deadline.
+ */
+export interface LinkTerms extends Omit<Terms, "delivery"> {
+  readonly delivery: { readonly method: DeliveryMethod; readonly hours: number };
+}
+
+/** How long after buying a link's seller may take to deliver: an hour to ninety days. */
+export const LINK_DELIVERY_HOURS = { min: 1, max: 90 * 24 } as const;
+
+/** The deal terms a link's terms make at `now`. */
+export function dealTermsFromLink(link: LinkTerms, now: number): Terms {
+  const { delivery, ...rest } = link;
+  return { ...rest, delivery: { method: delivery.method, deadline: now + delivery.hours * 3_600_000 } };
+}
+
+/** Mistakes in a link's terms, as codes: the deal's checks for a deal made now, and the time to deliver. */
+export function linkTermsChecks(link: LinkTerms, rules: RuleSet, now: number): TermsCheck[] {
+  const found: TermsCheck[] = [];
+  const add = (code: TermsCheckCode, text: string, numbers: { readonly min?: number; readonly max?: number } = {}) => found.push({ code, text, ...numbers });
+  const hours = link.delivery.hours;
+  if (!Number.isSafeInteger(hours) || hours < LINK_DELIVERY_HOURS.min || hours > LINK_DELIVERY_HOURS.max) {
+    add("DELIVERY_TIME", `time to deliver must be ${LINK_DELIVERY_HOURS.min} to ${LINK_DELIVERY_HOURS.max} whole hours`, { ...LINK_DELIVERY_HOURS });
+    return [...found, ...termsChecks(dealTermsFromLink({ ...link, delivery: { ...link.delivery, hours: LINK_DELIVERY_HOURS.min } }, now), rules, now)];
+  }
+  return [...found, ...termsChecks(dealTermsFromLink(link, now), rules, now)];
+}
+
+/** A link's terms with their fields in a fixed order and nothing extra, ready to be stored and fingerprinted. */
+export function canonicalLinkTerms(link: LinkTerms): Json {
+  const deal = canonicalTerms(dealTermsFromLink(link, 0)) as Record<string, Json>;
+  return { ...deal, delivery: { method: link.delivery.method, hours: link.delivery.hours } };
+}
+
+/** SHA-256 of a link's canonical terms. */
+export function linkFingerprint(link: LinkTerms): string {
+  return requestHash(canonicalLinkTerms(link));
+}
