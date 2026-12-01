@@ -118,7 +118,7 @@ Governing law: Personal Data Protection Proclamation No. 1321/2024, enforced by 
 | Rights                   | Export and correction requests handled from the back-office                                                              | —         |
 | Impact assessment        | A written assessment before launch                                                                                       | [Counsel] |
 
-Technical measures: TLS 1.3 everywhere; encryption at rest for database, backups and object storage; per-field encryption for ID numbers, account numbers and documents with keys in OpenBao and scheduled rotation; keyed hashes for lookup; separate keys per environment.
+Technical measures: TLS 1.3 everywhere (database connections included: live mode will require `sslmode=verify-full`, not built yet); encryption at rest for database, backups and object storage; per-field encryption for ID numbers, account numbers and documents with keys in OpenBao and scheduled rotation; keyed hashes for lookup; separate keys per environment.
 
 ## 5. API and web security
 
@@ -149,7 +149,7 @@ The system provides the tools; the policies behind them are **[Counsel]**.
 ## 8. Supply chain and build
 
 - pnpm with a frozen lockfile; install scripts disabled by default; new package versions adopted only after a release-age delay; a short allow-list for packages that need scripts.
-- CI on every change: type check, lint, tests, static analysis (Semgrep or CodeQL), secret scan (gitleaks), dependency audit (osv-scanner), container scan (Trivy), CycloneDX bill of materials.
+- CI on every change: type check, lint, tests, static analysis (Semgrep or CodeQL), secret scan (gitleaks), dependency audit (osv-scanner), container scan (Trivy), CycloneDX bill of materials. Built so far (1 Dec 2026): type check, lint, tests, CodeQL, gitleaks, `pnpm audit` with dated exceptions; osv-scanner, Trivy, the bill of materials and signed images come with the deployment work, before live mode (there is no container image yet).
 - Release images are signed; production runs only signed images.
 - Production secrets live only in OpenBao; CI gets short-lived credentials.
 - Branch protection on `main`; every change through a pull request with passing checks.

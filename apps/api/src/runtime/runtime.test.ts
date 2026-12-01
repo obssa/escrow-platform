@@ -9,8 +9,11 @@ import { acceptDelivery, markDelivered } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer } from "../http/server.js";
 import { transact } from "../platform/db.js";
+import { LoggableError } from "../platform/loggable.js";
 import { allMigrations } from "../platform/migrations.js";
 import { type Config, readConfig } from "./config.js";
+import { jsonReporter } from "./log.js";
+import { loginProblems } from "./logins.js";
 import { createSandbox } from "./sandbox.js";
 import { connect, type Reporter, type Running, start } from "./start.js";
 import { round, runWorker, sleep } from "./worker-loop.js";
@@ -685,8 +688,65 @@ describe("the running service in test mode", () => {
     const service = await start(config, { info: () => {}, error: (where, error) => void errors.push(`${where}: ${String(error)}`) });
     await service.stop();
     expect(errors.filter((line) => line.startsWith("audit_check"))).toEqual([
-      "audit_check: Error: AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked",
+      "audit_check: LoggableError: AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked",
     ]);
+  });
+
+  it("refuses to start with a database login that has too much power or the wrong part", async () => {
+    const config: Config = {
+      databaseUrl: db.ownerUri,
+      migrationDatabaseUrl: null,
+      auditDatabaseUrl: db.appUri,
+      host: "127.0.0.1",
+      port: 0,
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 2,
+      handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: null,
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: null,
+      trustProxy: [],
+      apiClientSecret: null,
+      staffClientSecret: null,
+      passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
+    };
+    // The owner (a superuser in the tests) as the application, and the application's login as the audit check's.
+    await expect(start(config, { info: () => {}, error: () => {} })).rejects.toThrow(
+      /refused to start: the DATABASE_URL login is a superuser.*the AUDIT_DATABASE_URL login is not a member of escrow_audit; the AUDIT_DATABASE_URL login is a member of escrow_app/,
+    );
+    expect(await loginProblems(db.app, "app")).toEqual([]);
+    expect(await loginProblems(db.audit, "audit")).toEqual([]);
+    expect(await loginProblems(db.audit, "app")).toEqual([
+      "is not a member of escrow_app",
+      "is a member of escrow_audit, which only the audit check's login may be",
+    ]);
+  });
+
+  it("writes an error by its kind only, unless it was made to be logged, as the audit log's alarms are", () => {
+    const lines: string[] = [];
+    const log = jsonReporter(
+      (text) => lines.push(text),
+      () => new Date(0),
+    );
+    log.error("request", Object.assign(new Error("Key (phone)=(+251911000000) already exists"), { code: "23505" }));
+    log.error("worker.audit", new LoggableError("audit log: seal 5: app.staff_events 0198a1b2 was changed"));
+    log.info("listening", { url: "http://127.0.0.1:1" });
+    expect(lines.map((line) => JSON.parse(line))).toEqual([
+      { time: "1970-01-01T00:00:00.000Z", level: "error", event: "request", name: "Error", code: "23505" },
+      {
+        time: "1970-01-01T00:00:00.000Z",
+        level: "error",
+        event: "worker.audit",
+        name: "LoggableError",
+        code: null,
+        message: "audit log: seal 5: app.staff_events 0198a1b2 was changed",
+      },
+      { time: "1970-01-01T00:00:00.000Z", level: "info", event: "listening", url: "http://127.0.0.1:1" },
+    ]);
+    expect(lines.join("")).not.toContain("+251911000000");
   });
 
   it("while previous keys are kept, says how much still needs them", async () => {

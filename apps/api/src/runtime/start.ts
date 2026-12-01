@@ -7,9 +7,11 @@ import { payoutsOnOtherKeys } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
 import { keyFingerprint } from "../platform/key-fingerprint.js";
+import { LoggableError } from "../platform/loggable.js";
 import { allMigrations } from "../platform/migrations.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import type { Config } from "./config.js";
+import { checkLogins } from "./logins.js";
 import { createSandbox } from "./sandbox.js";
 import { runWorker } from "./worker-loop.js";
 
@@ -62,6 +64,8 @@ export function workerConcurrency(poolSize: number): number {
 }
 
 export async function start(config: Config, report: Reporter): Promise<Running> {
+  // Migrating at start-up is for the sandbox and the tests only: a deployment runs `pnpm migrate` as its own job, so the
+  // serving process never holds the owner's login (security review, 1 Dec 2026), and live mode will refuse it.
   if (config.migrationDatabaseUrl !== null) {
     const owner = new pg.Client({ connectionString: config.migrationDatabaseUrl });
     await owner.connect();
@@ -76,7 +80,15 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   const pool = connect(config, report);
   // The audit check's own login: only it may run the check (docs/03, section 9). One connection is enough.
   const auditPool = config.auditDatabaseUrl === null ? null : connect({ databaseUrl: config.auditDatabaseUrl, poolSize: 1 }, report, AUDIT_CHECK_LIMITS);
-  if (auditPool === null) report.error("audit_check", new Error("AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked"));
+  // The logins are what they should be, or the service does not start (security review, 1 Dec 2026).
+  try {
+    await checkLogins(pool, auditPool);
+  } catch (error) {
+    await pool.end();
+    await auditPool?.end();
+    throw error;
+  }
+  if (auditPool === null) report.error("audit_check", new LoggableError("AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked"));
   // Worked out now, not on the first payout sent with the key held under its locks (review of #97).
   for (const key of [config.payoutFingerprintSecret, config.payoutFingerprintSecretPrevious]) if (key !== null) keyFingerprint(key, "payout");
 
