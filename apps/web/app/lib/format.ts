@@ -189,6 +189,8 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     RULES_UNAVAILABLE: "The service is not ready for this right now. Try again in a few minutes.",
     NOT_READY: "The service is starting. Try again in a moment.",
     FORBIDDEN: "You are not allowed to do this.",
+    ALREADY_MEMBER: "You are already a member of this business.",
+    LAST_OWNER: "A business always keeps at least one owner. Make someone else an owner first.",
     IDEMPOTENCY_KEY_INVALID: "This form is out of date. Reload the page and try again.",
     TEST_ACTION_REFUSED: "The test payment service refused this.",
     // Signing in (docs/adr/0005-sign-in.md).
@@ -271,6 +273,8 @@ export const PROBLEMS: Readonly<Record<Lang, Readonly<Record<string, string>>>> 
     RULES_UNAVAILABLE: "አገልግሎቱ አሁን ለዚህ ዝግጁ አይደለም። ከጥቂት ደቂቃዎች በኋላ እንደገና ይሞክሩ።",
     NOT_READY: "አገልግሎቱ እየጀመረ ነው። ትንሽ ቆይተው እንደገና ይሞክሩ።",
     FORBIDDEN: "ይህን ለማድረግ አልተፈቀደልዎትም።",
+    ALREADY_MEMBER: "የዚህ ንግድ አባል ነዎት።",
+    LAST_OWNER: "አንድ ንግድ ቢያንስ አንድ ባለቤት ሊኖረው ይገባል። መጀመሪያ ሌላ ሰው ባለቤት ያድርጉ።",
     IDEMPOTENCY_KEY_INVALID: "ይህ ቅጽ ጊዜው ያለፈበት ነው። ገጹን እንደገና ጭነው ይሞክሩ።",
     TEST_ACTION_REFUSED: "የሙከራ ክፍያ አገልግሎቱ ይህን አልተቀበለም።",
     DEVICE_UNKNOWN: "ይህ መሳሪያ ገና አልተመዘገበም። በስልክ ቁጥርዎ ይግቡ።",

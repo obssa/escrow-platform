@@ -74,7 +74,7 @@ Designed in `docs/adr/0006-organisations-and-payment-links.md`. Started on 1 Dec
 | #   | Step                                                                                                                    | Status      |
 | --- | ----------------------------------------------------------------------------------------------------------------------- | ----------- |
 | 1   | The plan: ADR 0006                                                                                                      | Done (#114) |
-| 2   | Organisations, members and roles, with row-level security and tests that try to cross tenants                           | To do       |
+| 2   | Organisations, members and roles, with row-level security and tests that try to cross tenants                           | Done (#115) |
 | 3   | An organisation as the seller in a deal: members acting for it, its payouts and their wait                              | To do       |
 | 4   | Payment links: made, changed, disabled; a deal made from one, already agreed by the seller                              | To do       |
 | 5   | Hosted checkout in the web app: the link's page, sign-in, point-by-point acceptance, payment, confirmation; the QR code | To do       |

@@ -64,6 +64,7 @@ export async function transact<T, E>(
   work: (tx: Queryable) => Promise<Result<T, E>>,
   attempts = 3,
   idleInTransactionMs = IDLE_IN_TRANSACTION_MS,
+  tenant?: string,
 ): Promise<Result<T, E>> {
   for (let attempt = 1; ; attempt += 1) {
     const connection = await pool.connect();
@@ -78,6 +79,8 @@ export async function transact<T, E>(
       // One round trip: the limit holds for this transaction only. Two statements in one query need pg's simple protocol,
       // which it uses for a query without parameters (never set `queryMode: "extended"` on the pool).
       await connection.query(`BEGIN; SET LOCAL idle_in_transaction_session_timeout = ${Math.trunc(idleInTransactionMs)}`);
+      // The organisation this transaction acts for: row-level security shows only its rows (ADR 0006, section 2).
+      if (tenant !== undefined) await connection.query("SELECT set_config('app.tenant', $1, true)", [tenant]);
       const result = await work(connection);
       await connection.query(result.ok ? "COMMIT" : "ROLLBACK");
       return result;
@@ -92,4 +95,16 @@ export async function transact<T, E>(
       connection.release(broken);
     }
   }
+}
+
+/** What a transaction may act for: one organisation by its id, or every one (`*`), which system work sets on purpose. */
+const TENANT = /^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+/**
+ * Runs `work` in one transaction that acts for one organisation (ADR 0006, section 2): its own tables show only that
+ * organisation's rows, and deals only its deals. Every organisation route uses this, never `transact` alone.
+ */
+export function transactFor<T, E>(pool: Pool, tenant: string, work: (tx: Queryable) => Promise<Result<T, E>>, attempts = 3): Promise<Result<T, E>> {
+  if (!TENANT.test(tenant)) throw new Error("a tenant is an organisation's id or *");
+  return transact(pool, work, attempts, IDLE_IN_TRANSACTION_MS, tenant);
 }

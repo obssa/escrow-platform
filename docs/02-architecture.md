@@ -116,7 +116,7 @@ Rules that hold for every write:
 
 - **One PostgreSQL cluster**, one schema per module. PostgreSQL 18; tests run against 18.7. The ledger module uses plain SQL and one database function, not the query builder, so the money path can be read line by line.
 - **IDs:** UUIDv7 (time-ordered), with human-friendly deal codes for sharing.
-- **Tenant isolation:** row-level security on every table that carries an `organisation_id`. The API sets the organisation and mode with `SET LOCAL` at the start of each transaction, which works with PgBouncer transaction pooling.
+- **Tenant isolation:** row-level security on every table that carries an `organisation_id`. The API sets the organisation (`app.tenant`, through `set_config(..., true)`, the same as `SET LOCAL`) at the start of each transaction that acts for one (`transactFor`), which works with PgBouncer transaction pooling; the mode stays a column every query filters on. Unset, these tables show nothing (they fail closed); `*` shows every organisation and is set only by system work on purpose. What is needed before an organisation is known (the organisations a person belongs to, which organisation an invitation is for) comes from two `SECURITY DEFINER` functions that return only that (migration 0052).
 - **Test and live modes:** each row carries a `mode`. Test-mode data uses the simulated provider and can never reach a real one.
 - **Every database:** `CONNECT` is revoked from `PUBLIC` and granted only to the roles that need it, because `escrow_app` is a server-wide role and a login for another database on the same server could otherwise reach this one.
 - **Ledger tables:** insert-only. The application's database role has no UPDATE or DELETE permission on them; a trigger rejects both as a second guard.

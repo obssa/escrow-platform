@@ -68,6 +68,8 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   REQUEST_MAY_STILL_ARRIVE: [409, "A request to the payment provider may still be on its way. Try again in a few minutes"],
   CHANGED_MEANWHILE: [409, "It changed while this request was being handled. Look again, then retry"],
   PROVIDER_STILL_HAS_IT: [409, "The payment provider may still make the earlier attempt. Reconcile it with the provider first"],
+  ALREADY_MEMBER: [409, "You are already a member of this organisation"],
+  LAST_OWNER: [409, "An organisation always keeps at least one owner. Make someone else an owner first"],
   STAFF_STEP_UP_NEEDED: [403, "Confirm it is you with your passkey first"],
   PROVIDER_HAS_NO_RECORD: [409, "The payment provider said the earlier attempt was made and now has no record of it. Reconcile it with the provider first"],
   ALREADY_ACCEPTED: [409, "You have already accepted this version of the terms"],
