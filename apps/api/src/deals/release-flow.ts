@@ -535,7 +535,8 @@ export async function liftPayoutHold(
   const payout = await readPayout(ctx.pool, ctx, input.payoutId);
   if (payout === null) return err({ code: "NOT_FOUND" });
   const made = payout.hold_reference;
-  const old = made === null ? null : await oldReferenceIsDead(ctx.provider, "transfer", { reference: made, amount: birrAmount(payout.amount) });
+  // The provider said this reference was made: only its reported failure lifts the hold.
+  const old = made === null ? null : await oldReferenceIsDead(ctx.provider, "transfer", { reference: made, amount: birrAmount(payout.amount) }, true);
 
   const id = { scope: `staff:${operatorId} payouts.lift_hold`, key: input.idempotencyKey, request: { payoutId: payout.id } };
   return transact(ctx.pool, (tx) =>

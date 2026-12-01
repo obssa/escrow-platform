@@ -104,7 +104,12 @@ export type OldReferenceProblem =
   | "PROVIDER_STILL_HAS_IT"
   | "PROVIDER_UNAVAILABLE"
   /** The provider's answer about the old reference does not match what we sent. */
-  | "PROVIDER_ANSWER_MISMATCH";
+  | "PROVIDER_ANSWER_MISMATCH"
+  /**
+   * The provider said this reference was made and now has no record of it. Only a reported failure undoes "made": a
+   * person reconciles it with the provider (security review, 1 Dec 2026).
+   */
+  | "PROVIDER_HAS_NO_RECORD";
 
 export type RequeueError =
   | { readonly code: OldReferenceProblem }
@@ -115,16 +120,19 @@ export type RequeueError =
 
 /**
  * Before a payout or refund goes out under a new reference: is the old one one the provider will never make?
- * Only a reported failure, or a provider that has never heard of it, counts as dead.
+ * Only a reported failure, or a provider that has never heard of it, counts as dead. For a reference the provider has
+ * already said was made (`madeBefore`), only a reported failure counts: "no record" after "made" is not "not made".
  */
 export async function oldReferenceIsDead(
   provider: PaymentProvider,
   kind: "transfer" | "refund",
   expected: { readonly reference: string; readonly amount: Money },
+  madeBefore = false,
 ): Promise<"dead" | OldReferenceProblem> {
   const known = await bounded(confirmTransfer(provider, kind, expected), PROVIDER_CALL_MS, { outcome: "retry", error: { code: "UNAVAILABLE" } } as const);
   if (known.outcome === "failed") return "dead";
-  if (known.outcome === "retry") return known.error.code === "NOT_FOUND" ? "dead" : "PROVIDER_UNAVAILABLE";
+  if (known.outcome === "retry" && known.error.code === "NOT_FOUND") return madeBefore ? "PROVIDER_HAS_NO_RECORD" : "dead";
+  if (known.outcome === "retry") return "PROVIDER_UNAVAILABLE";
   if (known.outcome === "mismatch") return "PROVIDER_ANSWER_MISMATCH";
   return "PROVIDER_STILL_HAS_IT";
 }
