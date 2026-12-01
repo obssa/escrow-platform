@@ -24,6 +24,13 @@ const schema = z.object({
   HANDOVER_CODE_SECRET: z.string().min(32, "must be at least 32 characters"),
   /** The accounts' own key: sign-in codes and the PIN's secret. Never the handover key, so neither rotation touches the other. */
   ACCOUNTS_SECRET: z.string().min(32, "must be at least 32 characters"),
+  /**
+   * The key for the keyed fingerprint of where each payout attempt was sent (never the account itself). Its own key:
+   * rotating the handover or accounts key never touches it, and each fingerprint names the key that made it.
+   */
+  PAYOUT_FINGERPRINT_SECRET: z.string().min(32, "must be at least 32 characters"),
+  /** Set to the old PAYOUT_FINGERPRINT_SECRET while rotating it: a payout first sent under it can still be sent again. */
+  PAYOUT_FINGERPRINT_SECRET_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
   /** Set to the old ACCOUNTS_SECRET while rotating it: PINs made with it are accepted and made again with the new one. */
   ACCOUNTS_SECRET_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
   /**
@@ -70,6 +77,8 @@ export interface Config {
   readonly handoverCodeSecret: string;
   readonly accountsSecret: string;
   readonly accountsSecretPrevious: string | null;
+  readonly payoutFingerprintSecret: string;
+  readonly payoutFingerprintSecretPrevious: string | null;
   readonly trustProxy: readonly string[];
   readonly apiClientSecret: string | null;
   readonly staffClientSecret: string | null;
@@ -86,6 +95,13 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     clash.push("STAFF_CLIENT_SECRET: must differ from API_CLIENT_SECRET, which the public web app holds");
   // A staff passkey must never be usable on the web app, nor a customer's on the back office (review of #74).
   if (value.STAFF_PASSKEY_ORIGIN === value.PASSKEY_ORIGIN) clash.push("STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN");
+  // Its own key, so a rotation of one never touches another; and a rotation that changes nothing is a mistake.
+  for (const [name, other] of [
+    ["HANDOVER_CODE_SECRET", value.HANDOVER_CODE_SECRET],
+    ["ACCOUNTS_SECRET", value.ACCOUNTS_SECRET],
+    ["PAYOUT_FINGERPRINT_SECRET_PREVIOUS", value.PAYOUT_FINGERPRINT_SECRET_PREVIOUS],
+  ] as const)
+    if (value.PAYOUT_FINGERPRINT_SECRET === other) clash.push(`PAYOUT_FINGERPRINT_SECRET: must differ from ${name}`);
   if (clash.length > 0) return err(clash);
   // Real money needs real sign-in and a real payment provider. Neither exists yet, so live mode cannot be started at all.
   if (value.MODE !== "test") return err(["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."]);
@@ -100,6 +116,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     handoverCodeSecret: value.HANDOVER_CODE_SECRET,
     accountsSecret: value.ACCOUNTS_SECRET,
     accountsSecretPrevious: value.ACCOUNTS_SECRET_PREVIOUS ?? null,
+    payoutFingerprintSecret: value.PAYOUT_FINGERPRINT_SECRET,
+    payoutFingerprintSecretPrevious: value.PAYOUT_FINGERPRINT_SECRET_PREVIOUS ?? null,
     trustProxy: value.TRUST_PROXY === undefined ? [] : value.TRUST_PROXY.split(","),
     apiClientSecret: value.API_CLIENT_SECRET ?? null,
     staffClientSecret: value.STAFF_CLIENT_SECRET ?? null,

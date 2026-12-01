@@ -1,11 +1,14 @@
-import { argon2Sync, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { err, type Mode, ok, type Result } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { type Pool, transact } from "../platform/db.js";
+import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { normalizePhone } from "./phone.js";
 import { hashPin, newSalt, pinProblem } from "./pin.js";
 import { codeMessage, type SmsSender } from "./sms.js";
+
+export { keyFingerprint };
 
 /**
  * People's accounts and sessions (docs/adr/0005-sign-in.md; docs/04, section 3).
@@ -73,29 +76,6 @@ export function sha256(value: string): string {
 /** The keys to try, newest first. */
 function keys(ctx: AccountContext): readonly string[] {
   return ctx.secrets.accountsPrevious === undefined ? [ctx.secrets.accounts] : [ctx.secrets.accounts, ctx.secrets.accountsPrevious];
-}
-
-const fingerprints = new Map<string, string>();
-
-/**
- * A short fingerprint of a key, stored beside each PIN to say which key made it. Never the key itself, and made with
- * Argon2id (64 MiB, 3 passes) so a copy of the database is no quick way to test guesses of the key. Worked out once
- * per key and process.
- */
-export function keyFingerprint(key: string): string {
-  let fingerprint = fingerprints.get(key);
-  if (fingerprint === undefined) {
-    fingerprint = argon2Sync("argon2id", {
-      message: key,
-      nonce: Buffer.from("escrow accounts key fingerprint"),
-      memory: 65_536,
-      passes: 3,
-      parallelism: 1,
-      tagLength: 8,
-    }).toString("hex");
-    fingerprints.set(key, fingerprint);
-  }
-  return fingerprint;
 }
 
 /** How many PINs were not made with the current key: while any are, the previous key must stay configured. */

@@ -353,13 +353,18 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
 
   it("rotates the accounts key without locking anyone out: the old key is accepted and the PIN made again", async () => {
     const person = await account();
-    const rotated = { secrets: { handoverCode: "h".repeat(32), accounts: "b".repeat(64), accountsPrevious: "a".repeat(64) } };
+    const rotated = {
+      secrets: { handoverCode: "h".repeat(32), payoutFingerprint: "f".repeat(32), accounts: "b".repeat(64), accountsPrevious: "a".repeat(64) },
+    };
     const stored = async () => (await db.app.query("SELECT pin_hash FROM app.accounts WHERE id = $1", [person.accountId])).rows[0].pin_hash as Buffer;
     const before = await stored();
     value(await signInOnDevice(context(rotated), { device: person.device ?? "", pin: person.pin }));
     expect((await stored()).equals(before)).toBe(false);
     value(
-      await signInOnDevice(context({ secrets: { handoverCode: "h".repeat(32), accounts: "b".repeat(64) } }), { device: person.device ?? "", pin: person.pin }),
+      await signInOnDevice(context({ secrets: { handoverCode: "h".repeat(32), payoutFingerprint: "f".repeat(32), accounts: "b".repeat(64) } }), {
+        device: person.device ?? "",
+        pin: person.pin,
+      }),
     );
     // A wrong PIN under rotation is only wrong.
     expect(failure(await signInOnDevice(context(rotated), { device: person.device ?? "", pin: "000001" }))).toMatchObject({ code: "PIN_WRONG" });
@@ -370,7 +375,9 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
     const row = async () => (await db.app.query("SELECT pin_key FROM app.accounts WHERE id = $1", [person.accountId])).rows[0].pin_key as string;
     expect(await row()).toBe(keyFingerprint("a".repeat(64)));
     expect(keyFingerprint("a".repeat(64))).toMatch(/^[0-9a-f]{16}$/);
-    const rotated = context({ secrets: { handoverCode: "h".repeat(32), accounts: "e".repeat(64), accountsPrevious: "a".repeat(64) } });
+    const rotated = context({
+      secrets: { handoverCode: "h".repeat(32), payoutFingerprint: "f".repeat(32), accounts: "e".repeat(64), accountsPrevious: "a".repeat(64) },
+    });
     const before = await pinsOnOtherKeys(rotated);
     expect(before).toBeGreaterThan(0);
     value(await signInOnDevice(rotated, { device: person.device ?? "", pin: person.pin }));

@@ -37,6 +37,7 @@ import { type HeldReason, payeeHeldUntil } from "./payee-hold.js";
 
 export { type HeldReason, payeeHeldUntil };
 
+import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, recordAttempt, watchedAttempts } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
@@ -72,6 +73,10 @@ export interface ReleaseContext extends FundingContext {
   readonly secrets: {
     /** The key for the keyed hash of handover codes. Kept outside the database. */
     readonly handoverCode: string;
+    /** The key for the fingerprint of where each payout attempt was sent. Its own key, named beside each fingerprint. */
+    readonly payoutFingerprint: string;
+    /** The key before the last rotation, kept while a payout first sent under it may be sent again. */
+    readonly payoutFingerprintPrevious?: string;
   };
 }
 
@@ -718,13 +723,46 @@ export type Sent =
 /**
  * A keyed fingerprint of where an attempt's money goes, kept with the attempt instead of the account itself (account
  * numbers are personal data: docs/04, section 4). Bound to the reference, so it says nothing about any other attempt.
+ * Keyed with its own secret, whose fingerprint is kept beside it, so a rotation knows which key made it.
  */
-function destinationFingerprint(ctx: ReleaseContext, reference: string, destination: Destination): string {
+function destinationFingerprint(key: string, reference: string, destination: Destination): string {
   // The account itself, not how its holder's name is written: a corrected name is the same account (review of #84).
   const account: Json = { kind: destination.kind, institution: destination.institution, accountNumber: destination.accountNumber };
-  return createHmac("sha256", ctx.secrets.handoverCode)
+  return createHmac("sha256", key)
     .update(`payout-destination:${reference}:${canonicalJson(account)}`)
     .digest("hex");
+}
+
+/**
+ * Whether a send again under a reference goes where its first send went: null if so, otherwise why not. The fingerprint
+ * is remade with the key that made it, the current or the previous one. One made with neither (a key no longer held, or
+ * kept before keys were named) cannot say where the money went, so it counts as kept with no fingerprint.
+ */
+function sameDestination(
+  ctx: ReleaseContext,
+  before: { readonly destination_hash: string | null; readonly destination_key: string | null },
+  reference: string,
+  destination: Destination,
+): "DESTINATION_CHANGED" | "DESTINATION_UNKNOWN" | null {
+  if (before.destination_hash === null || before.destination_key === null) return "DESTINATION_UNKNOWN";
+  const keys = [ctx.secrets.payoutFingerprint, ...(ctx.secrets.payoutFingerprintPrevious === undefined ? [] : [ctx.secrets.payoutFingerprintPrevious])];
+  const key = keys.find((candidate) => keyFingerprint(candidate) === before.destination_key);
+  if (key === undefined) return "DESTINATION_UNKNOWN";
+  return destinationFingerprint(key, reference, destination) === before.destination_hash ? null : "DESTINATION_CHANGED";
+}
+
+/**
+ * How many payouts not yet paid were first sent with a fingerprint key other than the current one: while any are, the
+ * previous key must stay configured, or they go to a person when sent again.
+ */
+export async function payoutsOnOtherKeys(ctx: Pick<ReleaseContext, "pool" | "mode" | "secrets">): Promise<number> {
+  const found = await ctx.pool.query(
+    `SELECT count(*)::int AS n FROM app.payouts p JOIN app.deals d ON d.id = p.deal_id
+     JOIN app.transfer_attempts t ON t.reference = coalesce(p.retry_reference, p.id)
+     WHERE d.mode = $1 AND p.state <> 'CONFIRMED' AND t.destination_hash IS NOT NULL AND t.destination_key IS DISTINCT FROM $2`,
+    [ctx.mode, keyFingerprint(ctx.secrets.payoutFingerprint)],
+  );
+  return (found.rows[0] as { n: number }).n;
 }
 
 /**
@@ -826,11 +864,10 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
         // Sent again under the same reference: only to the account it was first sent to (reviews of #81 and #83). If the
         // account is no longer the same, or the first send kept no fingerprint, nothing more goes out under it: a person
         // looks, while the provider is still asked what became of the first request.
-        const fingerprint = destinationFingerprint(ctx, current.reference, destination);
-        const sentBefore = await tx.query("SELECT destination_hash FROM app.transfer_attempts WHERE reference = $1", [current.reference]);
-        const before = sentBefore.rows[0] as { destination_hash: string | null } | undefined;
-        if (before !== undefined && before.destination_hash !== fingerprint) {
-          const reason = before.destination_hash === null ? "DESTINATION_UNKNOWN" : "DESTINATION_CHANGED";
+        const sentBefore = await tx.query("SELECT destination_hash, destination_key FROM app.transfer_attempts WHERE reference = $1", [current.reference]);
+        const before = sentBefore.rows[0] as { destination_hash: string | null; destination_key: string | null } | undefined;
+        const reason = before === undefined ? null : sameDestination(ctx, before, current.reference, destination);
+        if (reason !== null) {
           await markIfClear(tx, ctx.mode, current, reason);
           return ok(reason);
         }
@@ -842,15 +879,10 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
           unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
         }
         // From here until the provider answers, the outcome of this request is unknown.
-        await recordAttempt(
-          tx,
-          "payout",
-          current.id,
-          current.reference,
-          current.state === "SUBMITTED" ? current.attempt : current.attempt + 1,
-          ctx.now(),
-          fingerprint,
-        );
+        await recordAttempt(tx, "payout", current.id, current.reference, current.state === "SUBMITTED" ? current.attempt : current.attempt + 1, ctx.now(), {
+          hash: destinationFingerprint(ctx.secrets.payoutFingerprint, current.reference, destination),
+          key: keyFingerprint(ctx.secrets.payoutFingerprint),
+        });
         return ok(await requestStarts(tx, "payouts", current.id));
       },
     ),

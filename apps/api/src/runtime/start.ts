@@ -3,6 +3,7 @@ import { migrate } from "@escrow/ledger";
 import pg from "pg";
 import { pinsOnOtherKeys } from "../accounts/account-flow.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
+import { payoutsOnOtherKeys } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -73,6 +74,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       handoverCode: config.handoverCodeSecret,
       accounts: config.accountsSecret,
       ...(config.accountsSecretPrevious === null ? {} : { accountsPrevious: config.accountsSecretPrevious }),
+      payoutFingerprint: config.payoutFingerprintSecret,
+      ...(config.payoutFingerprintSecretPrevious === null ? {} : { payoutFingerprintPrevious: config.payoutFingerprintSecretPrevious }),
     },
     passkeys: { origin: config.passkeyOrigin, rpID: new URL(config.passkeyOrigin).hostname, rpName: "Escrow" },
     staffPasskeys: { origin: config.staffPasskeyOrigin, rpID: new URL(config.staffPasskeyOrigin).hostname, rpName: "Escrow" },
@@ -114,6 +117,13 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       } catch (error) {
         report.error(name, error);
       }
+  // While a previous payout fingerprint key is kept, say how many payouts still need it: it may be dropped only at zero.
+  if (config.payoutFingerprintSecretPrevious !== null)
+    try {
+      report.info("payouts_on_previous_key", { count: await payoutsOnOtherKeys(ctx) });
+    } catch (error) {
+      report.error("payouts_on_previous_key", error);
+    }
 
   return {
     url,

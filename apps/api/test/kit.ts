@@ -63,7 +63,7 @@ export function createKit(db: () => TestDatabase) {
     provider: sim,
     destinations: { payoutDestinationOf: (id) => Promise.resolve(destinations.get(id) ?? null) },
     sms,
-    secrets: { handoverCode: "h".repeat(32), accounts: "a".repeat(64) },
+    secrets: { handoverCode: "h".repeat(32), accounts: "a".repeat(64), payoutFingerprint: "f".repeat(32) },
     passkeys: { origin: "http://localhost:5173", rpID: "localhost", rpName: "Escrow" },
     staffPasskeys: { origin: "http://localhost:5174", rpID: "localhost", rpName: "Escrow" },
     ...change,

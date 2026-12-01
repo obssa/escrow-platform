@@ -17,9 +17,10 @@ import { round, runWorker, sleep } from "./worker-loop.js";
 describe("configuration", () => {
   const url = "postgres://app:secret@127.0.0.1:5432/escrow";
   const secret = "s".repeat(32);
+  const payout = "p".repeat(32);
 
   it("needs only the database address and the handover code secret, and fills in safe defaults", () => {
-    expect(readConfig({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts` })).toEqual({
+    expect(readConfig({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout })).toEqual({
       ok: true,
       value: {
         databaseUrl: url,
@@ -32,6 +33,8 @@ describe("configuration", () => {
         handoverCodeSecret: secret,
         accountsSecret: `${secret}-accounts`,
         accountsSecretPrevious: null,
+        payoutFingerprintSecret: payout,
+        payoutFingerprintSecretPrevious: null,
         trustProxy: [],
         apiClientSecret: null,
         staffClientSecret: null,
@@ -53,6 +56,8 @@ describe("configuration", () => {
       HANDOVER_CODE_SECRET: secret,
       ACCOUNTS_SECRET: `${secret}-accounts`,
       ACCOUNTS_SECRET_PREVIOUS: `${secret}-before`,
+      PAYOUT_FINGERPRINT_SECRET: payout,
+      PAYOUT_FINGERPRINT_SECRET_PREVIOUS: `${payout}-before`,
       TRUST_PROXY: "10.0.0.0/8,127.0.0.1",
       API_CLIENT_SECRET: `${secret}-client`,
       STAFF_CLIENT_SECRET: `${secret}-office`,
@@ -72,6 +77,8 @@ describe("configuration", () => {
         handoverCodeSecret: secret,
         accountsSecret: `${secret}-accounts`,
         accountsSecretPrevious: `${secret}-before`,
+        payoutFingerprintSecret: payout,
+        payoutFingerprintSecretPrevious: `${payout}-before`,
         trustProxy: ["10.0.0.0/8", "127.0.0.1"],
         apiClientSecret: `${secret}-client`,
         staffClientSecret: `${secret}-office`,
@@ -86,18 +93,46 @@ describe("configuration", () => {
       const config = readConfig(env);
       return config.ok ? [] : config.error;
     };
-    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret })[0]).toContain("DATABASE_URL");
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout })[0]).toContain("DATABASE_URL");
     // The accounts have their own secret: never missing, never short.
-    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret })).toEqual(["ACCOUNTS_SECRET: Invalid input: expected string, received undefined"]);
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout })).toEqual([
+      "ACCOUNTS_SECRET: Invalid input: expected string, received undefined",
+    ]);
+    // The payout fingerprint has its own key: never missing, never short, never another key, never its own previous one.
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret })).toEqual([
+      "PAYOUT_FINGERPRINT_SECRET: Invalid input: expected string, received undefined",
+    ]);
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: "short" })).toEqual([
+      "PAYOUT_FINGERPRINT_SECRET: must be at least 32 characters",
+    ]);
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-a`, PAYOUT_FINGERPRINT_SECRET: secret })).toEqual([
+      "PAYOUT_FINGERPRINT_SECRET: must differ from HANDOVER_CODE_SECRET",
+    ]);
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: `${secret}-h`, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: secret })).toEqual([
+      "PAYOUT_FINGERPRINT_SECRET: must differ from ACCOUNTS_SECRET",
+    ]);
+    expect(
+      problems({
+        DATABASE_URL: url,
+        HANDOVER_CODE_SECRET: secret,
+        ACCOUNTS_SECRET: secret,
+        PAYOUT_FINGERPRINT_SECRET: payout,
+        PAYOUT_FINGERPRINT_SECRET_PREVIOUS: payout,
+      }),
+    ).toEqual(["PAYOUT_FINGERPRINT_SECRET: must differ from PAYOUT_FINGERPRINT_SECRET_PREVIOUS"]);
     // Passkeys belong to a host name over https (http only for localhost), never an IP address.
     for (const bad of ["http://app.example.et", "https://127.0.0.1", "http://127.0.0.1:5173", "https://app.example.et/path"])
-      expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PASSKEY_ORIGIN: bad })[0], bad).toContain("PASSKEY_ORIGIN");
+      expect(
+        problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, PASSKEY_ORIGIN: bad })[0],
+        bad,
+      ).toContain("PASSKEY_ORIGIN");
     for (const bad of ["http://office.example.et", "https://10.0.0.1"])
-      expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, STAFF_PASSKEY_ORIGIN: bad })[0], bad).toContain(
-        "STAFF_PASSKEY_ORIGIN",
-      );
+      expect(
+        problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, STAFF_PASSKEY_ORIGIN: bad })[0],
+        bad,
+      ).toContain("STAFF_PASSKEY_ORIGIN");
     // The back office's secret: long, and never the one the public web app holds; staff and customer passkeys apart.
-    const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret };
+    const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout };
     expect(problems({ ...base, STAFF_CLIENT_SECRET: "short" })[0]).toContain("STAFF_CLIENT_SECRET");
     expect(problems({ ...base, STAFF_CLIENT_SECRET: "s".repeat(32), API_CLIENT_SECRET: "s".repeat(32) })).toEqual([
       "STAFF_CLIENT_SECRET: must differ from API_CLIENT_SECRET, which the public web app holds",
@@ -106,28 +141,38 @@ describe("configuration", () => {
       "STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN",
     ]);
     expect(problems({ ...base, STAFF_CLIENT_SECRET: "s".repeat(32), API_CLIENT_SECRET: "w".repeat(32) })).toEqual([]);
-    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: "short" })).toEqual([
+    expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: "short", PAYOUT_FINGERPRINT_SECRET: payout })).toEqual([
       "ACCOUNTS_SECRET: must be at least 32 characters",
     ]);
-    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: "mysql://x" })).toEqual([
+    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, DATABASE_URL: "mysql://x" })).toEqual([
       "DATABASE_URL: must be a postgres:// address",
     ]);
-    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, MIGRATION_DATABASE_URL: "nope" })).toEqual([
-      "MIGRATION_DATABASE_URL: must be a postgres:// address",
-    ]);
-    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, PORT: "70000" })[0]).toContain("PORT");
-    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, PORT: "eighty" })[0]).toContain("PORT");
-    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, WORKER_INTERVAL_MS: "1" })[0]).toContain("WORKER_INTERVAL_MS");
-    expect(problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, DATABASE_URL: url, MODE: "production" })[0]).toContain("MODE");
+    expect(
+      problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, DATABASE_URL: url, MIGRATION_DATABASE_URL: "nope" }),
+    ).toEqual(["MIGRATION_DATABASE_URL: must be a postgres:// address"]);
+    expect(
+      problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, DATABASE_URL: url, PORT: "70000" })[0],
+    ).toContain("PORT");
+    expect(
+      problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, DATABASE_URL: url, PORT: "eighty" })[0],
+    ).toContain("PORT");
+    expect(
+      problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, DATABASE_URL: url, WORKER_INTERVAL_MS: "1" })[0],
+    ).toContain("WORKER_INTERVAL_MS");
+    expect(
+      problems({ HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, DATABASE_URL: url, MODE: "production" })[0],
+    ).toContain("MODE");
     // No secret, or one too short to resist guessing, stops it at start-up.
-    expect(problems({ DATABASE_URL: url, ACCOUNTS_SECRET: secret })).toEqual(["HANDOVER_CODE_SECRET: Invalid input: expected string, received undefined"]);
-    expect(problems({ DATABASE_URL: url, ACCOUNTS_SECRET: secret, HANDOVER_CODE_SECRET: "short" })).toEqual([
+    expect(problems({ DATABASE_URL: url, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout })).toEqual([
+      "HANDOVER_CODE_SECRET: Invalid input: expected string, received undefined",
+    ]);
+    expect(problems({ DATABASE_URL: url, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout, HANDOVER_CODE_SECRET: "short" })).toEqual([
       "HANDOVER_CODE_SECRET: must be at least 32 characters",
     ]);
   });
 
   it("cannot be started in live mode", () => {
-    expect(readConfig({ DATABASE_URL: url, MODE: "live", HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret })).toEqual({
+    expect(readConfig({ DATABASE_URL: url, MODE: "live", HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: secret, PAYOUT_FINGERPRINT_SECRET: payout })).toEqual({
       ok: false,
       error: ["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."],
     });
@@ -348,6 +393,8 @@ describe("the running service in test mode", () => {
       handoverCodeSecret: "r".repeat(32),
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: null,
       trustProxy: [],
       apiClientSecret: null,
       staffClientSecret: null,
@@ -473,6 +520,8 @@ describe("the running service in test mode", () => {
       handoverCodeSecret: "r".repeat(32),
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: null,
       trustProxy: [],
       apiClientSecret: null,
       staffClientSecret: null,
@@ -538,6 +587,8 @@ describe("the running service in test mode", () => {
       handoverCodeSecret: "r".repeat(32),
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: null,
       trustProxy: [],
       apiClientSecret: null,
       staffClientSecret: null,
@@ -551,5 +602,34 @@ describe("the running service in test mode", () => {
     // The worker may seal audit records before it stops, and says the chain's newest hash when it does: not an error.
     expect(events.filter((event) => event !== "audit_head")).toEqual(["listening", "stopped"]);
     await expect(fetch(`${second.url}/healthz`)).rejects.toThrow();
+  });
+
+  it("while previous keys are kept, says how much still needs them", async () => {
+    const config: Config = {
+      databaseUrl: db.appUri,
+      migrationDatabaseUrl: null,
+      host: "127.0.0.1",
+      port: 0,
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 2,
+      handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: "b".repeat(32),
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: "o".repeat(32),
+      trustProxy: [],
+      apiClientSecret: null,
+      staffClientSecret: null,
+      passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
+    };
+    const events: [string, unknown][] = [];
+    const third = await start(config, { info: (event, data) => void events.push([event, data]), error: (where) => void events.push([`error:${where}`, null]) });
+    await third.stop();
+    const said = new Map(events);
+    for (const name of ["pins_on_previous_key", "staff_links_on_previous_key", "payouts_on_previous_key"])
+      expect(said.get(name), name).toEqual({ count: expect.any(Number) });
+    expect(events.filter(([event]) => event.startsWith("error:"))).toEqual([]);
   });
 });

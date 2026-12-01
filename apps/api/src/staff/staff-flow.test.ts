@@ -207,7 +207,12 @@ describe("signing staff in", () => {
 });
 
 describe("the invite command on the server", () => {
-  const env = () => ({ DATABASE_URL: db.appUri, HANDOVER_CODE_SECRET: "h".repeat(32), ACCOUNTS_SECRET: "a".repeat(32) });
+  const env = () => ({
+    DATABASE_URL: db.appUri,
+    HANDOVER_CODE_SECRET: "h".repeat(32),
+    ACCOUNTS_SECRET: "a".repeat(32),
+    PAYOUT_FINGERPRINT_SECRET: "f".repeat(32),
+  });
 
   it("invites the first administrator and prints a one-time link to the back office", async () => {
     // As on a new server: no administrator yet (the earlier tests made some).
