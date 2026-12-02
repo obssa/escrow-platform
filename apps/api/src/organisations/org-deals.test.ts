@@ -248,3 +248,74 @@ describe("an organisation's payout wait (docs/04, threat 3)", () => {
     clock.now = START;
   });
 });
+
+describe("review of #117", () => {
+  const newAccount = async (): Promise<string> =>
+    (
+      await db.owner.query("INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', $1, now()) RETURNING id::text", [
+        `+2519${randomBytes(4).readUInt32BE(0).toString().padStart(8, "0").slice(0, 8)}`,
+      ])
+    ).rows[0]?.id as string;
+
+  it("never lets someone who joined after buying act for the organisation in that deal", async () => {
+    const { owner, id } = await business("J PLC");
+    const { deal, buyer } = await sold(id, owner);
+    await join(id, owner, "admin", buyer);
+    const point = KEY_POINTS[0];
+    expect(failure(await confirmKeyPoint(context(), acting(buyer, id), { idempotencyKey: key(), dealId: deal.id, point, version: 1 }))).toEqual({
+      code: "SAME_PARTY",
+    });
+    // As themselves, the buyer goes on as before.
+    expect(value(await confirmKeyPoint(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id, point, version: 1 })).response.yourSide).toBe(
+      "buyer",
+    );
+  });
+
+  it("keeps an organisation a party only as the seller of its own deal, in the database too", async () => {
+    const a = await business("K PLC");
+    const { deal } = await sold(a.id, a.owner);
+    const copy = (buyer: string, seller: string, organisation: string) =>
+      `INSERT INTO app.deals (mode, state, buyer_id, seller_id, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement,
+                    acceptance_deadline, created_at, updated_at, terms_set_at, organisation_id)
+                  SELECT mode, state, ${buyer}, ${seller}, category, price, currency, rule_set_version, terms_version, terms_fingerprint, agreement,
+                    acceptance_deadline, created_at, updated_at, terms_set_at, ${organisation} FROM app.deals WHERE id = $1`;
+    const attempt = (tenant: string | null, sql: string, values: unknown[]) => {
+      const run = async (tx: Queryable) => ok(await tx.query(sql, values));
+      return sqlStateOf(tenant === null ? transact(db.app, run) : transactFor(db.app, tenant, run));
+    };
+    // A person's own deal naming the organisation as seller, without being its deal; or the organisation as buyer.
+    expect(await attempt(null, copy("buyer_id", "$2::text", "NULL"), [deal.id, a.id])).toBe("23514");
+    expect(await attempt("*", copy("$2::text", "buyer_id", "NULL"), [deal.id, a.id])).toBe("23514");
+  });
+
+  it("sees a finance member's device trusted while an organisation's payout is being sent", async () => {
+    const { owner, id } = await business("L PLC");
+    const finance = await newAccount();
+    await join(id, owner, "finance", finance);
+    const { deal, buyer } = await sold(id, owner);
+    await agreeAs({ userId: buyer }, deal.id);
+    const payment = value(await startPayment(context(), { userId: buyer }, deal.id));
+    sim.customerPays(payment.paymentId);
+    expect(await settlePayment(context(), payment.paymentId)).toBe("funded");
+    sim.takeDueCallbacks();
+    value(await markDelivered(context(), acting(owner, id), { idempotencyKey: key(), dealId: deal.id }));
+    value(await acceptDelivery(context(), { userId: buyer }, { idempotencyKey: key(), dealId: deal.id }));
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.id])).rows[0]?.id as string;
+    clock.now = START + 3 * DAY;
+    try {
+      // The device is being trusted, its account locked, when the payout is sent: the send waits, then sees it.
+      await db.owner.query("BEGIN");
+      await db.owner.query("SELECT 1 FROM app.accounts WHERE id = $1 FOR UPDATE", [finance]);
+      await db.owner.query(
+        "INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, $2, to_timestamp($3 / 1000.0), to_timestamp($3 / 1000.0) + interval '30 days', to_timestamp($3 / 1000.0))",
+        [finance, randomBytes(32).toString("hex"), clock.now],
+      );
+      const sending = sendPayout(context(), payoutId);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await db.owner.query("COMMIT");
+      expect(await sending).toBe("new_device");
+    } finally {
+      clock.now = START;
+    }
+  });
+});

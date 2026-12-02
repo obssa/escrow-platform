@@ -11,7 +11,15 @@ import { LoggableError } from "../platform/loggable.js";
  * Built-in roles as good as a superuser here: they run programs or write files on the server, or write every table
  * whatever its grants (review of #113).
  */
-const POWERFUL = ["pg_execute_server_program", "pg_read_server_files", "pg_write_server_files", "pg_write_all_data"] as const;
+const POWERFUL = [
+  "pg_execute_server_program",
+  "pg_read_server_files",
+  "pg_write_server_files",
+  "pg_write_all_data",
+  "pg_read_all_data",
+  "pg_maintain",
+  "pg_create_subscription",
+] as const;
 
 export async function loginProblems(db: Queryable, part: "app" | "audit"): Promise<readonly string[]> {
   // The login itself and every role it can act as (SET ROLE): granting the owner to the application's login is the

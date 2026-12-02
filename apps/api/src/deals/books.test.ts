@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
 import { BOOKS_PAUSE_BY, checkBooks, newBooksWatch, watchBooks } from "./books.js";
-import { acceptDelivery, markDelivered, payoutsPaused, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
+import { acceptDelivery, markDelivered, payoutsPaused, requeuePayout, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
 
 /** The books' standing checks, and the pause they switch on (docs/03, section 2.3; security review, 1 Dec 2026). */
 
@@ -50,7 +50,7 @@ describe("the books' checks", () => {
   it("find nothing wrong after whole deals, money held and paid out", async () => {
     await paidOut();
     await active();
-    expect(await checkBooks(context())).toEqual({ broken: [], found: { kinds: [], shortfall: 0n }, unchecked: [] });
+    expect(await checkBooks(context())).toEqual({ broken: [], found: { items: [], trialBalance: 0n, shortfall: 0n }, unchecked: [] });
     const { said, tell } = problems();
     await watchBooks(context(), tell);
     expect(said).toEqual([]);
@@ -108,7 +108,7 @@ describe("the books' checks", () => {
     const found = await watchBooks(down, tell);
     expect(found).toEqual({
       broken: [],
-      found: { kinds: [], shortfall: 0n },
+      found: { items: [], trialBalance: 0n, shortfall: 0n },
       unchecked: ["coverage not checked: the provider's balance could not be read (UNAVAILABLE)"],
     });
     expect(said).toEqual(["LoggableError: books: coverage not checked: the provider's balance could not be read (UNAVAILABLE)"]);
@@ -172,7 +172,7 @@ describe("review of the security fixes: the books' coverage and a person's decis
     const throwing = context({ provider: kit.providerLike({ getBalance: () => Promise.reject(new Error("socket hang up")) }) });
     expect(await checkBooks(throwing)).toEqual({
       broken: [],
-      found: { kinds: [], shortfall: 0n },
+      found: { items: [], trialBalance: 0n, shortfall: 0n },
       unchecked: ["coverage not checked: the provider's balance could not be read (UNAVAILABLE)"],
     });
   });
@@ -208,9 +208,115 @@ describe("review of #113: what is in the provider's hands, and whose decision a 
     });
     expect(await checkBooks({ ...reporting(1n), pool: failing })).toEqual({
       broken: [],
-      found: { kinds: [], shortfall: 0n },
+      found: { items: [], trialBalance: 0n, shortfall: 0n },
       unchecked: ["coverage not checked: Error 42P01"],
     });
+  });
+
+  it("does not count an earlier attempt's answer for a requeued payout the provider has not taken (review of #116)", async () => {
+    const deal = await active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).rows[0]?.id as string;
+    // Taken by the provider, then failed by it, then requeued by a person.
+    sim.faults.transfers = "fail";
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("failed");
+    sim.faults.transfers = "succeed";
+    value(await requeuePayout(context(), "finance_1", { idempotencyKey: key(), payoutId, reason: "PROVIDER_ISSUE_RESOLVED" }));
+    // The new attempt gets no answer: the provider does not hold it, so it is still in its balance.
+    const silent = context({ provider: kit.providerLike({ createTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" as const })) }) });
+    expect(await sendPayout(silent, payoutId)).toBe("retry");
+    const owed = await customerLiabilities(db.app);
+    expect((await checkBooks(reporting(owed - 1n))).broken[0]).toMatch(/and 0 in transfers in hand.*short by 1$/);
+    // Taken this time: now it is in the provider's hands.
+    clock.now += 3_600_000;
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    const amount = BigInt((await db.app.query("SELECT amount::text AS a FROM app.payouts WHERE id = $1", [payoutId])).rows[0]?.a as string);
+    expect((await checkBooks(reporting(owed - amount))).broken).toEqual([]);
+    sim.processOutgoing();
+    // Settled under its current reference: its first, given up, is asked about as itself.
+    const current = (await db.app.query("SELECT retry_reference::text AS r FROM app.payouts WHERE id = $1", [payoutId])).rows[0]?.r as string;
+    expect(await settlePayout(context(), current)).toBe("confirmed");
+    expect((await db.app.query("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).rows[0]?.state).toBe("CONFIRMED");
+  });
+
+  it("counts a transfer the provider says it has, though its answer to the request was lost (review of #116)", async () => {
+    const deal = await active();
+    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id])).rows[0]?.id as string;
+    // The provider takes it, but its answer is a refusal for a reference it already has.
+    const lost = context({
+      provider: kit.providerLike({
+        createTransfer: async (input) => {
+          await sim.createTransfer(input);
+          return err({ code: "REFERENCE_REUSED" as const });
+        },
+      }),
+    });
+    expect(await sendPayout(lost, payoutId)).toBe("submitted");
+    const owed = await customerLiabilities(db.app);
+    const amount = BigInt((await db.app.query("SELECT amount::text AS a FROM app.payouts WHERE id = $1", [payoutId])).rows[0]?.a as string);
+    expect((await checkBooks(reporting(owed - amount))).broken).toEqual([]);
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+  });
+
+  it("pauses again when a person allowed it while the books were short by less than they became (review of #116)", async () => {
+    const owed = await customerLiabilities(db.app);
+    const watch = newBooksWatch();
+    const { said, tell } = problems();
+    await watchBooks(reporting(owed - 10n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(true);
+    // While paused, it grows; that is said, but is not what the person read when the books paused.
+    await watchBooks(reporting(owed - 1000n), tell, watch);
+    expect(said.at(-1)).toMatch(/^LoggableError: books: payouts stay paused: .*short by 1000$/);
+    await setPayoutsPaused(context(), "finance_1", false);
+    await watchBooks(reporting(owed - 10n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(false);
+    await watchBooks(reporting(owed - 1000n), tell, watch);
+    expect(await payoutsPaused(context())).toBe(true);
+  });
+
+  it("pauses again for another changed entry, though a person allowed payouts despite the first (review of #116)", async () => {
+    await paidOut();
+    const entries = (await db.owner.query("SELECT DISTINCT entry_id FROM ledger.postings ORDER BY entry_id DESC LIMIT 2")).rows.map(
+      (row) => row.entry_id as string,
+    );
+    const change = async (entry: string, by: number) => {
+      await db.owner.query("BEGIN");
+      await db.owner.query("SET LOCAL session_replication_role = replica");
+      await db.owner.query(
+        "UPDATE ledger.postings SET amount = amount + $2 WHERE entry_id = $1 AND line = (SELECT min(line) FROM ledger.postings WHERE entry_id = $1)",
+        [entry, by],
+      );
+      await db.owner.query("COMMIT");
+    };
+    const [first, second] = entries as [string, string];
+    const watch = newBooksWatch();
+    const { tell } = problems();
+    await change(first, 1);
+    try {
+      await watchBooks(context(), tell, watch);
+      expect(await payoutsPaused(context())).toBe(true);
+      await setPayoutsPaused(context(), "finance_1", false);
+      await watchBooks(context(), tell, watch);
+      expect(await payoutsPaused(context())).toBe(false);
+      // Another entry, changed by the same amount: the kind of problem is the same, but the entry is new.
+      await change(second, -1);
+      try {
+        const found = await watchBooks(context(), tell, watch);
+        expect(found.found.items).toContain(`tampered:${second}`);
+        expect(await payoutsPaused(context())).toBe(true);
+      } finally {
+        await change(second, 1);
+      }
+    } finally {
+      await change(first, -1);
+    }
+    expect((await checkBooks(context())).broken).toEqual([]);
   });
 
   // Last: it leaves a payout the provider never answered for.
