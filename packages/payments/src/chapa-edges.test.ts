@@ -229,3 +229,56 @@ describe("answers read after the fifty-ninth review (of #121)", () => {
     expect(seen).toEqual([]);
   });
 });
+
+describe("answers as Chapa's test mode really gives them (pnpm chapa:probe, 2 Dec 2026)", () => {
+  it("a payment reference it never saw: HTTP 400, in its own words, is 'never heard of it'; other 400s are still refusals", async () => {
+    const { provider } = chapa([
+      [400, { message: "Invalid transaction reference", status: "failed", data: null }],
+      [400, { message: "Invalid API Key", status: "failed", data: null }],
+      [400, { message: "Invalid transaction reference" }],
+    ]);
+    expect(await provider.verifyCollection("r")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await provider.verifyCollection("r")).toEqual({ ok: false, error: { code: "REJECTED", reason: "CHAPA_400" } });
+    // Not marked failed: not in Chapa's shape, so not taken as its words.
+    expect(await provider.verifyCollection("r")).toEqual({ ok: false, error: { code: "REJECTED", reason: "CHAPA_400" } });
+  });
+
+  it("a started checkout not yet paid is pending, with no charge and no Chapa reference yet", async () => {
+    const { provider } = chapa([
+      [
+        200,
+        {
+          message: "Payment details fetched successfully",
+          status: "success",
+          data: { currency: "ETB", amount: 10, charge: null, mode: "test", method: null, type: "Unknown", status: "pending", reference: null, tx_ref: "r" },
+        },
+      ],
+    ]);
+    expect(await provider.verifyCollection("r")).toEqual({
+      ok: true,
+      value: { reference: "r", providerReference: "r", state: "pending", requested: birr(1000n), paid: birr(0n), charge: birr(0n) },
+    });
+  });
+
+  it("a transfer comes as a list: one transfer is read; [null], none or several are unknown, never 'never heard of it'", async () => {
+    const transfer = { reference: "p", chapa_reference: "c-1", amount: "977.00", charge: "5.00", currency: "ETB", status: "success" };
+    const { provider } = chapa([
+      [200, { message: "Transfer details (Test Mode)", status: "success", data: [null] }],
+      [200, { message: "Transfer details (Test Mode)", status: "success", data: [] }],
+      [200, { message: "Transfer details (Test Mode)", status: "success", data: [transfer, transfer] }],
+      [200, { message: "Transfer details (Test Mode)", status: "success", data: [transfer] }],
+    ]);
+    for (let i = 0; i < 3; i++) expect(await provider.verifyTransfer("p")).toEqual(UNAVAILABLE);
+    expect(await provider.verifyTransfer("p")).toMatchObject({
+      ok: true,
+      value: { reference: "p", providerReference: "c-1", state: "succeeded", amount: birr(97_700n) },
+    });
+  });
+
+  it("the balance is a list, read by its birr row", async () => {
+    const { provider } = chapa([
+      [200, { status: "success", message: "Balance fetched successfully", data: [{ currency: "ETB", available_balance: 0, ledger_balance: 0 }] }],
+    ]);
+    expect(await provider.getBalance()).toEqual({ ok: true, value: { available: birr(0n) } });
+  });
+});
