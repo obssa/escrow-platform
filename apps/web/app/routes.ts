@@ -12,4 +12,6 @@ export default [
   route("deals/new", "routes/deals.new.tsx"),
   route("deals/:id", "routes/deal.tsx"),
   route("l/:code", "routes/link.tsx"),
+  route("business", "routes/business.tsx"),
+  route("business/:org", "routes/business.org.tsx", [index("routes/business.org._index.tsx"), route("deals", "routes/business.org.deals.tsx")]),
 ] satisfies RouteConfig;

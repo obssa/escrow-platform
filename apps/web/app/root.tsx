@@ -74,7 +74,7 @@ export function Layout({ children }: { readonly children: ReactNode }) {
             </Form>
             {data?.userId ? (
               <span className="who">
-                {t.signedInAs(data.userId)} ·{" "}
+                {t.signedInAs(data.userId)} · <Link to="/business">{t.business}</Link> ·{" "}
                 {data.real ? (
                   <>
                     <Link to="/account">{t.account}</Link> ·{" "}
