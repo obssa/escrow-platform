@@ -281,3 +281,15 @@ export function newDeviceWarning(payout: PayoutView, note: PayoutNote, now: numb
     note.key !== "newDeviceThenCheck"
   );
 }
+
+const SIMULATOR_CHECKOUT = "https://pay.simulator.invalid/";
+
+/** The provider's own checkout page to send the buyer to, or null for the simulator's (paid on this page) or a bad address. */
+export function providerCheckout(address: string | null): string | null {
+  if (address === null || address.startsWith(SIMULATOR_CHECKOUT)) return null;
+  try {
+    return new URL(address).protocol === "https:" ? address : null;
+  } catch {
+    return null;
+  }
+}

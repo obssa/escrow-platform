@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { useEffect } from "react";
-import { data, Form, Link, type MetaArgs, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
+import { data, Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
 import { api } from "../lib/api.server.js";
 import {
   aboutText,
@@ -14,6 +14,7 @@ import {
   type PayoutView,
   payoutNote,
   plainWords,
+  providerCheckout,
   stepOf,
   steps,
 } from "../lib/deal.js";
@@ -83,7 +84,7 @@ type ActionResult = {
   readonly handoverCode?: string | null;
 };
 
-export async function action({ request, params }: { request: Request; params: { id?: string } }): Promise<ActionResult> {
+export async function action({ request, params }: { request: Request; params: { id?: string } }): Promise<ActionResult | Response> {
   requireSameOrigin(request);
   const userId = await requireUser(request);
   const lang = langOf(request);
@@ -117,7 +118,10 @@ export async function action({ request, params }: { request: Request; params: { 
       break;
     case "pay": {
       const payment = await api<Payment>("POST", `/v1/deals/${id}/payments`, { user: userId });
-      return payment.ok ? { payment: payment.value } : { error: problemMessage(payment.problem.code, lang) };
+      if (!payment.ok) return { error: problemMessage(payment.problem.code, lang) };
+      // A real provider's checkout (Chapa's test mode): the buyer pays there and comes back. The simulator's is paid here.
+      const checkout = providerCheckout(payment.value.checkoutUrl);
+      return checkout === null ? { payment: payment.value } : redirect(checkout);
     }
     case "testPay": {
       const paid = await api<unknown>("POST", `/v1/test/payments/${encodeURIComponent(String(form.get("paymentId") ?? ""))}/pay`, { user: userId });

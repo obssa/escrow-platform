@@ -569,3 +569,53 @@ legend {
 .offer > h3 {
   margin-top: 0;
 }
+
+/* Hosted checkout: each key point a checkbox, the whole label the touch target. */
+.points .check {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  min-height: var(--tap);
+  cursor: pointer;
+}
+
+.points .check input {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: var(--space-1);
+  flex: none;
+  accent-color: var(--primary);
+}
+
+.points .check .title,
+.points .check .detail {
+  display: block;
+}
+
+.points li:has(input:checked) {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.link-address {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+/* The QR code stays dark on light in either theme: cameras read it that way. */
+.qr {
+  display: block;
+  width: min(100%, 15rem);
+  height: auto;
+  margin-top: var(--space-3);
+  border-radius: var(--radius-sm);
+}
+
+.qr-paper {
+  fill: var(--nav-text);
+}
+
+.qr-ink {
+  fill: var(--nav-bg);
+}
