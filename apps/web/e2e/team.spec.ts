@@ -47,12 +47,13 @@ test("an owner invites a member, changes their role, and the member leaves", asy
   await theirs.goto(new URL(withdrawn).pathname + new URL(withdrawn).hash);
   // The page takes the invitation from the link, then off the address bar.
   await expect(theirs).toHaveURL(/\/business\/join$/);
-  await expect(theirs.getByLabel("Invitation")).not.toHaveValue("");
+  await expect(theirs.getByLabel("Invitation")).toHaveValue(new URL(withdrawn).hash.slice(1));
   await theirs.getByRole("button", { name: "Join" }).click();
   await expect(theirs.getByRole("alert")).toContainText("This invitation does not work");
+  // A second link opened on the same page changes only its `#` part: the page takes the new one.
   await theirs.goto(new URL(address).pathname + new URL(address).hash);
   await expect(theirs).toHaveURL(/\/business\/join$/);
-  await expect(theirs.getByLabel("Invitation")).not.toHaveValue("");
+  await expect(theirs.getByLabel("Invitation")).toHaveValue(new URL(address).hash.slice(1));
   await theirs.getByRole("button", { name: "Join" }).click();
   await expect(theirs).toHaveURL(new RegExp(`/business/${orgId}$`));
   await expect(theirs.getByText("Your role: Admin")).toBeVisible();

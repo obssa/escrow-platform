@@ -48,10 +48,18 @@ export default function Join() {
   const t = useMessages().business.join;
   const field = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    // The invitation from the link's `#` part, then off the address bar, so it is not left in the history.
-    const fromLink = inviteOf(window.location.hash.slice(1));
-    if (fromLink !== null && field.current !== null && field.current.value === "") field.current.value = fromLink;
-    if (window.location.hash !== "") window.history.replaceState(null, "", window.location.pathname);
+    // The invitation from the link's `#` part, then off the address bar, so it is not left in the history. A link opened
+    // while this page is already open changes only the `#` part: the page is not loaded again, so it listens for that.
+    // What the person typed is kept on the first load; a link opened afterwards is the newer choice.
+    const take = (fromNewLink: boolean) => {
+      const fromLink = inviteOf(window.location.hash.slice(1));
+      if (fromLink !== null && field.current !== null && (fromNewLink || field.current.value === "")) field.current.value = fromLink;
+      if (window.location.hash !== "") window.history.replaceState(window.history.state, "", window.location.pathname);
+    };
+    take(false);
+    const onHash = () => take(true);
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
   return (
