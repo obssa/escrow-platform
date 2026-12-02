@@ -1,5 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { data, Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useNavigation, useOutletContext, useSearchParams } from "react-router";
+import {
+  data,
+  Form,
+  Link,
+  type MetaArgs,
+  redirect,
+  useActionData,
+  useLoaderData,
+  useLocation,
+  useNavigation,
+  useOutletContext,
+  useSearchParams,
+} from "react-router";
 import { api } from "../lib/api.server.js";
 import { etb, mayAct } from "../lib/business.js";
 import { linksOf, membershipOf, stepUp, termsProblemLines } from "../lib/business.server.js";
@@ -93,6 +105,8 @@ export default function PaymentLink() {
   const { org } = useOutletContext<OrgOutlet>();
   const busy = useNavigation().state !== "idle";
   const [params] = useSearchParams();
+  // Each redirect after an action is a new place: the folds start closed again, so the result shows.
+  const place = useLocation().key;
   const lang = useLang();
   const all = useMessages();
   const t = all.business.links;
@@ -224,7 +238,7 @@ export default function PaymentLink() {
       </section>
 
       {acts && state !== "disabled" ? (
-        <details className="card fold">
+        <details key={place} className="card fold">
           <summary>{t.changeHeading}</summary>
           <p className="muted">{t.changeNote}</p>
           <Form method="post" aria-busy={busy}>
@@ -240,7 +254,7 @@ export default function PaymentLink() {
       ) : null}
 
       {acts && state !== "disabled" ? (
-        <details className="card fold">
+        <details key={place} className="card fold">
           <summary>{t.disableHeading}</summary>
           <p className="muted">{t.disableNote}</p>
           <Form method="post">
