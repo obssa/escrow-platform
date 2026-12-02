@@ -39,6 +39,8 @@ export interface CallOptions {
   readonly address?: string;
   /** The key that makes a repeated submission of the same form harmless. */
   readonly idempotencyKey?: string;
+  /** The organisation the person acts for, when they act for one (ADR 0006): checked by the API against their role. */
+  readonly organisation?: string;
 }
 
 const UNAVAILABLE: Problem = { status: 503, code: "API_UNAVAILABLE", title: "The service could not be reached. Try again in a moment." };
@@ -52,6 +54,7 @@ export async function api<T>(method: "GET" | "POST", path: string, options: Call
   if (secret !== null) headers["x-escrow-client"] = secret;
   if (secret !== null && options.address !== undefined && options.address !== "direct") headers["x-client-address"] = options.address;
   if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
+  if (options.organisation !== undefined) headers["x-escrow-organisation"] = options.organisation;
   if (options.body !== undefined) headers["content-type"] = "application/json";
   let response: Response;
   try {

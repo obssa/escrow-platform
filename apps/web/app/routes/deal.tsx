@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { useEffect } from "react";
 import { data, Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
 import { api } from "../lib/api.server.js";
+import { actingFor, type Membership } from "../lib/business.js";
 import {
   aboutText,
   DECISION_REASONS_LABEL,
@@ -57,16 +58,27 @@ const FORMS = [
 
 export async function loader({ request, params }: { request: Request; params: { id?: string } }) {
   const userId = await requireUser(request);
-  const deal = await api<DealView>("GET", `/v1/deals/${encodeURIComponent(params.id ?? "")}`, { user: userId });
+  // Opened from a business's deals: read, and acted on, as that organisation (ADR 0006); the API checks the role.
+  const organisation = actingFor(new URL(request.url));
+  const deal = await api<DealView>("GET", `/v1/deals/${encodeURIComponent(params.id ?? "")}`, {
+    user: userId,
+    ...(organisation === null ? {} : { organisation }),
+  });
   if (!deal.ok) {
-    if (deal.problem.status === 404) throw data("Not found", { status: 404 });
+    // Acting for an organisation one is not in, or may not read for, says nothing about it either (ADR 0006).
+    if (deal.problem.status === 404 || (organisation !== null && deal.problem.status === 403)) throw data("Not found", { status: 404 });
     await throwIfSignedOut(request, deal.problem);
     throw data(problemMessage(deal.problem.code, langOf(request)), { status: deal.problem.status });
   }
   const keys = Object.fromEntries(FORMS.map((name) => [name, randomUUID()])) as Record<(typeof FORMS)[number], string>;
   // The server's time, so deadlines on the page do not depend on the clock of the device that shows it.
   // Never the caller itself: its session token stays on this server.
-  return { deal: deal.value, keys, usesPin: userId.kind === "account", now: Date.now() };
+  const memberships = organisation === null ? null : await api<{ readonly organisations: readonly Membership[] }>("GET", "/v1/orgs", { user: userId });
+  const actingAs =
+    organisation === null
+      ? null
+      : { name: (memberships?.ok ? memberships.value.organisations.find((each) => each.id === organisation)?.name : undefined) ?? null };
+  return { deal: deal.value, keys, usesPin: userId.kind === "account", now: Date.now(), actingAs };
 }
 
 interface Payment {
@@ -106,7 +118,11 @@ export async function action({ request, params }: { request: Request; params: { 
   const key = String(form.get("idempotencyKey") ?? "");
   const version = Number(form.get("version"));
   const id = encodeURIComponent(params.id ?? "");
-  const call = (path: string, body?: unknown) => api<unknown>("POST", path, { user: userId, idempotencyKey: key, ...(body === undefined ? {} : { body }) });
+  // As the organisation the page was opened for, when it was: the deal's own actions, never paying (a buyer's own).
+  const organisation = actingFor(new URL(request.url));
+  const acting = organisation === null ? {} : { organisation };
+  const call = (path: string, body?: unknown) =>
+    api<unknown>("POST", path, { user: userId, idempotencyKey: key, ...acting, ...(body === undefined ? {} : { body }) });
 
   let result: Awaited<ReturnType<typeof call>>;
   switch (intent) {
@@ -178,6 +194,7 @@ export async function action({ request, params }: { request: Request; params: { 
       const entered = await api<{ readonly accepted: boolean; readonly triesLeft?: number }>("POST", `/v1/deals/${id}/handover`, {
         user: userId,
         idempotencyKey: key,
+        ...acting,
         body: { code: String(form.get("code") ?? "").trim() },
       });
       if (!entered.ok) return { error: entered.problem.status === 400 ? t.enter.sixDigits : problemMessage(entered.problem.code, lang) };
@@ -302,7 +319,7 @@ function useWaitForPayment(waiting: boolean) {
 }
 
 export default function DealPage() {
-  const { deal, keys, now, usesPin } = useLoaderData<typeof loader>();
+  const { deal, keys, now, usesPin, actingAs } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const navigation = useNavigation();
   const lang = useLang();
@@ -337,6 +354,11 @@ export default function DealPage() {
 
   return (
     <main aria-busy={busy}>
+      {actingAs !== null ? (
+        <p className="banner" role="note" data-acting-for>
+          <span>{actingAs.name === null ? all.business.actingForUnknown : all.business.actingFor(actingAs.name)}</span>
+        </p>
+      ) : null}
       <section className="card moneybox" aria-labelledby="deal-heading">
         <p className="eyebrow">{t.eyebrow(deal.id.slice(0, 8), deal.yourSide)}</p>
         <h1 id="deal-heading">{d.item.title}</h1>
