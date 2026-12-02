@@ -1,9 +1,10 @@
-import { KEY_POINTS, ok } from "@escrow/domain";
+import { KEY_POINTS, ok, PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { freshDatabase, sqlStateOf, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createKit, DAY, failure, HOUR, START, terms, value } from "../../test/kit.js";
 import { type Actor, getDeal } from "../deals/agreement-flow.js";
+import { cancelDeal } from "../deals/cancel-flow.js";
 import { settlePayment, startPayment } from "../deals/funding-flow.js";
 import { buyFromLink } from "../deals/link-deal-flow.js";
 import type { LinkTerms } from "../deals/terms.js";
@@ -103,7 +104,7 @@ describe("a payment link", () => {
     const evidence = await db.owner.query("SELECT side, user_id, action, point, organisation_id FROM app.agreement_evidence WHERE deal_id = $1 ORDER BY id", [
       deal.id,
     ]);
-    expect(evidence.rows[0]).toEqual({ side: "seller", user_id: owner, action: "proposed", point: null, organisation_id: id });
+    expect(evidence.rows[0]).toEqual({ side: "seller", user_id: owner, action: "accepted_link", point: null, organisation_id: id });
     expect(evidence.rows.slice(1).map((r) => [r.side, r.user_id, r.action, r.organisation_id])).toEqual([
       ...KEY_POINTS.map(() => ["buyer", buyer, "confirmed_point", null]),
       ["buyer", buyer, "accepted", null],
@@ -208,6 +209,68 @@ describe("a payment link", () => {
     expect(value(await getDeal(context(), { userId: made.buyerId }, made.id)).state).toBe("AGREED");
   });
 
+  it("gives a place back when a deal from it ends unpaid, and lets each buyer hold one unpaid deal at a time (review of #118)", async () => {
+    const { owner, id } = await business();
+    const once = await link(id, owner, { maxDeals: 1 });
+    const buyer = person();
+    const first = value(await buy(once.code, buyer)).response;
+    // The same buyer again is sent to the deal they have not paid; anyone else finds it sold out.
+    expect(failure(await buy(once.code, buyer))).toEqual({ code: "UNPAID_DEAL_OPEN", dealId: first.id });
+    expect(failure(await buy(once.code))).toEqual({ code: "LINK_UNAVAILABLE", reason: "sold_out" });
+
+    // Cancelled before paying: its place comes back.
+    value(await cancelDeal(context(), { userId: buyer }, { idempotencyKey: key(), dealId: first.id }));
+    expect(value(await publicLink(context(), once.code)).unavailable).toBeNull();
+    const second = value(await buy(once.code)).response;
+    expect(value(await publicLink(context(), once.code)).unavailable).toBe("sold_out");
+    // Expired unpaid: the same.
+    await db.owner.query("UPDATE app.deals SET state = 'EXPIRED' WHERE id = $1", [second.id]);
+    expect(value(await publicLink(context(), once.code)).unavailable).toBeNull();
+    value(await buy(once.code, buyer));
+    // How many it ever made is kept apart from its places.
+    expect(value(await listLinks(context(), { userId: owner }, id)).links[0]).toMatchObject({ maxDeals: 1, dealsMade: 3 });
+  });
+
+  it("pauses when today's rules would give the organisation less than it accepted, until it confirms again (review of #118)", async () => {
+    const { owner, id } = await business();
+    const sellerPays = linkTerms({ feePayer: "seller" });
+    const made = await link(id, owner, { terms: sellerPays });
+    // The VAT on the fee doubles: the organisation would receive less than it accepted.
+    const dearer = context({ ruleSets: [{ ...PLACEHOLDER_RULE_SET, fees: { ...PLACEHOLDER_RULE_SET.fees, vatBasisPoints: 3_000n } }] });
+    const shown = value(await publicLink(dearer, made.code));
+    expect(shown.unavailable).toBe("paused");
+    const buying = (ctx: typeof dearer, version: number, buyerPays: { readonly amount: string; readonly currency: string }) =>
+      buyFromLink(ctx, { userId: person() }, { idempotencyKey: key(), code: made.code, version, confirmed: KEY_POINTS, buyerPays });
+    expect(failure(await buying(dearer, 1, shown.quote.buyerPays))).toEqual({ code: "LINK_UNAVAILABLE", reason: "paused" });
+
+    // The same terms again, under today's rules, are its confirmation of the new amount: a new version.
+    const confirmed = value(
+      await changeLinkTerms(dearer, { userId: owner }, { idempotencyKey: key(), organisationId: id, linkId: made.id, terms: sellerPays }),
+    ).response;
+    expect(confirmed.version).toBe(2);
+    const reread = value(await publicLink(dearer, made.code));
+    expect(reread.unavailable).toBeNull();
+    expect(value(await buying(dearer, 2, reread.quote.buyerPays)).response.state).toBe("AGREED");
+    // Rules that give it more than it accepted need nothing.
+    expect(value(await publicLink(context(), made.code)).unavailable).toBeNull();
+  });
+
+  it("records the organisation's acceptance as the link version's: who made it, when, of which terms (review of #118)", async () => {
+    const { owner, id } = await business();
+    const made = await link(id, owner);
+    clock.now = START + 5 * HOUR;
+    try {
+      const deal = value(await buy(made.code)).response;
+      const seller = await db.owner.query(
+        `SELECT user_id, action, fingerprint, (extract(epoch FROM at) * 1000)::bigint::text AS at FROM app.agreement_evidence WHERE deal_id = $1 AND side = 'seller'`,
+        [deal.id],
+      );
+      expect(seller.rows).toEqual([{ user_id: owner, action: "accepted_link", fingerprint: made.fingerprint, at: String(START) }]);
+    } finally {
+      clock.now = START;
+    }
+  });
+
   it("gives the last place to one buyer only, however many ask at once", async () => {
     const { owner, id } = await business();
     const { code } = await link(id, owner, { maxDeals: 1 });
@@ -285,6 +348,16 @@ describe("payment links kept apart by row-level security (docs/04, threat 8)", (
         [a.id],
       ),
     ).toBe("42501");
+    // Nor, even without row-level security in the way, name its own organisation on A's link (review of #118).
+    expect(
+      await sqlStateOf(
+        db.owner.query(
+          `INSERT INTO app.payment_link_versions (link_id, version, organisation_id, terms, fingerprint, made_by, made_at)
+           VALUES ($1, 9, $2::text::uuid, '{}'::jsonb, repeat('a', 64), 'x', now())`,
+          [made.id, b.id],
+        ),
+      ),
+    ).toBe("23503");
     // A version is never changed, even by its own organisation.
     expect(await attempt(a.id, "UPDATE app.payment_link_versions SET made_by = 'someone' WHERE link_id = $1", [made.id])).toBe("42501");
     // B's update of A's link changes nothing: it does not see it.
