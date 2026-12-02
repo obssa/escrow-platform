@@ -82,7 +82,7 @@ const schema = z.object({
   /** Chapa's code (GET /banks) for the bank or wallet that test-mode payouts go to, with CHAPA_TEST_ACCOUNT. */
   CHAPA_TEST_BANK_CODE: z
     .string()
-    .regex(/^\d{1,6}$/, "must be Chapa's numeric bank code")
+    .regex(/^[1-9]\d{0,5}$/, "must be Chapa's numeric bank code")
     .optional(),
   /** The account test-mode payouts go to: one of Chapa's test numbers by default. */
   CHAPA_TEST_ACCOUNT: z

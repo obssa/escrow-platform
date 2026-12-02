@@ -19,7 +19,17 @@ import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Context, loadDeal, recordDecision, TS, UUID } from "./agreement-flow.js";
-import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, providerHasIt, recordAttempt, watchedAttempts } from "./attempts.js";
+import {
+  askAboutGivenUp,
+  bookAttemptAsMade,
+  endWatch,
+  giveUpAttempt,
+  ownerOfGivenUp,
+  providerHasIt,
+  recordAttempt,
+  rememberProviderReference,
+  watchedAttempts,
+} from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
   bounded,
@@ -327,6 +337,7 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
     return (await failRefund(ctx, refund, `PROVIDER_${made.error.code}`, sender)) ? "refused" : "nothing_to_do";
   }
   await providerHasIt(ctx.pool, refund.reference, ctx.now());
+  await rememberProviderReference(ctx.pool, refund.reference, made.value.providerReference);
   // The provider's own id for the refund. Kept whichever worker learns it first.
   await ctx.pool.query("UPDATE app.refunds SET provider_reference = $2 WHERE id = $1 AND provider_reference IS NULL", [
     refund.id,

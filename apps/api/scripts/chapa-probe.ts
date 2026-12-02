@@ -18,7 +18,7 @@ const BASE = "https://api.chapa.co/v1";
 const PERSONAL = /^(first_name|last_name|email|mobile|phone_number|account_name|account_number)$/;
 
 function masked(value: unknown, field = ""): unknown {
-  if (Array.isArray(value)) return value.slice(0, 3).map((each) => masked(each));
+  if (Array.isArray(value)) return value.slice(0, 3).map((each) => masked(each, field));
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, masked(v, k)]));
   if (PERSONAL.test(field) && value !== null && value !== undefined) return `<${typeof value}>`;
   return value;
@@ -30,6 +30,8 @@ async function ask(label: string, method: "GET" | "POST", path: string, body?: u
     headers: { authorization: `Bearer ${key}`, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(15_000),
+    // Never followed: the key goes to Chapa and nowhere else.
+    redirect: "error",
   });
   const text = await response.text();
   let parsed: unknown = text;

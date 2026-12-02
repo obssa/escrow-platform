@@ -109,6 +109,14 @@ describe("money that could not fund its deal goes back", () => {
     expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attempt: 1 });
     expect(await owedBack(paymentId)).toBe(0n);
     expect(await inTransit(refundId)).toBe(PAID);
+    // The provider's own id is kept with the attempt it was given for, so a later attempt is never asked about by it (review of #121).
+    const kept = await db.app.query(
+      "SELECT t.provider_reference AS attempt, r.provider_reference AS refund FROM app.transfer_attempts t JOIN app.refunds r ON r.id = t.owner_id WHERE t.kind = 'refund' AND t.reference = $1",
+      [refundId],
+    );
+    expect(kept.rows).toHaveLength(1);
+    expect(kept.rows[0]?.attempt).toBeTruthy();
+    expect(kept.rows[0]?.attempt).toBe(kept.rows[0]?.refund);
 
     // The provider makes it and says so; the callback only makes us ask.
     sim.processOutgoing();

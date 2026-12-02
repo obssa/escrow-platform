@@ -1,6 +1,6 @@
 import { money, unwrap } from "@escrow/domain";
 import { describe, expect, it } from "vitest";
-import { ChapaProvider } from "./chapa.js";
+import { ChapaProvider, chargeOf } from "./chapa.js";
 import { confirmTransfer } from "./confirm.js";
 import { sign } from "./signature.js";
 
@@ -51,13 +51,29 @@ describe("answers the adapter cannot be sure of", () => {
     expect(await collection("success")).toBe("succeeded");
     for (const s of ["failed", "cancelled", "failed/cancelled", "reversed"]) expect(await collection(s)).toBe("failed");
     for (const s of ["refunded", 7, undefined]) expect(await collection(s)).toBe("UNAVAILABLE");
+    // A failed answer about another reference fails nothing of ours (review of #121).
+    const { provider: other } = chapa([[200, { status: "success", data: { mode: "test", currency: "ETB", tx_ref: "q", status: "failed", amount: 1 } }]]);
+    expect(await other.verifyCollection("r")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+
+    const refund = async (status: unknown) => {
+      const { provider } = chapa([[200, { status: "success", data: { amount: 1, currency: "ETB", status } }]], { refundIdOf: () => Promise.resolve("MERC-1") });
+      const found = await provider.verifyRefund("rf");
+      return found.ok ? found.value.state : found.error.code;
+    };
+    expect(await refund("refunded")).toBe("succeeded");
+    for (const s of ["initiated", "processing", "pending"]) expect(await refund(s)).toBe("pending");
+    for (const s of ["reversed", "failed"]) expect(await refund(s)).toBe("failed");
+    // A payout's word on a refund is unknown.
+    for (const s of ["success", "queued", "odd"]) expect(await refund(s)).toBe("UNAVAILABLE");
 
     const transfer = async (data: Record<string, unknown>) => {
-      const { provider } = chapa([[200, { status: "success", data: { reference: "p", amount: "1", ...data } }]]);
+      const { provider } = chapa([[200, { status: "success", data: { reference: "p", amount: "1", currency: "ETB", ...data } }]]);
       const found = await provider.verifyTransfer("p");
       return found.ok ? found.value.state : found.error.code;
     };
-    for (const s of ["success", "refunded"]) expect(await transfer({ status: s })).toBe("succeeded");
+    expect(await transfer({ status: "success" })).toBe("succeeded");
+    // A refund's word on a payout is not a payout's success: money come back is not money paid out (review of #121).
+    expect(await transfer({ status: "refunded" })).toBe("UNAVAILABLE");
     for (const s of ["pending", "queued", "initiated", "processing"]) expect(await transfer({ status: s })).toBe("pending");
     for (const s of ["failed", "cancelled", "reversed"]) expect(await transfer({ status: s })).toBe("failed");
     expect(await transfer({ status: "failed", failure_reason: "account closed" })).toBe("failed");
@@ -67,6 +83,11 @@ describe("answers the adapter cannot be sure of", () => {
       { status: "success", amount: "x" },
       { status: "success", charge: "x" },
       { status: "success", currency: "USD" },
+      // The currency must be named; a mode, if named, must be test (review of #121).
+      { status: "success", currency: undefined },
+      { status: "success", mode: "live" },
+      // A state about another reference is not ours to act on.
+      { status: "failed", reference: "q" },
     ]) {
       expect(await transfer(data)).toBe("UNAVAILABLE");
     }
@@ -109,11 +130,12 @@ describe("answers the adapter cannot be sure of", () => {
 
   it("asks nothing about a refund without Chapa's id, and passes on whose refund Chapa says it is", async () => {
     const none = new ChapaProvider({ secretKey: KEY, fetch: (() => Promise.reject(new Error("no"))) as typeof fetch });
-    expect(await none.verifyRefund("rf")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    // Without Chapa's id its answer to our request was lost: the refund may have been made, so it is unknown (review of #121).
+    expect(await none.verifyRefund("rf")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
     const { provider } = chapa(
       [
         [404, { message: "Refund not found" }],
-        [200, { status: "success", data: { amount: 1, merchant_reference: "rf-9", status: "refunded" } }],
+        [200, { status: "success", data: { amount: 1, currency: "ETB", merchant_reference: "rf-9", status: "refunded" } }],
       ],
       { refundIdOf: () => Promise.resolve("MERC-1") },
     );
@@ -143,5 +165,54 @@ describe("answers the adapter cannot be sure of", () => {
     });
     unwrap(await provider.createCollection({ reference: "r", amount: birr(1n), description: "!!!", expiresAt: 1 }));
     expect(seen[0]).toMatchObject({ callback_url: "https://example.test/cb", customization: { description: "Escrow payment" } });
+  });
+});
+
+describe("answers read after the fifty-ninth review (of #121)", () => {
+  it("takes a 404 as 'no such thing' only when Chapa says so; any other 404 is unknown", async () => {
+    const asked = async (answer: readonly [number, unknown], ask: (provider: ChapaProvider) => Promise<{ ok: boolean; error?: unknown }>) => {
+      const { provider } = chapa([answer], { refundIdOf: () => Promise.resolve("MERC-1") });
+      const found = await ask(provider);
+      return found.ok ? "ok" : found.error;
+    };
+    for (const ask of [
+      (p: ChapaProvider) => p.verifyTransfer("p"),
+      (p: ChapaProvider) => p.verifyRefund("rf"),
+      (p: ChapaProvider) => p.verifyCollection("r"),
+    ]) {
+      expect(await asked([404, { message: "Transaction not found", status: "failed" }], ask)).toEqual({ code: "NOT_FOUND" });
+      // A proxy's page, a changed route, an empty or cut-off body: nothing about the transfer.
+      for (const body of [null, "<html>Not Found</html>", { message: "Route missing" }]) expect(await asked([404, body], ask)).toEqual({ code: "UNAVAILABLE" });
+    }
+  });
+
+  it("reads a charge with more decimals rounded up to the santim, and never a malformed one", async () => {
+    expect([chargeOf("3.7035"), chargeOf(3.7), chargeOf("3.70000"), chargeOf(null), chargeOf(undefined)]).toEqual([371n, 370n, 370n, 0n, 0n]);
+    for (const bad of ["1,000.00", "-1", "1e3", "x", Number.NaN]) expect(chargeOf(bad)).toBeNull();
+    const { provider } = chapa([
+      [200, { status: "success", data: { mode: "test", currency: "ETB", tx_ref: "r", status: "success", amount: "123.45", charge: "3.7035" } }],
+    ]);
+    expect(await provider.verifyCollection("r")).toMatchObject({ ok: true, value: { paid: birr(12_345n), charge: birr(371n) } });
+  });
+
+  it("takes a checkout address only on Chapa's checkout host", async () => {
+    const started = async (address: string) => {
+      const { provider } = chapa([[200, { status: "success", data: { checkout_url: address } }]]);
+      return (await provider.createCollection({ reference: "r", amount: birr(100n), description: "x", expiresAt: 0 })).ok;
+    };
+    expect(await started("https://checkout.chapa.co/checkout/payment/abc")).toBe(true);
+    for (const address of ["https://evil.example/checkout", "https://checkout.chapa.co.evil.example/x", "http://checkout.chapa.co/x", "not a url"])
+      expect(await started(address)).toBe(false);
+  });
+
+  it("sends no transfer to a bank code with a leading zero, which a number would lose", async () => {
+    const { provider, seen } = chapa([]);
+    const made = await provider.createTransfer({
+      reference: "p",
+      amount: birr(100n),
+      destination: { kind: "wallet", institution: "0855", accountNumber: "0900123456", accountName: "x" },
+    });
+    expect(made).toEqual({ ok: false, error: { code: "REJECTED", reason: "BANK_CODE_UNKNOWN" } });
+    expect(seen).toEqual([]);
   });
 });

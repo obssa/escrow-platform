@@ -223,8 +223,8 @@ describe("refunds", () => {
       url: "https://api.chapa.co/v1/refund/ref-1",
       body: { amount: "100.00", reference: "rf-1", reason: "Escrow refund" },
     });
-    // Until our side has kept Chapa's id, there is nothing to ask by.
-    expect(await provider.verifyRefund("rf-1")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    // Until our side has kept Chapa's id, there is nothing to ask by: unknown, never "not found" (review of #121).
+    expect(await provider.verifyRefund("rf-1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
     ids.set("rf-1", made.providerReference);
     expect(await confirmTransfer(provider, "refund", { reference: "rf-1", amount: birr(10_000n) })).toMatchObject({
       outcome: "confirmed",

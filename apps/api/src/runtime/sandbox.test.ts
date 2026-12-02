@@ -82,15 +82,15 @@ describe("the sandbox with Chapa's test mode", () => {
     await expect(sandbox.pump(new Proxy({}, { get: () => expect.fail("the pump used its context") }) as ReleaseContext)).resolves.toBeUndefined();
   });
 
-  it("verifies a refund by Chapa's own id, found by the refund's current reference", async () => {
+  it("verifies a refund by Chapa's own id, found by this attempt's reference; none known is unknown, never 'not found'", async () => {
     const unknown = poolAnswering([]);
     const fetched = vi.fn();
     vi.stubGlobal("fetch", fetched);
-    expect(await createSandbox(() => 0, chapaWith(unknown.pool)).provider.verifyRefund("refund-1")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
-    expect(unknown.asked).toEqual([["SELECT provider_reference FROM app.refunds WHERE coalesce(retry_reference, id)::text = $1", "refund-1"]]);
-    // Asked before Chapa answered with an id: still nothing to ask Chapa by.
+    expect(await createSandbox(() => 0, chapaWith(unknown.pool)).provider.verifyRefund("refund-1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(unknown.asked).toEqual([["SELECT provider_reference FROM app.transfer_attempts WHERE kind = 'refund' AND reference::text = $1", "refund-1"]]);
+    // Asked before Chapa answered with an id: nothing to ask Chapa by, and the refund may have been made: unknown.
     const noId = poolAnswering([{ provider_reference: null }]);
-    expect(await createSandbox(() => 0, chapaWith(noId.pool)).provider.verifyRefund("refund-1")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await createSandbox(() => 0, chapaWith(noId.pool)).provider.verifyRefund("refund-1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(fetched).not.toHaveBeenCalled();
     // With the id, Chapa is asked by it.
     fetched.mockResolvedValue(new Response(JSON.stringify({ message: "not found" }), { status: 404 }));
