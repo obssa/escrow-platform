@@ -38,15 +38,15 @@ export interface ChapaSandbox {
   readonly webhookSecret: string | null;
   readonly bankCode: string | null;
   readonly account: string;
-  /** Where the buyer comes back to after paying. */
+  /** The web app's origin the buyer comes back to after paying, to their deal's page. */
   readonly returnUrl: string;
   /** For Chapa's own id of each refund, which it verifies refunds by. */
   readonly pool: Pool;
 }
 
-/** The sandbox's Chapa settings from the configuration, or null for the simulator. Buyers come back to the web app's deals. */
+/** The sandbox's Chapa settings from the configuration, or null for the simulator. Buyers come back to the web app, to their deal. */
 export function chapaSandbox(config: Pick<Config, "chapa" | "passkeyOrigin">, pool: Pool): ChapaSandbox | null {
-  return config.chapa === null ? null : { ...config.chapa, returnUrl: `${config.passkeyOrigin}/deals`, pool };
+  return config.chapa === null ? null : { ...config.chapa, returnUrl: config.passkeyOrigin, pool };
 }
 
 /** What the start reports about Chapa: never the keys, only whether callbacks and payouts are on. */

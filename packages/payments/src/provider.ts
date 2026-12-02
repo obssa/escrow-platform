@@ -28,6 +28,11 @@ export interface CollectionInput {
   readonly description: string;
   /** After this instant the customer can no longer pay. */
   readonly expiresAt: number;
+  /**
+   * Where in our web app the customer comes back to after paying at the provider's own checkout, as a path (for example
+   * `/deals/<id>`). A provider without a hosted checkout ignores it.
+   */
+  readonly returnPath?: string;
 }
 
 export interface CollectionSession {
