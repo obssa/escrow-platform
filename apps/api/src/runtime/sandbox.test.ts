@@ -24,7 +24,7 @@ const chapaWith = (pool: Pool, more: Partial<ChapaSandbox> = {}): ChapaSandbox =
   webhookSecret: null,
   bankCode: "855",
   account: "0900123456",
-  returnUrl: "http://localhost:5173/deals",
+  returnUrl: "http://localhost:5173",
   pool,
   ...more,
 });
@@ -38,7 +38,7 @@ describe("the sandbox with Chapa's test mode", () => {
     const { pool } = poolAnswering([]);
     expect(chapaSandbox({ chapa: null, passkeyOrigin: "http://localhost:5173" }, pool)).toBeNull();
     const chapa = { secretKey: KEY, webhookSecret: null, bankCode: null, account: "0900123456" };
-    expect(chapaSandbox({ chapa, passkeyOrigin: "https://app.example.et" }, pool)).toEqual({ ...chapa, returnUrl: "https://app.example.et/deals", pool });
+    expect(chapaSandbox({ chapa, passkeyOrigin: "https://app.example.et" }, pool)).toEqual({ ...chapa, returnUrl: "https://app.example.et", pool });
   });
 
   it("reports whether callbacks and payouts are on, and never a key", () => {

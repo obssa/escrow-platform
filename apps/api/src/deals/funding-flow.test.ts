@@ -1,6 +1,7 @@
 import { err } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import type { CollectionInput } from "@escrow/payments";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, failure, HOUR, START, terms, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -105,6 +106,19 @@ describe("asking to pay", () => {
 
     const opened = value(await startPayment(context(), { userId: buyer }, deal.id));
     expect(opened).toMatchObject({ paymentId: created.rows[0].id, state: "PENDING" });
+  });
+
+  it("asks the provider to send the buyer back to this deal after paying at its checkout", async () => {
+    const { deal, buyer } = await agreed();
+    const asked: CollectionInput[] = [];
+    const recording = kit.providerLike({
+      createCollection: (input) => {
+        asked.push(input);
+        return kit.sim.createCollection(input);
+      },
+    });
+    value(await startPayment(context({ provider: recording }), { userId: buyer }, deal.id));
+    expect(asked.map((input) => input.returnPath)).toEqual([`/deals/${deal.id}`]);
   });
 
   it("reports a refusal by the provider", async () => {

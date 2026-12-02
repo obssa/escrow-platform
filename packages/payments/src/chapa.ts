@@ -36,7 +36,7 @@ export interface ChapaOptions {
   readonly secretKey: string;
   /** The "secret hash" set for webhooks in Chapa's dashboard. Without it, every callback is refused (the poll still works). */
   readonly webhookSecret?: string | undefined;
-  /** Where the customer is sent back to after paying. */
+  /** The web app's origin the customer is sent back to after paying, with the payment's own path added (`returnPath`). */
   readonly returnUrl?: string | undefined;
   /** Where Chapa calls after a payment. Only a hint: we always verify. */
   readonly callbackUrl?: string | undefined;
@@ -147,6 +147,9 @@ function transferState(status: unknown, kind: "payout" | "refund"): TransferStat
   }
 }
 
+/** A path in our own web app, or nothing: never another site, never anything but plain path characters. */
+const safePath = (path: string | undefined): string => (path !== undefined && /^\/[A-Za-z0-9/_-]{0,200}$/.test(path) && !path.startsWith("//") ? path : "");
+
 /** Whether a verify answer's own reference, when it gives one, is ours. A state about another reference is not ours to act on. */
 const aboutOurs = (given: string | null, reference: string): boolean => given === null || given === reference;
 
@@ -194,7 +197,7 @@ export class ChapaProvider implements PaymentProvider {
       currency: input.amount.currency,
       tx_ref: input.reference,
       ...(this.#options.callbackUrl === undefined ? {} : { callback_url: this.#options.callbackUrl }),
-      ...(this.#options.returnUrl === undefined ? {} : { return_url: this.#options.returnUrl }),
+      ...(this.#options.returnUrl === undefined ? {} : { return_url: `${this.#options.returnUrl}${safePath(input.returnPath)}` }),
       customization: { title: "Escrow", description: input.description.replace(/[^A-Za-z0-9 .\-_]/g, "").slice(0, 50) || "Escrow payment" },
     });
     if (!called.ok) return called;

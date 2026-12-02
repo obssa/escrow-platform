@@ -60,17 +60,20 @@ describe("collecting a payment", () => {
     const { provider, seen } = chapa(
       [[200, { message: "Hosted Link", status: "success", data: { checkout_url: "https://checkout.chapa.co/checkout/payment/abc" } }]],
       {
-        returnUrl: "http://localhost:5173/paid",
+        returnUrl: "http://localhost:5173",
       },
     );
-    const made = unwrap(await provider.createCollection({ reference: "ref-1", amount: birr(10_050n), description: "Deal 1 (phone)!", expiresAt: 5 }));
+    const made = unwrap(
+      await provider.createCollection({ reference: "ref-1", amount: birr(10_050n), description: "Deal 1 (phone)!", expiresAt: 5, returnPath: "/deals/d-1" }),
+    );
     expect(made).toEqual({ reference: "ref-1", providerReference: "ref-1", checkoutUrl: "https://checkout.chapa.co/checkout/payment/abc", expiresAt: 5 });
     expect(seen[0]).toMatchObject({ method: "POST", url: "https://api.chapa.co/v1/transaction/initialize", authorization: `Bearer ${KEY}` });
     expect(seen[0]?.body).toEqual({
       amount: "100.50",
       currency: "ETB",
       tx_ref: "ref-1",
-      return_url: "http://localhost:5173/paid",
+      // The buyer comes back to their own deal.
+      return_url: "http://localhost:5173/deals/d-1",
       customization: { title: "Escrow", description: "Deal 1 phone" },
     });
   });
@@ -242,5 +245,26 @@ describe("the balance", () => {
     ]);
     expect(await provider.getBalance()).toEqual({ ok: true, value: { available: birr(123_450n) } });
     expect(await provider.getBalance()).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+  });
+});
+
+describe("coming back from the checkout", () => {
+  it("adds only a plain path of our own to the return address", async () => {
+    const returned = async (returnPath: string | undefined) => {
+      const { provider, seen } = chapa([[200, { status: "success", data: { checkout_url: "https://checkout.chapa.co/x" } }]], {
+        returnUrl: "https://app.example.et",
+      });
+      await provider.createCollection({
+        reference: "r",
+        amount: birr(100n),
+        description: "x",
+        expiresAt: 5,
+        ...(returnPath === undefined ? {} : { returnPath }),
+      });
+      return (seen[0]?.body as { return_url?: string } | undefined)?.return_url;
+    };
+    expect(await returned("/deals/0f8b2c1e-5d4a-4f3b-9c2d-1a2b3c4d5e6f")).toBe("https://app.example.et/deals/0f8b2c1e-5d4a-4f3b-9c2d-1a2b3c4d5e6f");
+    for (const path of [undefined, "//evil.example", "https://evil.example", "/deals?x=1", "/a b", "deals/1"])
+      expect(await returned(path)).toBe("https://app.example.et");
   });
 });

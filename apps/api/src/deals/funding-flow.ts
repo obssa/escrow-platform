@@ -142,6 +142,8 @@ export async function startPayment(ctx: FundingContext, actor: Actor, dealId: st
     amount: amountOf(payment),
     description: `Deal ${dealId}`,
     expiresAt: Number(payment.expires_at),
+    // After paying at the provider's own checkout, the buyer comes back to this deal.
+    returnPath: `/deals/${dealId}`,
   });
   if (!session.ok)
     return err(session.error.code === "UNAVAILABLE" ? { code: "PROVIDER_UNAVAILABLE" } : { code: "PROVIDER_REFUSED", reason: session.error.code });
