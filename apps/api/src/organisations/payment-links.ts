@@ -39,9 +39,14 @@ export type LinkView = {
   readonly terms: Json;
   readonly fingerprint: string;
   readonly maxDeals: number | null;
+  /** How many deals it ever made. */
   readonly dealsMade: number;
+  /** Its places taken now: its deals still going (cancelled or expired ones give theirs back). */
+  readonly placesTaken: number;
   readonly endsAt: number | null;
   readonly disabled: boolean;
+  /** Today's rules would give the organisation less than it accepted: buyers are refused until someone confirms it again. */
+  readonly paused: boolean;
   readonly createdAt: number;
 };
 
@@ -79,7 +84,8 @@ function checked(ctx: LinkContext, terms: LinkTerms): Result<QuoteView, LinkErro
   return quoted.ok ? ok(quoteView(quoted.value)) : err({ code: "QUOTE_REFUSED", reason: quoted.error.code });
 }
 
-const LINK_COLUMNS = `l.id, l.code, l.version, v.terms, v.fingerprint, v.seller_receives::text AS seller_receives, l.max_deals, l.deals_made, ${MS("l.ends_at")} AS ends_at,
+const LINK_COLUMNS = `l.id, l.code, l.version, v.terms, v.fingerprint, v.seller_receives::text AS seller_receives, l.max_deals, l.deals_made,
+  (SELECT count(*)::int FROM app.deals d WHERE d.payment_link_id = l.id AND d.state NOT IN ('CANCELLED', 'EXPIRED')) AS places_taken, ${MS("l.ends_at")} AS ends_at,
   l.disabled_at IS NOT NULL AS disabled, ${MS("l.created_at")} AS created_at`;
 
 interface LinkRow {
@@ -91,12 +97,19 @@ interface LinkRow {
   seller_receives: string | null;
   max_deals: number | null;
   deals_made: number;
+  places_taken: number;
   ends_at: string | null;
   disabled: boolean;
   created_at: string;
 }
 
-const linkView = (row: LinkRow): LinkView => ({
+/** Whether a deal made now from these terms would give the organisation less than it accepted (or cannot be made at all). */
+function pausedUnder(ctx: LinkContext, row: LinkRow): boolean {
+  const quoted = checked(ctx, row.terms as unknown as LinkTerms);
+  return !quoted.ok || !receivesAsAccepted(row.seller_receives, BigInt(quoted.value.sellerReceives.amount));
+}
+
+const linkView = (ctx: LinkContext, row: LinkRow): LinkView => ({
   id: row.id,
   code: row.code,
   version: row.version,
@@ -104,8 +117,10 @@ const linkView = (row: LinkRow): LinkView => ({
   fingerprint: row.fingerprint,
   maxDeals: row.max_deals,
   dealsMade: row.deals_made,
+  placesTaken: row.places_taken,
   endsAt: row.ends_at === null ? null : Number(row.ends_at),
   disabled: row.disabled,
+  paused: !row.disabled && pausedUnder(ctx, row),
   createdAt: Number(row.created_at),
 });
 
@@ -179,7 +194,7 @@ export function createLink(
       );
       const linkId = (made.rows[0] as { id: string }).id;
       await addVersion(tx, ctx, linkId, input.organisationId, 1, input.terms, terms.value, member.userId);
-      return ok(linkView((await loadLink(tx, input.organisationId, linkId, false)) as LinkRow));
+      return ok(linkView(ctx, (await loadLink(tx, input.organisationId, linkId, false)) as LinkRow));
     }),
   );
 }
@@ -208,11 +223,11 @@ export function changeLinkTerms(
       if (!terms.ok) return terms;
       // The same terms change nothing, unless today's rules give the organisation a different amount than it accepted:
       // then the same terms again are its confirmation of the new amount, as a new version (review of #118).
-      if (linkFingerprint(input.terms) === link.fingerprint && link.seller_receives === terms.value.sellerReceives.amount) return ok(linkView(link));
+      if (linkFingerprint(input.terms) === link.fingerprint && link.seller_receives === terms.value.sellerReceives.amount) return ok(linkView(ctx, link));
       const version = link.version + 1;
       await addVersion(tx, ctx, link.id, input.organisationId, version, input.terms, terms.value, member.userId);
       await tx.query(`UPDATE app.payment_links SET version = $2, updated_at = ${TS(3)} WHERE id = $1`, [link.id, version, ctx.now()]);
-      return ok(linkView((await loadLink(tx, input.organisationId, link.id, false)) as LinkRow));
+      return ok(linkView(ctx, (await loadLink(tx, input.organisationId, link.id, false)) as LinkRow));
     }),
   );
 }
@@ -243,7 +258,7 @@ export function disableLink(
           ctx.now(),
         ]);
       }
-      return ok(linkView((await loadLink(tx, input.organisationId, link.id, false)) as LinkRow));
+      return ok(linkView(ctx, (await loadLink(tx, input.organisationId, link.id, false)) as LinkRow));
     }),
   );
 }
@@ -259,7 +274,7 @@ export async function listLinks(ctx: LinkContext, member: Member, organisationId
         WHERE l.organisation_id = $1 ORDER BY l.created_at DESC, l.id DESC`,
       [organisationId],
     );
-    return ok({ links: (found.rows as LinkRow[]).map(linkView) });
+    return ok({ links: (found.rows as LinkRow[]).map((row) => linkView(ctx, row)) });
   });
 }
 

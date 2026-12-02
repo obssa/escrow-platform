@@ -95,7 +95,8 @@ describe("the sandbox with Chapa's test mode", () => {
     // With the id, Chapa is asked by it.
     fetched.mockResolvedValue(new Response(JSON.stringify({ message: "not found" }), { status: 404 }));
     const known = poolAnswering([{ provider_reference: "chapa-ref-9" }]);
-    expect(await createSandbox(() => 0, chapaWith(known.pool)).provider.verifyRefund("refund-1")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    // With the id, Chapa is asked by it; its "not found" about an id it gave is unknown (review of #123).
+    expect(await createSandbox(() => 0, chapaWith(known.pool)).provider.verifyRefund("refund-1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(String(fetched.mock.calls[0]?.[0])).toBe("https://api.chapa.co/v1/refund/chapa-ref-9/verify");
   });
 });

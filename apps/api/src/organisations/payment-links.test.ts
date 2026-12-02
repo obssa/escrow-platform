@@ -3,7 +3,7 @@ import type { Queryable } from "@escrow/ledger";
 import { freshDatabase, sqlStateOf, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createKit, DAY, failure, HOUR, START, terms, value } from "../../test/kit.js";
-import { type Actor, getDeal } from "../deals/agreement-flow.js";
+import { type Actor, getAgreementRecord, getDeal, requestTermsChange } from "../deals/agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { settlePayment, startPayment } from "../deals/funding-flow.js";
 import { buyFromLink } from "../deals/link-deal-flow.js";
@@ -227,8 +227,8 @@ describe("a payment link", () => {
     await db.owner.query("UPDATE app.deals SET state = 'EXPIRED' WHERE id = $1", [second.id]);
     expect(value(await publicLink(context(), once.code)).unavailable).toBeNull();
     value(await buy(once.code, buyer));
-    // How many it ever made is kept apart from its places.
-    expect(value(await listLinks(context(), { userId: owner }, id)).links[0]).toMatchObject({ maxDeals: 1, dealsMade: 3 });
+    // How many it ever made is kept apart from its places, and both are shown to the organisation (review of #122).
+    expect(value(await listLinks(context(), { userId: owner }, id)).links[0]).toMatchObject({ maxDeals: 1, dealsMade: 3, placesTaken: 1 });
   });
 
   it("pauses when today's rules would give the organisation less than it accepted, until it confirms again (review of #118)", async () => {
@@ -239,6 +239,9 @@ describe("a payment link", () => {
     const dearer = context({ ruleSets: [{ ...PLACEHOLDER_RULE_SET, fees: { ...PLACEHOLDER_RULE_SET.fees, vatBasisPoints: 3_000n } }] });
     const shown = value(await publicLink(dearer, made.code));
     expect(shown.unavailable).toBe("paused");
+    // The organisation sees it paused too (review of #122).
+    expect(value(await listLinks(dearer, { userId: owner }, id)).links[0]).toMatchObject({ id: made.id, paused: true });
+    expect(value(await listLinks(context(), { userId: owner }, id)).links[0]).toMatchObject({ id: made.id, paused: false });
     const buying = (ctx: typeof dearer, version: number, buyerPays: { readonly amount: string; readonly currency: string }) =>
       buyFromLink(ctx, { userId: person() }, { idempotencyKey: key(), code: made.code, version, confirmed: KEY_POINTS, buyerPays });
     expect(failure(await buying(dearer, 1, shown.quote.buyerPays))).toEqual({ code: "LINK_UNAVAILABLE", reason: "paused" });
@@ -250,6 +253,7 @@ describe("a payment link", () => {
     expect(confirmed.version).toBe(2);
     const reread = value(await publicLink(dearer, made.code));
     expect(reread.unavailable).toBeNull();
+    expect(value(await listLinks(dearer, { userId: owner }, id)).links[0]).toMatchObject({ version: 2, paused: false });
     expect(value(await buying(dearer, 2, reread.quote.buyerPays)).response.state).toBe("AGREED");
     // Rules that give it more than it accepted need nothing.
     expect(value(await publicLink(context(), made.code)).unavailable).toBeNull();
@@ -266,6 +270,19 @@ describe("a payment link", () => {
         [deal.id],
       );
       expect(seller.rows).toEqual([{ user_id: owner, action: "accepted_link", fingerprint: made.fingerprint, at: String(START) }]);
+      // Staff see which link version that fingerprint is of (review of #122).
+      expect(value(await getAgreementRecord(context(), deal.id)).link).toEqual({
+        linkId: made.id,
+        version: 1,
+        fingerprint: made.fingerprint,
+        madeBy: owner,
+        at: START,
+      });
+
+      // Its terms are the link's: neither side changes them, which would also take it back to proposed (review of #122).
+      const change = (who: Actor) => requestTermsChange(context(), who, { idempotencyKey: key(), dealId: deal.id, terms: terms(), reason: "x" });
+      expect(failure(await change({ userId: deal.buyerId }))).toEqual({ code: "LINK_TERMS_FIXED" });
+      expect(failure(await change({ userId: owner, organisation: { id, permission: "deals.act" } }))).toEqual({ code: "LINK_TERMS_FIXED" });
     } finally {
       clock.now = START;
     }

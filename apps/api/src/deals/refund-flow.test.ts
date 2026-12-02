@@ -283,6 +283,26 @@ describe("finding out what happened to a refund", () => {
     expect(await settleRefund(context(), refundId)).toBe("retry");
   });
 
+  it("unknown for a day, and never said to be held by the provider: a person is told once; nothing is booked (review of #123)", async () => {
+    const { paymentId, refundId } = await unmatched();
+    expect(await sendRefund(context(), refundId)).toBe("submitted");
+    // Its answer was lost: the provider never said it holds it.
+    await db.owner.query("UPDATE app.transfer_attempts SET provider_has_it_at = NULL WHERE reference = $1", [refundId]);
+    const silent = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(err({ code: "UNAVAILABLE" })) }) });
+    expect(await settleRefund(silent, refundId)).toBe("retry");
+    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: null });
+
+    await db.owner.query("UPDATE app.transfer_attempts SET created_at = created_at - interval '25 hours' WHERE reference = $1", [refundId]);
+    expect(await settleRefund(silent, refundId)).toBe("retry");
+    expect(await settleRefund(silent, refundId)).toBe("retry");
+    expect(await refundOf(paymentId)).toMatchObject({ state: "SUBMITTED", attention: "PROVIDER_SILENT" });
+    const told = await db.app.query("SELECT 1 FROM app.outbox WHERE topic = 'refund.attention' AND payload ->> 'refundId' = $1", [refundId]);
+    expect(told.rows).toHaveLength(1);
+    // The money is still in transit: nothing was booked.
+    expect(await inTransit(refundId)).toBe(PAID);
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
   it("an answer for a different amount is not believed; a person is told", async () => {
     const { paymentId, refundId } = await unmatched();
     expect(await sendRefund(context(), refundId)).toBe("submitted");

@@ -38,7 +38,17 @@ import { type HeldReason, payeeHeldUntil } from "./payee-hold.js";
 export { type HeldReason, payeeHeldUntil };
 
 import { keyFingerprint } from "../platform/key-fingerprint.js";
-import { askAboutGivenUp, bookAttemptAsMade, endWatch, giveUpAttempt, ownerOfGivenUp, providerHasIt, recordAttempt, watchedAttempts } from "./attempts.js";
+import {
+  askAboutGivenUp,
+  bookAttemptAsMade,
+  endWatch,
+  giveUpAttempt,
+  ownerOfGivenUp,
+  providerHadIt,
+  providerHasIt,
+  recordAttempt,
+  watchedAttempts,
+} from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
 import {
   bounded,
@@ -578,7 +588,15 @@ export async function requeuePayout(
   // Asked before the transaction, never inside it. A repeat of a request that already went through is
   // answered from its stored response below, whatever the provider says now.
   const sentBefore = payout.state === "NEEDS_ATTENTION" && payout.attempt > 0 && !payout.unanswered_recent;
-  const old = sentBefore ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount: birrAmount(payout.amount) }) : null;
+  // A provider that held this attempt cannot truly never have heard of it (review of #123).
+  const old = sentBefore
+    ? await oldReferenceIsDead(
+        ctx.provider,
+        "transfer",
+        { reference: payout.reference, amount: birrAmount(payout.amount) },
+        await providerHadIt(ctx.pool, payout.reference),
+      )
+    : null;
 
   const id = { scope: `staff:${operatorId} payouts.requeue`, key: input.idempotencyKey, request: { payoutId: payout.id, reason: input.reason } };
   return transact(ctx.pool, (tx) =>
@@ -1067,7 +1085,9 @@ export async function resolvePayoutHoldAsMade(
   const made = payout.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "payout", { reference: payout.hold_reference, amount });
   // The later attempt, if one was ever sent, must be one the provider will never make.
   const laterSent = payout.reference !== payout.hold_reference && (payout.state === "SUBMITTED" || payout.attempt > 1);
-  const later = laterSent ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }) : "dead";
+  const later = laterSent
+    ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }, await providerHadIt(ctx.pool, payout.reference))
+    : "dead";
 
   const id = { scope: `staff:${operatorId} payouts.resolve_hold`, key: input.idempotencyKey, request: { payoutId: payout.id } };
   return transact(ctx.pool, (tx) =>

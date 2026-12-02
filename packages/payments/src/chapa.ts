@@ -71,7 +71,8 @@ export function santimOf(value: unknown): bigint | null {
 export function chargeOf(value: unknown): bigint | null {
   if (value === null || value === undefined) return 0n;
   const text = typeof value === "number" ? (Number.isFinite(value) ? String(value) : "") : typeof value === "string" ? value.trim() : "";
-  const found = /^(\d{1,13})(?:\.(\d{1,8}))?$/.exec(text);
+  // Any number of decimals: a charge worked out in floating point has many (0.30029999999999996); rounded up below.
+  const found = /^(\d{1,13})(?:\.(\d{1,30}))?$/.exec(text);
   if (found === null) return null;
   const decimals = found[2] ?? "";
   const santim = BigInt(found[1] as string) * 100n + BigInt(decimals.slice(0, 2).padEnd(2, "0"));
@@ -95,7 +96,15 @@ const messageOf = (body: Record<string, unknown> | null): string => (typeof body
  * A 404 that is Chapa saying it has no such thing: a JSON answer in its words. Any other 404 (a proxy's page, a changed
  * route, a cut-off body) says nothing about the transfer and is "unknown" (review of #121).
  */
-const chapaNotFound = (answer: Answer): boolean => answer.status === 404 && /not found/i.test(messageOf(answer.body));
+const chapaNotFound = (answer: Answer, words: readonly string[]): boolean =>
+  answer.status === 404 && answer.body?.["status"] === "failed" && words.includes(messageOf(answer.body).trim());
+/**
+ * Chapa's words for "no such thing", per kind, as documented (claims C3, C7). A framework's or gateway's own 404 ("Not
+ * Found") is not Chapa's answer about our transfer and stays unknown (review of #123). Transfers' words are not
+ * documented: until `pnpm chapa:probe` shows them, a transfer is never "not found", only unknown.
+ */
+const COLLECTION_NOT_FOUND: readonly string[] = ["Transaction not found", "Invalid transaction or Transaction not found"];
+const TRANSFER_NOT_FOUND: readonly string[] = [];
 const dataOf = (body: Record<string, unknown> | null): Record<string, unknown> | null => {
   const data = body?.["data"];
   return data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
@@ -228,7 +237,7 @@ export class ChapaProvider implements PaymentProvider {
       // Started but not paid yet is not "unknown".
       if (/not paid yet/i.test(messageOf(body)))
         return ok({ reference, providerReference: reference, state: "pending", requested: zero, paid: zero, charge: zero });
-      return err(chapaNotFound(called.value) ? { code: "NOT_FOUND" } : UNAVAILABLE);
+      return err(chapaNotFound(called.value, COLLECTION_NOT_FOUND) ? { code: "NOT_FOUND" } : UNAVAILABLE);
     }
     const data = dataOf(body);
     if (status !== 200 || body?.["status"] !== "success" || data === null)
@@ -342,6 +351,8 @@ export class ChapaProvider implements PaymentProvider {
     if (refId === null) return err(UNAVAILABLE);
     const called = await this.#call("GET", `/refund/${encodeURIComponent(refId)}/verify`);
     if (!called.ok) return called;
+    // Chapa gave this id for our refund, so it has heard of it: any 404 about it is unknown, never "not found" (review of #123).
+    if (called.value.status === 404) return err(UNAVAILABLE);
     const found = this.#transferStatus(called.value, reference, "merchant_reference", "refund");
     if (!found.ok) return found;
     // Chapa's answer may not repeat our reference (its example has none): the id we asked by was given for this attempt
@@ -351,7 +362,7 @@ export class ChapaProvider implements PaymentProvider {
 
   #transferStatus(answer: Answer, reference: string, ours: string, kind: "payout" | "refund"): Result<TransferStatus, ProviderError> {
     const { status, body } = answer;
-    if (status === 404) return err(chapaNotFound(answer) ? { code: "NOT_FOUND" } : UNAVAILABLE);
+    if (status === 404) return err(chapaNotFound(answer, TRANSFER_NOT_FOUND) ? { code: "NOT_FOUND" } : UNAVAILABLE);
     const data = dataOf(body);
     if (status !== 200 || body?.["status"] !== "success" || data === null)
       return err(status === 400 || status === 401 ? this.#refusal(status, body) : UNAVAILABLE);

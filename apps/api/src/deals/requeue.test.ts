@@ -330,6 +330,13 @@ describe("requeueing a refund", () => {
     expect(failure(await requeueIt(refundId, key(), shifting))).toEqual({ code: "CHANGED_MEANWHILE" });
     expect(failure(await requeueIt("nope"))).toEqual({ code: "NOT_FOUND" });
 
+    // The provider once said it holds this attempt; "never heard of it" now cannot be true, so it is not requeued (review of #123).
+    const current = (await one("SELECT coalesce(retry_reference, id)::text AS reference FROM app.refunds WHERE id = $1", [refundId])).reference as string;
+    await db.owner.query("UPDATE app.transfer_attempts SET provider_has_it_at = now() WHERE reference::text = $1", [current]);
+    const forgetting = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(err({ code: "NOT_FOUND" })) }) });
+    expect(failure(await requeueIt(refundId, key(), forgetting))).toEqual({ code: "PROVIDER_HAS_NO_RECORD" });
+    await db.owner.query("UPDATE app.transfer_attempts SET provider_has_it_at = NULL WHERE reference::text = $1", [current]);
+
     // Never sent: requeued without asking the provider, under its own id.
     await db.owner.query("UPDATE app.refunds SET state = 'NEEDS_ATTENTION', attempt = 0, retry_reference = NULL WHERE id = $1", [refundId]);
     expect(value(await requeueIt(refundId)).response).toEqual({ refundId, state: "QUEUED" });

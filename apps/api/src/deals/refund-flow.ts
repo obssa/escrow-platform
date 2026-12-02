@@ -25,9 +25,11 @@ import {
   endWatch,
   giveUpAttempt,
   ownerOfGivenUp,
+  providerHadIt,
   providerHasIt,
   recordAttempt,
   rememberProviderReference,
+  unknownSince,
   watchedAttempts,
 } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
@@ -348,6 +350,9 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
 
 const EARLIER_MADE = "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE";
 
+/** How long a refund's outcome may stay unknown before a person is told. */
+export const UNKNOWN_FOR_A_PERSON_MS = 24 * 60 * 60 * 1000;
+
 export type RefundHoldLifted = { readonly refundId: string; readonly state: PayoutState };
 
 /**
@@ -405,7 +410,12 @@ export async function requeueRefund(
   // answered from its stored response below, whatever the provider says now.
   const old =
     refund.state === "NEEDS_ATTENTION" && refund.attempt > 0 && !refund.unanswered_recent
-      ? await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount: amountOf(refund) })
+      ? await oldReferenceIsDead(
+          ctx.provider,
+          "refund",
+          { reference: refund.reference, amount: amountOf(refund) },
+          await providerHadIt(ctx.pool, refund.reference),
+        )
       : null;
 
   const id = { scope: `staff:${operatorId} refunds.requeue`, key: input.idempotencyKey, request: { refundId: refund.id, reason: input.reason } };
@@ -460,7 +470,19 @@ export async function settleRefund(ctx: FundingContext, refundId: string): Promi
     return "not_yet";
   }
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
-  if (outcome.outcome === "retry") return outcome.error.code === "NOT_FOUND" ? "not_yet" : "retry";
+  if (outcome.outcome === "retry" && outcome.error.code === "NOT_FOUND") return "not_yet";
+  if (outcome.outcome === "retry") {
+    // Unknown for a day (no answer, or nothing to ask the provider by): a person is told, once. Nothing is booked; the
+    // money stays in transit until the provider answers or a person settles it with them (review of #123).
+    if (await unknownSince(ctx.pool, refund.reference, ctx.now() - UNKNOWN_FOR_A_PERSON_MS)) {
+      await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
+        const current = await lockRefund(tx, ctx, refund);
+        if (current.state === "SUBMITTED") await needsAttention(tx, ctx, current, "PROVIDER_SILENT");
+        return ok(null);
+      });
+    }
+    return "retry";
+  }
   if (outcome.outcome === "mismatch") {
     // An odd answer about an attempt that has been replaced since may mean it was made: hold it. Otherwise a person is told.
     return unwrap(
@@ -564,7 +586,10 @@ export async function resolveRefundHoldAsMade(
   const amount = amountOf(refund);
   const made = refund.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "refund", { reference: refund.hold_reference, amount });
   const laterSent = refund.reference !== refund.hold_reference && (refund.state === "SUBMITTED" || refund.attempt > 1);
-  const later = laterSent ? await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount }) : "dead";
+  // A provider that held the later attempt cannot truly never have heard of it (review of #123).
+  const later = laterSent
+    ? await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount }, await providerHadIt(ctx.pool, refund.reference))
+    : "dead";
 
   const id = { scope: `staff:${operatorId} refunds.resolve_hold`, key: input.idempotencyKey, request: { refundId: refund.id } };
   return transact(ctx.pool, (tx) =>
