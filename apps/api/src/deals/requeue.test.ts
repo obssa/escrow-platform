@@ -154,7 +154,10 @@ describe("requeueing a payout", () => {
     }
     expect(failure(await requeue(payoutId, key(), answering(err({ code: "UNAVAILABLE" }))))).toEqual({ code: "PROVIDER_UNAVAILABLE" });
     expect(failure(await requeue(payoutId, key(), answering(ok({ ...status, amount: ETB(1n) }))))).toEqual({ code: "PROVIDER_ANSWER_MISMATCH" });
-    // A provider that has never heard of the old reference never made it.
+    // This provider once said it held the old transfer, so "never heard of it" now cannot be true: a person looks (review of #123).
+    expect(failure(await requeue(payoutId, key(), answering(err({ code: "NOT_FOUND" }))))).toEqual({ code: "PROVIDER_HAS_NO_RECORD" });
+    // One that never said it held it, and has never heard of it, never made it.
+    await db.owner.query("UPDATE app.transfer_attempts SET provider_has_it_at = NULL WHERE reference::text = $1", [payoutId]);
     expect(value(await requeue(payoutId, key(), answering(err({ code: "NOT_FOUND" })))).response.state).toBe("QUEUED");
   });
 
