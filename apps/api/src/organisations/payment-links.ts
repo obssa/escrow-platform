@@ -56,7 +56,8 @@ export type PublicLinkView = {
   readonly quote: QuoteView;
   readonly endsAt: number | null;
   /** Null when a deal can be made from it now. */
-  readonly unavailable: "disabled" | "ended" | "sold_out" | null;
+  /** Paused: today's rules would give the organisation less than it accepted, until someone in it confirms the link again. */
+  readonly unavailable: "disabled" | "ended" | "sold_out" | "paused" | null;
 };
 
 function newCode(): string {
@@ -78,7 +79,7 @@ function checked(ctx: LinkContext, terms: LinkTerms): Result<QuoteView, LinkErro
   return quoted.ok ? ok(quoteView(quoted.value)) : err({ code: "QUOTE_REFUSED", reason: quoted.error.code });
 }
 
-const LINK_COLUMNS = `l.id, l.code, l.version, v.terms, v.fingerprint, l.max_deals, l.deals_made, ${MS("l.ends_at")} AS ends_at,
+const LINK_COLUMNS = `l.id, l.code, l.version, v.terms, v.fingerprint, v.seller_receives::text AS seller_receives, l.max_deals, l.deals_made, ${MS("l.ends_at")} AS ends_at,
   l.disabled_at IS NOT NULL AS disabled, ${MS("l.created_at")} AS created_at`;
 
 interface LinkRow {
@@ -87,6 +88,7 @@ interface LinkRow {
   version: number;
   terms: Json;
   fingerprint: string;
+  seller_receives: string | null;
   max_deals: number | null;
   deals_made: number;
   ends_at: string | null;
@@ -121,11 +123,21 @@ async function loadLink(tx: Queryable, organisationId: string, linkId: string, l
   return (found.rows[0] as LinkRow | undefined) ?? null;
 }
 
-async function addVersion(tx: Queryable, ctx: LinkContext, linkId: string, organisationId: string, version: number, terms: LinkTerms, by: string) {
+/** A new version: the organisation's acceptance of these terms, and of what it receives from each deal under today's rules. */
+async function addVersion(
+  tx: Queryable,
+  ctx: LinkContext,
+  linkId: string,
+  organisationId: string,
+  version: number,
+  terms: LinkTerms,
+  quoted: QuoteView,
+  by: string,
+) {
   await tx.query(
-    `INSERT INTO app.payment_link_versions (link_id, version, organisation_id, terms, fingerprint, made_by, made_at)
-     VALUES ($1, $2, $3, $4::jsonb, $5, $6, ${TS(7)})`,
-    [linkId, version, organisationId, JSON.stringify(canonicalLinkTerms(terms)), linkFingerprint(terms), by, ctx.now()],
+    `INSERT INTO app.payment_link_versions (link_id, version, organisation_id, terms, fingerprint, made_by, made_at, seller_receives)
+     VALUES ($1, $2, $3, $4::jsonb, $5, $6, ${TS(7)}, $8)`,
+    [linkId, version, organisationId, JSON.stringify(canonicalLinkTerms(terms)), linkFingerprint(terms), by, ctx.now(), quoted.sellerReceives.amount],
   );
 }
 
@@ -156,7 +168,7 @@ export function createLink(
   };
   return transactFor(ctx.pool, input.organisationId, (tx) =>
     idempotent(tx, id, async (): Promise<Result<LinkView, LinkError>> => {
-      const may = await memberMay(tx, ctx, input.organisationId, member, "deals.act");
+      const may = await memberMay(tx, ctx, input.organisationId, member, "deals.act", "shared");
       if (!may.ok) return may;
       const terms = checked(ctx, input.terms);
       if (!terms.ok) return terms;
@@ -166,7 +178,7 @@ export function createLink(
         [input.organisationId, ctx.mode, newCode(), maxDeals, endsAt, member.userId, ctx.now()],
       );
       const linkId = (made.rows[0] as { id: string }).id;
-      await addVersion(tx, ctx, linkId, input.organisationId, 1, input.terms, member.userId);
+      await addVersion(tx, ctx, linkId, input.organisationId, 1, input.terms, terms.value, member.userId);
       return ok(linkView((await loadLink(tx, input.organisationId, linkId, false)) as LinkRow));
     }),
   );
@@ -187,16 +199,18 @@ export function changeLinkTerms(
   };
   return transactFor(ctx.pool, input.organisationId, (tx) =>
     idempotent(tx, id, async (): Promise<Result<LinkView, LinkError>> => {
-      const may = await memberMay(tx, ctx, input.organisationId, member, "deals.act");
+      const may = await memberMay(tx, ctx, input.organisationId, member, "deals.act", "shared");
       if (!may.ok) return may;
       const link = await loadLink(tx, input.organisationId, input.linkId, true);
       if (link === null) return err({ code: "NOT_FOUND" });
       if (link.disabled) return err({ code: "LINK_DISABLED" });
       const terms = checked(ctx, input.terms);
       if (!terms.ok) return terms;
-      if (linkFingerprint(input.terms) === link.fingerprint) return ok(linkView(link));
+      // The same terms change nothing, unless today's rules give the organisation a different amount than it accepted:
+      // then the same terms again are its confirmation of the new amount, as a new version (review of #118).
+      if (linkFingerprint(input.terms) === link.fingerprint && link.seller_receives === terms.value.sellerReceives.amount) return ok(linkView(link));
       const version = link.version + 1;
-      await addVersion(tx, ctx, link.id, input.organisationId, version, input.terms, member.userId);
+      await addVersion(tx, ctx, link.id, input.organisationId, version, input.terms, terms.value, member.userId);
       await tx.query(`UPDATE app.payment_links SET version = $2, updated_at = ${TS(3)} WHERE id = $1`, [link.id, version, ctx.now()]);
       return ok(linkView((await loadLink(tx, input.organisationId, link.id, false)) as LinkRow));
     }),
@@ -218,7 +232,7 @@ export function disableLink(
   };
   return transactFor(ctx.pool, input.organisationId, (tx) =>
     idempotent(tx, id, async (): Promise<Result<LinkView, LinkError>> => {
-      const may = await memberMay(tx, ctx, input.organisationId, member, "deals.act");
+      const may = await memberMay(tx, ctx, input.organisationId, member, "deals.act", "shared");
       if (!may.ok) return may;
       const link = await loadLink(tx, input.organisationId, input.linkId, true);
       if (link === null) return err({ code: "NOT_FOUND" });
@@ -238,7 +252,7 @@ export function disableLink(
 export async function listLinks(ctx: LinkContext, member: Member, organisationId: string): Promise<Result<{ readonly links: readonly LinkView[] }, LinkError>> {
   if (!UUID.test(organisationId)) return err({ code: "NOT_FOUND" });
   return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<{ readonly links: readonly LinkView[] }, LinkError>> => {
-    const may = await memberMay(tx, ctx, organisationId, member, "org.read");
+    const may = await memberMay(tx, ctx, organisationId, member, "org.read", "shared");
     if (!may.ok) return may;
     const found = await tx.query(
       `SELECT ${LINK_COLUMNS} FROM app.payment_links l JOIN app.payment_link_versions v ON v.link_id = l.id AND v.version = l.version
@@ -253,11 +267,21 @@ export async function listLinks(ctx: LinkContext, member: Member, organisationId
 export async function publicLink(ctx: LinkContext, code: string): Promise<Result<PublicLinkView, { readonly code: "NOT_FOUND" } | LinkError>> {
   if (!LINK_CODE.test(code)) return err({ code: "NOT_FOUND" });
   const found = await ctx.pool.query(
-    `SELECT organisation_name, version, terms, fingerprint, ${MS("ends_at")} AS ends_at, disabled, sold_out FROM app.payment_link_public($1, $2)`,
+    `SELECT organisation_name, version, terms, fingerprint, ${MS("ends_at")} AS ends_at, disabled, sold_out, seller_receives::text AS seller_receives
+       FROM app.payment_link_public($1, $2)`,
     [code, ctx.mode],
   );
   const row = found.rows[0] as
-    | { organisation_name: string; version: number; terms: LinkTerms & Json; fingerprint: string; ends_at: string | null; disabled: boolean; sold_out: boolean }
+    | {
+        organisation_name: string;
+        version: number;
+        terms: LinkTerms & Json;
+        fingerprint: string;
+        ends_at: string | null;
+        disabled: boolean;
+        sold_out: boolean;
+        seller_receives: string | null;
+      }
     | undefined;
   if (row === undefined) return err({ code: "NOT_FOUND" });
   const endsAt = row.ends_at === null ? null : Number(row.ends_at);
@@ -275,6 +299,19 @@ export async function publicLink(ctx: LinkContext, code: string): Promise<Result
     fingerprint: row.fingerprint,
     quote: quoteView(quoted.value),
     endsAt,
-    unavailable: row.disabled ? "disabled" : endsAt !== null && endsAt <= ctx.now() ? "ended" : row.sold_out ? "sold_out" : null,
+    unavailable: row.disabled
+      ? "disabled"
+      : endsAt !== null && endsAt <= ctx.now()
+        ? "ended"
+        : row.sold_out
+          ? "sold_out"
+          : receivesAsAccepted(row.seller_receives, quoted.value.sellerReceives.amount)
+            ? null
+            : "paused",
   });
+}
+
+/** Whether a deal made now gives the organisation at least what it accepted with the link's version (none recorded: no). */
+export function receivesAsAccepted(accepted: string | null, now: bigint): boolean {
+  return accepted !== null && now >= BigInt(accepted);
 }

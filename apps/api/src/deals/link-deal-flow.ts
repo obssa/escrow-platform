@@ -15,7 +15,7 @@ import {
   transition,
   unwrap,
 } from "@escrow/domain";
-import { LINK_CODE } from "../organisations/payment-links.js";
+import { LINK_CODE, receivesAsAccepted } from "../organisations/payment-links.js";
 import { transactFor } from "../platform/db.js";
 import { type Answer, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import {
@@ -25,6 +25,7 @@ import {
   type DealError,
   type DealView,
   isMember,
+  MS,
   mustLoad,
   OVER_DAILY_CAP,
   openHolding,
@@ -49,7 +50,10 @@ import { dealTermsFromLink, fingerprint, type LinkTerms } from "./terms.js";
 
 export type LinkDealError =
   | DealError
-  | { readonly code: "LINK_UNAVAILABLE"; readonly reason: "disabled" | "ended" | "sold_out" }
+  /** Paused: under today's rules the organisation would receive less than it accepted; someone in it must confirm again. */
+  | { readonly code: "LINK_UNAVAILABLE"; readonly reason: "disabled" | "ended" | "sold_out" | "paused" }
+  /** This buyer already has a deal from this link that is not paid yet: that one is paid or cancelled first. */
+  | { readonly code: "UNPAID_DEAL_OPEN"; readonly dealId: string }
   /** What the buyer would pay is not what they were shown (the rules changed since): they must read it again. */
   | { readonly code: "QUOTE_CHANGED" };
 
@@ -95,7 +99,17 @@ export async function buyFromLink(
       if (link === undefined) return err({ code: "NOT_FOUND" });
       if (link.disabled) return err({ code: "LINK_UNAVAILABLE", reason: "disabled" });
       if (link.ends_at !== null && Number(link.ends_at) <= now) return err({ code: "LINK_UNAVAILABLE", reason: "ended" });
-      if (link.max_deals !== null && link.deals_made >= link.max_deals) return err({ code: "LINK_UNAVAILABLE", reason: "sold_out" });
+      // Its places are taken by its deals still going: one cancelled or expired gives its place back (review of #118).
+      // Counted under the link's row lock, which every deal made from it takes first.
+      const going = await tx.query(
+        `SELECT count(*)::int AS taken, (array_agg(id ORDER BY id) FILTER (WHERE buyer_id = $2 AND state = 'AGREED'))[1] AS unpaid
+           FROM app.deals WHERE payment_link_id = $1 AND state NOT IN ('CANCELLED', 'EXPIRED')`,
+        [link.id, actor.userId],
+      );
+      const { taken, unpaid } = going.rows[0] as { taken: number; unpaid: string | null };
+      // One unpaid deal per buyer per link, so nobody holds its places without paying.
+      if (unpaid !== null) return err({ code: "UNPAID_DEAL_OPEN", dealId: unpaid });
+      if (link.max_deals !== null && taken >= link.max_deals) return err({ code: "LINK_UNAVAILABLE", reason: "sold_out" });
       if (input.version !== link.version) return err({ code: "TERMS_CHANGED", version: link.version });
       if (input.confirmed.some((point) => !(KEY_POINTS as readonly string[]).includes(point))) return err({ code: "UNKNOWN_KEY_POINT" });
       const missing = KEY_POINTS.filter((point) => !input.confirmed.includes(point));
@@ -105,8 +119,13 @@ export async function buyFromLink(
       // An organisation never deals with its own members: that would be one side on both.
       if (buyerId === organisationId || (await isMember(tx, organisationId, buyerId))) return err({ code: "SAME_PARTY" });
 
-      const versionRow = await tx.query("SELECT terms, made_by FROM app.payment_link_versions WHERE link_id = $1 AND version = $2", [link.id, link.version]);
-      const { terms: linkTerms, made_by: madeBy } = versionRow.rows[0] as { terms: LinkTerms; made_by: string };
+      const versionRow = await tx.query(
+        `SELECT terms, fingerprint, made_by, ${MS("made_at")} AS made_at, seller_receives::text AS seller_receives
+           FROM app.payment_link_versions WHERE link_id = $1 AND version = $2`,
+        [link.id, link.version],
+      );
+      const accepted = versionRow.rows[0] as { terms: LinkTerms; fingerprint: string; made_by: string; made_at: string; seller_receives: string | null };
+      const { terms: linkTerms, made_by: madeBy } = accepted;
       const terms = dealTermsFromLink(linkTerms, now);
 
       const rules = ruleSetAt(ctx.ruleSets, now, ctx.mode);
@@ -115,6 +134,8 @@ export async function buyFromLink(
       if (!assessed.ok) return assessed;
       const buyerPays = assessed.value.quote.buyerPays;
       if (input.buyerPays.currency !== buyerPays.currency || input.buyerPays.amount !== buyerPays.amount.toString()) return err({ code: "QUOTE_CHANGED" });
+      // The organisation accepted what it would receive when the version was made; never less (review of #118).
+      if (!receivesAsAccepted(accepted.seller_receives, assessed.value.quote.sellerReceives.amount)) return err({ code: "LINK_UNAVAILABLE", reason: "paused" });
 
       // The seller's acceptance is the link's; the buyer confirms every key point and accepts.
       let agreement = unwrap(propose("seller", fingerprint(terms)));
@@ -152,9 +173,10 @@ export async function buyFromLink(
       const deal = { id: dealId, agreement };
 
       await storeVersion(tx, dealId, agreement, terms, assessed.value, "seller", "", now);
-      // The organisation's acceptance, by the member who made this version of the link.
+      // The organisation's acceptance: the link version's, by the member who made it, when they made it, of the link's
+      // own terms (its fingerprint), not of this deal's dates (review of #118).
       const seller: Actor = { userId: madeBy, organisation: { id: organisationId, permission: "deals.act" } };
-      await recordEvidence(tx, ctx, deal, "seller", seller, "proposed", null);
+      await recordEvidence(tx, ctx, deal, "seller", seller, "accepted_link", null, { at: Number(accepted.made_at), fingerprint: accepted.fingerprint });
       for (const point of KEY_POINTS) await recordEvidence(tx, ctx, deal, "buyer", actor, "confirmed_point", point);
       await recordEvidence(tx, ctx, deal, "buyer", actor, "accepted", null);
       await recordEvent(tx, ctx, dealId, "send", "DRAFT", proposed, "seller", madeBy);

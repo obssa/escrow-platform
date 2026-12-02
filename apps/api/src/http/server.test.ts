@@ -1238,8 +1238,12 @@ describe("payment links over HTTP (R3 step 4)", () => {
     expect((await call("POST", `/v1/links/${code}/deals`, { user: owner, headers: { "x-escrow-organisation": org }, key: key(), body })).body.code).toBe(
       "NOT_FOR_ORGANISATIONS",
     );
-    const bought = await call("POST", `/v1/links/${code}/deals`, { user: kit.person(), key: key(), body });
+    const buyer = kit.person();
+    const bought = await call("POST", `/v1/links/${code}/deals`, { user: buyer, key: key(), body });
     expect([bought.status, bought.body.state, bought.body.sellerId]).toEqual([201, "AGREED", org]);
+    // A second deal by the same buyer, before paying the first, is refused, naming the first.
+    const twice = await call("POST", `/v1/links/${code}/deals`, { user: buyer, key: key(), body });
+    expect([twice.status, twice.body.code, twice.body.dealId]).toEqual([409, "UNPAID_DEAL_OPEN", bought.body.id]);
 
     expect((await call("GET", `/v1/orgs/${org}/links`, { user: owner })).body.links[0]).toMatchObject({ code, dealsMade: 1, maxDeals: 5 });
     const off = await call("POST", `/v1/orgs/${org}/links/${made.body.id}/disable`, { user: owner, key: key() });

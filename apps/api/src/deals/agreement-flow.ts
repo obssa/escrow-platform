@@ -456,14 +456,27 @@ export async function recordEvidence(
   deal: { readonly id: string; readonly agreement: Agreement },
   side: Side,
   actor: Actor,
-  action: "proposed" | "confirmed_point" | "accepted",
+  action: "proposed" | "confirmed_point" | "accepted" | "accepted_link",
   point: KeyPoint | null,
+  /** For a link's acceptance: when the version was made, and the fingerprint of the link's terms then accepted. */
+  accepted?: { readonly at: number; readonly fingerprint: string },
 ): Promise<void> {
   const level = (await ctx.parties.levelOf(actor.userId)) ?? "L0";
   await tx.query(
     `INSERT INTO app.agreement_evidence (deal_id, version, fingerprint, side, user_id, level, action, point, at, organisation_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, ${TS(9)}, $10)`,
-    [deal.id, deal.agreement.version, deal.agreement.fingerprint, side, actor.userId, level, action, point, ctx.now(), actor.organisation?.id ?? null],
+    [
+      deal.id,
+      deal.agreement.version,
+      accepted?.fingerprint ?? deal.agreement.fingerprint,
+      side,
+      actor.userId,
+      level,
+      action,
+      point,
+      accepted?.at ?? ctx.now(),
+      actor.organisation?.id ?? null,
+    ],
   );
 }
 

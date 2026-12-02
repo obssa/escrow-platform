@@ -65,8 +65,9 @@ export async function roleIn(tx: Queryable, organisationId: string, memberId: st
  * Member changes to one organisation go one at a time, so the owner count is always right. An advisory lock, as for
  * phone numbers and limits: the service may not update an organisation's row, so it may not lock it FOR UPDATE either.
  */
-async function lockOrganisation(tx: Queryable, ctx: OrgContext, organisationId: string): Promise<boolean> {
-  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`org:${organisationId}`]);
+async function lockOrganisation(tx: Queryable, ctx: OrgContext, organisationId: string, mode: "exclusive" | "shared" = "exclusive"): Promise<boolean> {
+  const lock = mode === "shared" ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
+  await tx.query(`SELECT ${lock}(hashtextextended($1, 0))`, [`org:${organisationId}`]);
   const found = await tx.query("SELECT 1 FROM app.organisations WHERE id = $1 AND mode = $2", [organisationId, ctx.mode]);
   return found.rows.length > 0;
 }
@@ -97,8 +98,13 @@ export async function memberMay(
   organisationId: string,
   member: Member,
   permission: OrgPermission,
+  /**
+   * Exclusive for a change of members, which go one at a time. Shared for anything else (links, reads): it still waits for
+   * a change of members, so the role read is current, without holding up the organisation's payouts (review of #118).
+   */
+  lock: "exclusive" | "shared" = "exclusive",
 ): Promise<Result<OrgRole, OrgError>> {
-  if (!(await lockOrganisation(tx, ctx, organisationId))) return err({ code: "NOT_FOUND" });
+  if (!(await lockOrganisation(tx, ctx, organisationId, lock))) return err({ code: "NOT_FOUND" });
   const role = await roleIn(tx, organisationId, member.userId);
   // Someone not in it learns nothing about it.
   if (role === null) return err({ code: "NOT_FOUND" });
