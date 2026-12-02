@@ -238,7 +238,7 @@ export default function PaymentLink() {
       </section>
 
       {acts && state !== "disabled" ? (
-        <details key={place} className="card fold">
+        <details key={`change-${place}`} className="card fold">
           <summary>{t.changeHeading}</summary>
           <p className="muted">{t.changeNote}</p>
           <Form method="post" aria-busy={busy}>
@@ -254,7 +254,7 @@ export default function PaymentLink() {
       ) : null}
 
       {acts && state !== "disabled" ? (
-        <details key={place} className="card fold">
+        <details key={`off-${place}`} className="card fold">
           <summary>{t.disableHeading}</summary>
           <p className="muted">{t.disableNote}</p>
           <Form method="post">
