@@ -11,4 +11,5 @@ export default [
   route("language", "routes/language.tsx"),
   route("deals/new", "routes/deals.new.tsx"),
   route("deals/:id", "routes/deal.tsx"),
+  route("l/:code", "routes/link.tsx"),
 ] satisfies RouteConfig;
