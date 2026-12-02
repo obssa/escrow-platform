@@ -14,14 +14,15 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@simplewebauthn/browser": "catalog:",
     "@escrow/domain": "workspace:*",
     "@react-router/node": "catalog:",
     "@react-router/serve": "catalog:",
+    "@simplewebauthn/browser": "catalog:",
+    "isbot": "5.2.3",
+    "qrcode-generator": "2.0.4",
     "react": "catalog:",
     "react-dom": "catalog:",
-    "react-router": "catalog:",
-    "isbot": "5.2.3"
+    "react-router": "catalog:"
   },
   "devDependencies": {
     "@react-router/dev": "catalog:",
@@ -31,6 +32,7 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitest/coverage-v8": "catalog:",
+    "jsqr": "1.4.0",
     "pg": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

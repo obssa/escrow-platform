@@ -25,6 +25,8 @@ export interface Problem {
   /** Wrong codes or PINs that may still be tried, and until when a PIN is locked. */
   readonly triesLeft?: number;
   readonly until?: number;
+  /** The buyer's own unpaid deal from a payment link, when they try to buy from it again. */
+  readonly dealId?: string;
 }
 
 export type ApiResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly problem: Problem };
