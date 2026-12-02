@@ -28,6 +28,21 @@ export async function providerHasIt(db: Pick<Queryable, "query">, reference: str
   await db.query(`UPDATE app.transfer_attempts SET provider_has_it_at = ${TS(2)} WHERE reference = $1 AND provider_has_it_at IS NULL`, [reference, now]);
 }
 
+/** Whether the attempt under this reference was made before `before` and the provider has never said it holds it. */
+export async function unknownSince(db: Pick<Queryable, "query">, reference: string, before: number): Promise<boolean> {
+  const found = await db.query(`SELECT 1 FROM app.transfer_attempts WHERE reference::text = $1 AND provider_has_it_at IS NULL AND created_at < ${TS(2)}`, [
+    reference,
+    before,
+  ]);
+  return found.rows.length === 1;
+}
+
+/** Whether the provider ever held the transfer made under this reference: then "never heard of it" cannot be true. */
+export async function providerHadIt(db: Pick<Queryable, "query">, reference: string): Promise<boolean> {
+  const found = await db.query("SELECT provider_has_it_at IS NOT NULL AS had FROM app.transfer_attempts WHERE reference::text = $1", [reference]);
+  return (found.rows[0] as { had: boolean } | undefined)?.had === true;
+}
+
 /**
  * The provider's own id for the transfer made under this reference: kept with the attempt, so a later attempt is never
  * asked about by an earlier one's id (review of #121). Set once.

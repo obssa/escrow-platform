@@ -154,7 +154,10 @@ describe("requeueing a payout", () => {
     }
     expect(failure(await requeue(payoutId, key(), answering(err({ code: "UNAVAILABLE" }))))).toEqual({ code: "PROVIDER_UNAVAILABLE" });
     expect(failure(await requeue(payoutId, key(), answering(ok({ ...status, amount: ETB(1n) }))))).toEqual({ code: "PROVIDER_ANSWER_MISMATCH" });
-    // A provider that has never heard of the old reference never made it.
+    // This provider once said it held the old transfer, so "never heard of it" now cannot be true: a person looks (review of #123).
+    expect(failure(await requeue(payoutId, key(), answering(err({ code: "NOT_FOUND" }))))).toEqual({ code: "PROVIDER_HAS_NO_RECORD" });
+    // One that never said it held it, and has never heard of it, never made it.
+    await db.owner.query("UPDATE app.transfer_attempts SET provider_has_it_at = NULL WHERE reference::text = $1", [payoutId]);
     expect(value(await requeue(payoutId, key(), answering(err({ code: "NOT_FOUND" })))).response.state).toBe("QUEUED");
   });
 
@@ -329,6 +332,13 @@ describe("requeueing a refund", () => {
     });
     expect(failure(await requeueIt(refundId, key(), shifting))).toEqual({ code: "CHANGED_MEANWHILE" });
     expect(failure(await requeueIt("nope"))).toEqual({ code: "NOT_FOUND" });
+
+    // The provider once said it holds this attempt; "never heard of it" now cannot be true, so it is not requeued (review of #123).
+    const current = (await one("SELECT coalesce(retry_reference, id)::text AS reference FROM app.refunds WHERE id = $1", [refundId])).reference as string;
+    await db.owner.query("UPDATE app.transfer_attempts SET provider_has_it_at = now() WHERE reference::text = $1", [current]);
+    const forgetting = context({ provider: providerLike({ verifyRefund: () => Promise.resolve(err({ code: "NOT_FOUND" })) }) });
+    expect(failure(await requeueIt(refundId, key(), forgetting))).toEqual({ code: "PROVIDER_HAS_NO_RECORD" });
+    await db.owner.query("UPDATE app.transfer_attempts SET provider_has_it_at = NULL WHERE reference::text = $1", [current]);
 
     // Never sent: requeued without asking the provider, under its own id.
     await db.owner.query("UPDATE app.refunds SET state = 'NEEDS_ATTENTION', attempt = 0, retry_reference = NULL WHERE id = $1", [refundId]);

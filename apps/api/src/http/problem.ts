@@ -121,6 +121,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   LINK_DISABLED: [409, "This payment link is switched off and cannot be changed"],
   LINK_UNAVAILABLE: [409, "This payment link is not taking new deals"],
   QUOTE_CHANGED: [409, "What you would pay has changed since you read it. Read it again first"],
+  LINK_TERMS_FIXED: [409, "A deal made from a payment link keeps the link's terms. If they do not suit you, cancel it before paying"],
   UNPAID_DEAL_OPEN: [409, "You already have a deal from this link that is not paid yet. Pay or cancel that one first"],
   UNKNOWN_PARTY: [422, "The other party could not be found"],
   OVER_LIMITS: [422, "The deal is over a limit"],

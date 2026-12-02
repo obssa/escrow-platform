@@ -140,6 +140,8 @@ export type DealError =
   | { readonly code: "UNKNOWN_KEY_POINT" }
   /** The terms changed after the person read them. They must read the new version first. */
   | { readonly code: "TERMS_CHANGED"; readonly version: number }
+  /** A deal made from a payment link keeps the link's terms, which its organisation fixed (review of #122). */
+  | { readonly code: "LINK_TERMS_FIXED" }
   | AgreementError;
 
 /** An amount as it travels in JSON: whole santim as a string. */
@@ -269,6 +271,8 @@ export interface DealRow {
   readonly funding_deadline: string | null;
   readonly inspection_ends_at: string | null;
   readonly category: string;
+  /** The payment link the deal was made from, if any: its terms are the link's. */
+  readonly payment_link_id: string | null;
 }
 
 export async function loadDeal(tx: Queryable, ctx: Context, dealId: string, lock: boolean): Promise<DealRow | null> {
@@ -276,7 +280,7 @@ export async function loadDeal(tx: Queryable, ctx: Context, dealId: string, lock
   const result = await tx.query(
     `SELECT id, mode, state, buyer_id, seller_id, rule_set_version, terms_version, agreement,
             ${MS("acceptance_deadline")} AS acceptance_deadline, ${MS("funding_deadline")} AS funding_deadline,
-            ${MS("inspection_ends_at")} AS inspection_ends_at, category
+            ${MS("inspection_ends_at")} AS inspection_ends_at, category, payment_link_id
      FROM app.deals WHERE id = $1 AND mode = $2 ${lock ? "FOR UPDATE" : ""}`,
     [dealId, ctx.mode],
   );
@@ -839,6 +843,9 @@ export function requestTermsChange(
       if (!found.ok) return found;
       const { deal, side } = found.value;
       const now = ctx.now();
+      // The link's terms are the organisation's, the same for every buyer; a change would also take the deal back to
+      // proposed, out of reach of the one-unpaid-deal rule (review of #122). Not suited: cancel before paying.
+      if (deal.payment_link_id !== null) return err({ code: "LINK_TERMS_FIXED" });
       if (deal.state !== "PROPOSED" && deal.state !== "AGREED") return err({ code: "WRONG_STATE", state: deal.state });
       if (deal.state === "PROPOSED" && now > Number(deal.acceptance_deadline)) return err({ code: "ACCEPTANCE_WINDOW_CLOSED" });
       if (deal.state === "AGREED" && deal.funding_deadline !== null && now > Number(deal.funding_deadline)) return err({ code: "FUNDING_WINDOW_CLOSED" });
@@ -946,6 +953,11 @@ export type AgreementRecord = {
     readonly at: number;
   }[];
   readonly events: readonly { readonly event: string; readonly from: DealState; readonly to: DealState; readonly actor: string; readonly at: number }[];
+  /**
+   * For a deal made from a payment link: the link version the organisation accepted, by whom and when. Its fingerprint
+   * is the one on the seller's `accepted_link` evidence, of the link's own terms (review of #122).
+   */
+  readonly link: { readonly linkId: string; readonly version: number; readonly fingerprint: string; readonly madeBy: string; readonly at: number } | null;
 };
 
 /**
@@ -969,5 +981,29 @@ export async function getAgreementRecord(ctx: Context, dealId: string): Promise<
     [dealId],
   );
   const timed = <T>(rows: readonly unknown[]): T[] => rows.map((row) => ({ ...(row as object), at: Number((row as { at: string }).at) }) as T);
-  return ok({ dealId, versions: timed(versions.rows), evidence: timed(evidence.rows), events: timed(events.rows) });
+  // Link versions are the organisation's rows, kept apart by row-level security: read for staff across organisations.
+  const link =
+    deal.payment_link_id === null
+      ? []
+      : unwrap(
+          await transactFor(ctx.pool, "*", async (tx) =>
+            ok(
+              (
+                await tx.query(
+                  `SELECT v.link_id AS "linkId", v.version, v.fingerprint, v.made_by AS "madeBy", ${MS("v.made_at")} AS at
+                     FROM app.deals d JOIN app.payment_link_versions v ON v.link_id = d.payment_link_id AND v.version = d.payment_link_version
+                    WHERE d.id = $1`,
+                  [dealId],
+                )
+              ).rows,
+            ),
+          ),
+        );
+  return ok({
+    dealId,
+    versions: timed(versions.rows),
+    evidence: timed(evidence.rows),
+    events: timed(events.rows),
+    link: timed<NonNullable<AgreementRecord["link"]>>(link)[0] ?? null,
+  });
 }

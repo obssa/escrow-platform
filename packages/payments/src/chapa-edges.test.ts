@@ -108,7 +108,8 @@ describe("answers the adapter cannot be sure of", () => {
       [200, { status: "success", data: { currency: "ETB", available_balance: 5 } }],
       [401, { status: "failed" }],
     ]);
-    expect(await provider.verifyTransfer("p")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    // Chapa's words for an unknown transfer are not documented: unknown until the probe shows them (review of #123).
+    expect(await provider.verifyTransfer("p")).toEqual(UNAVAILABLE);
     expect(await provider.verifyTransfer("p")).toEqual({ ok: false, error: { code: "REJECTED", reason: "CHAPA_401" } });
     expect(await provider.createTransfer({ reference: "p", amount: birr(1n), destination })).toEqual({
       ok: false,
@@ -139,7 +140,8 @@ describe("answers the adapter cannot be sure of", () => {
       ],
       { refundIdOf: () => Promise.resolve("MERC-1") },
     );
-    expect(await provider.verifyRefund("rf")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    // Chapa gave that id for our refund: "not found" about it contradicts that and is unknown (review of #123).
+    expect(await provider.verifyRefund("rf")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(await confirmTransfer(provider, "refund", { reference: "rf", amount: birr(100n) })).toEqual({ outcome: "mismatch", reason: "REFERENCE" });
   });
 
@@ -169,25 +171,36 @@ describe("answers the adapter cannot be sure of", () => {
 });
 
 describe("answers read after the fifty-ninth review (of #121)", () => {
-  it("takes a 404 as 'no such thing' only when Chapa says so; any other 404 is unknown", async () => {
+  it("takes a 404 as 'no such thing' only in Chapa's documented words, for a payment; anything else is unknown", async () => {
     const asked = async (answer: readonly [number, unknown], ask: (provider: ChapaProvider) => Promise<{ ok: boolean; error?: unknown }>) => {
       const { provider } = chapa([answer], { refundIdOf: () => Promise.resolve("MERC-1") });
       const found = await ask(provider);
       return found.ok ? "ok" : found.error;
     };
-    for (const ask of [
-      (p: ChapaProvider) => p.verifyTransfer("p"),
-      (p: ChapaProvider) => p.verifyRefund("rf"),
-      (p: ChapaProvider) => p.verifyCollection("r"),
-    ]) {
-      expect(await asked([404, { message: "Transaction not found", status: "failed" }], ask)).toEqual({ code: "NOT_FOUND" });
-      // A proxy's page, a changed route, an empty or cut-off body: nothing about the transfer.
-      for (const body of [null, "<html>Not Found</html>", { message: "Route missing" }]) expect(await asked([404, body], ask)).toEqual({ code: "UNAVAILABLE" });
+    const collection = (p: ChapaProvider) => p.verifyCollection("r");
+    for (const message of ["Transaction not found", "Invalid transaction or Transaction not found"])
+      expect(await asked([404, { message, status: "failed" }], collection)).toEqual({ code: "NOT_FOUND" });
+    for (const ask of [(p: ChapaProvider) => p.verifyTransfer("p"), (p: ChapaProvider) => p.verifyRefund("rf"), collection]) {
+      // A proxy's or framework's page ("Not Found"), a changed route, an empty or cut-off body, words not Chapa's: unknown.
+      for (const body of [
+        null,
+        "<html>Not Found</html>",
+        { message: "Route missing" },
+        { message: "Not Found" },
+        { message: "Not Found", statusCode: 404 },
+        { message: "Transaction not found" },
+      ])
+        expect(await asked([404, body], ask)).toEqual({ code: "UNAVAILABLE" });
     }
+    // A transfer or a refund is never "not found" until Chapa's words for it are known.
+    for (const ask of [(p: ChapaProvider) => p.verifyTransfer("p"), (p: ChapaProvider) => p.verifyRefund("rf")])
+      expect(await asked([404, { message: "Transaction not found", status: "failed" }], ask)).toEqual({ code: "UNAVAILABLE" });
   });
 
   it("reads a charge with more decimals rounded up to the santim, and never a malformed one", async () => {
     expect([chargeOf("3.7035"), chargeOf(3.7), chargeOf("3.70000"), chargeOf(null), chargeOf(undefined)]).toEqual([371n, 370n, 370n, 0n, 0n]);
+    // Worked out in floating point: many decimals, still read, rounded up (review of #123).
+    expect([chargeOf(10.01 * 0.03), chargeOf("0.300000000000000000000001")]).toEqual([31n, 31n]);
     for (const bad of ["1,000.00", "-1", "1e3", "x", Number.NaN]) expect(chargeOf(bad)).toBeNull();
     const { provider } = chapa([
       [200, { status: "success", data: { mode: "test", currency: "ETB", tx_ref: "r", status: "success", amount: "123.45", charge: "3.7035" } }],

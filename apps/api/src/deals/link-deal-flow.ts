@@ -102,7 +102,7 @@ export async function buyFromLink(
       // Its places are taken by its deals still going: one cancelled or expired gives its place back (review of #118).
       // Counted under the link's row lock, which every deal made from it takes first.
       const going = await tx.query(
-        `SELECT count(*)::int AS taken, (array_agg(id ORDER BY id) FILTER (WHERE buyer_id = $2 AND state = 'AGREED'))[1] AS unpaid
+        `SELECT count(*)::int AS taken, (array_agg(id ORDER BY id) FILTER (WHERE buyer_id = $2 AND state IN ('PROPOSED', 'AGREED')))[1] AS unpaid
            FROM app.deals WHERE payment_link_id = $1 AND state NOT IN ('CANCELLED', 'EXPIRED')`,
         [link.id, actor.userId],
       );
