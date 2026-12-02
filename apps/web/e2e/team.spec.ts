@@ -32,7 +32,10 @@ test("an owner invites a member, changes their role, and the member leaves", asy
   // Another, withdrawn: its link no longer works.
   await page.getByLabel("Their role").selectOption("viewer");
   await page.getByRole("button", { name: "Make the invitation" }).click();
+  // Read only once the new one is shown: until then the page still shows the first.
+  await expect(page.locator("[data-invite-made] h3")).toHaveText("Invitation made: Viewer");
   const withdrawn = ((await page.locator("[data-invite-address]").textContent()) ?? "").trim();
+  expect(withdrawn).not.toBe(address);
   await expect(page.locator("[data-invites] li")).toHaveCount(2);
   await page.locator("[data-invites] li").filter({ hasText: "Viewer" }).getByRole("button", { name: "Withdraw" }).click();
   await expect(page.locator("[data-done]")).toHaveText("Invitation withdrawn: its link no longer works.");
