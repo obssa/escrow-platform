@@ -261,7 +261,7 @@ describe("coming back from the checkout", () => {
         expiresAt: 5,
         ...(returnPath === undefined ? {} : { returnPath }),
       });
-      return (seen[0]?.body as { return_url?: string }).return_url;
+      return (seen[0]?.body as { return_url?: string } | undefined)?.return_url;
     };
     expect(await returned("/deals/0f8b2c1e-5d4a-4f3b-9c2d-1a2b3c4d5e6f")).toBe("https://app.example.et/deals/0f8b2c1e-5d4a-4f3b-9c2d-1a2b3c4d5e6f");
     for (const path of [undefined, "//evil.example", "https://evil.example", "/deals?x=1", "/a b", "deals/1"])
