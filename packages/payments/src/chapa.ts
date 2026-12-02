@@ -97,17 +97,27 @@ const messageOf = (body: Record<string, unknown> | null): string => (typeof body
  * route, a cut-off body) says nothing about the transfer and is "unknown" (review of #121).
  */
 const chapaNotFound = (answer: Answer, words: readonly string[]): boolean =>
-  answer.status === 404 && answer.body?.["status"] === "failed" && words.includes(messageOf(answer.body).trim());
+  (answer.status === 404 || answer.status === 400) && answer.body?.["status"] === "failed" && words.includes(messageOf(answer.body).trim());
 /**
  * Chapa's words for "no such thing", per kind, as documented (claims C3, C7). A framework's or gateway's own 404 ("Not
  * Found") is not Chapa's answer about our transfer and stays unknown (review of #123). Transfers' words are not
  * documented: until `pnpm chapa:probe` shows them, a transfer is never "not found", only unknown.
  */
-const COLLECTION_NOT_FOUND: readonly string[] = ["Transaction not found", "Invalid transaction or Transaction not found"];
+// "Invalid transaction reference" (HTTP 400) is what test mode really answers for a reference it never saw (the probe, 2 Dec 2026).
+const COLLECTION_NOT_FOUND: readonly string[] = ["Transaction not found", "Invalid transaction or Transaction not found", "Invalid transaction reference"];
 const TRANSFER_NOT_FOUND: readonly string[] = [];
 const dataOf = (body: Record<string, unknown> | null): Record<string, unknown> | null => {
   const data = body?.["data"];
   return data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+};
+/**
+ * A transfer's details. Test mode answers in a list (the probe, 2 Dec 2026: `data: [null]` for a reference it does not
+ * know), so a list of exactly one transfer is read as that transfer. An empty list, `[null]` or several are unknown:
+ * a transfer just made may not show yet, so none of them is "never heard of it" (claim C7).
+ */
+const transferDataOf = (body: Record<string, unknown> | null): Record<string, unknown> | null => {
+  const data = body?.["data"];
+  return Array.isArray(data) ? (data.length === 1 ? dataOf({ data: data[0] }) : null) : dataOf(body);
 };
 
 function collectionState(status: unknown): CollectionState | null {
@@ -239,6 +249,8 @@ export class ChapaProvider implements PaymentProvider {
         return ok({ reference, providerReference: reference, state: "pending", requested: zero, paid: zero, charge: zero });
       return err(chapaNotFound(called.value, COLLECTION_NOT_FOUND) ? { code: "NOT_FOUND" } : UNAVAILABLE);
     }
+    // Chapa's own words for a reference it never saw come with a 400, not a 404.
+    if (status === 400 && chapaNotFound(called.value, COLLECTION_NOT_FOUND)) return err({ code: "NOT_FOUND" });
     const data = dataOf(body);
     if (status !== 200 || body?.["status"] !== "success" || data === null)
       return err(status === 400 || status === 401 ? this.#refusal(status, body) : UNAVAILABLE);
@@ -363,7 +375,7 @@ export class ChapaProvider implements PaymentProvider {
   #transferStatus(answer: Answer, reference: string, ours: string, kind: "payout" | "refund"): Result<TransferStatus, ProviderError> {
     const { status, body } = answer;
     if (status === 404) return err(chapaNotFound(answer, TRANSFER_NOT_FOUND) ? { code: "NOT_FOUND" } : UNAVAILABLE);
-    const data = dataOf(body);
+    const data = transferDataOf(body);
     if (status !== 200 || body?.["status"] !== "success" || data === null)
       return err(status === 400 || status === 401 ? this.#refusal(status, body) : UNAVAILABLE);
     const state = transferState(data["status"], kind);
