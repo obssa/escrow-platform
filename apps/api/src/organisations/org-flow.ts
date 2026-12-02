@@ -46,9 +46,19 @@ export interface OrgView {
   readonly name: string;
   /** The reader's own role. */
   readonly role: OrgRole;
-  readonly members: readonly { readonly memberId: string; readonly role: OrgRole; readonly addedAt: number }[];
+  /**
+   * Its members. `label` is how the others recognise each one: an account's phone number with most of it hidden
+   * (09•• ••• 567, as the person sees their own), or a test-mode name. Never the whole number.
+   */
+  readonly members: readonly { readonly memberId: string; readonly label: string; readonly role: OrgRole; readonly addedAt: number }[];
   /** Open invitations: only for someone who may manage members. */
   readonly invites: readonly { readonly id: string; readonly role: OrgRole; readonly expiresAt: number }[];
+}
+
+/** A phone number as its owner recognises it, mostly hidden: +251911234567 is 09•• ••• 567. */
+export function phoneHint(phone: string): string {
+  const local = `0${phone.replace(/^\+251/, "")}`;
+  return `${local.slice(0, 2)}•• ••• ${local.slice(-3)}`;
 }
 
 /** The reader's role in the organisation, read in its own transaction; null when they are not a member. */
@@ -160,8 +170,10 @@ export async function organisationFor(ctx: OrgContext, member: Member, organisat
     const role = row === undefined ? null : await roleIn(tx, organisationId, member.userId);
     if (row === undefined || role === null) return err({ code: "NOT_FOUND" });
     const members = await tx.query(
-      `SELECT member_id, role, ${MS("added_at")} AS added_at FROM app.organisation_members WHERE organisation_id = $1 AND removed_at IS NULL ORDER BY added_at, id`,
-      [organisationId],
+      `SELECT m.member_id, m.role, ${MS("m.added_at")} AS added_at, a.phone FROM app.organisation_members m
+         LEFT JOIN app.accounts a ON a.id::text = m.member_id AND a.mode = $2
+        WHERE m.organisation_id = $1 AND m.removed_at IS NULL ORDER BY m.added_at, m.id`,
+      [organisationId, ctx.mode],
     );
     const invites = orgMay(role, "members.manage")
       ? await tx.query(
@@ -174,8 +186,9 @@ export async function organisationFor(ctx: OrgContext, member: Member, organisat
       id: organisationId,
       name: row.name,
       role,
-      members: (members.rows as { member_id: string; role: OrgRole; added_at: string }[]).map((m) => ({
+      members: (members.rows as { member_id: string; role: OrgRole; added_at: string; phone: string | null }[]).map((m) => ({
         memberId: m.member_id,
+        label: m.phone === null ? m.member_id : phoneHint(m.phone),
         role: m.role,
         addedAt: Number(m.added_at),
       })),

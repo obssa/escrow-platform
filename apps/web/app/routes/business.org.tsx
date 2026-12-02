@@ -35,6 +35,7 @@ export default function OrgSection() {
         </NavLink>
         <NavLink to={`/business/${org.id}/deals`}>{t.tabs.deals}</NavLink>
         <NavLink to={`/business/${org.id}/links`}>{t.tabs.links}</NavLink>
+        <NavLink to={`/business/${org.id}/team`}>{t.tabs.team}</NavLink>
       </nav>
       <Outlet context={{ org } satisfies OrgOutlet} />
     </main>
