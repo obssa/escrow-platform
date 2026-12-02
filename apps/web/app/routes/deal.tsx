@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { useEffect } from "react";
-import { data, Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
+import { data, Form, Link, type MetaArgs, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
 import { api } from "../lib/api.server.js";
 import { actingFor, type Membership } from "../lib/business.js";
 import {
@@ -91,6 +91,11 @@ interface Payment {
 type ActionResult = {
   readonly error?: string;
   readonly payment?: Payment;
+  /**
+   * The provider's own checkout page. Shown as a link, which the browser follows by itself with JavaScript on: a redirect
+   * answering the form would be blocked by this site's `form-action 'self'` without JavaScript (review of #124).
+   */
+  readonly checkout?: string;
   readonly paid?: boolean;
   /** The handover code, shown to the buyer once. Null when the same request was answered before (ask again). */
   readonly handoverCode?: string | null;
@@ -137,7 +142,7 @@ export async function action({ request, params }: { request: Request; params: { 
       if (!payment.ok) return { error: problemMessage(payment.problem.code, lang) };
       // A real provider's checkout (Chapa's test mode): the buyer pays there and comes back. The simulator's is paid here.
       const checkout = providerCheckout(payment.value.checkoutUrl);
-      return checkout === null ? { payment: payment.value } : redirect(checkout);
+      return checkout === null ? { payment: payment.value } : { checkout };
     }
     case "testPay": {
       const paid = await api<unknown>("POST", `/v1/test/payments/${encodeURIComponent(String(form.get("paymentId") ?? ""))}/pay`, { user: userId });
@@ -327,6 +332,11 @@ export default function DealPage() {
   const t = all.deal;
   const busy = navigation.state !== "idle";
   const chip = status(deal.state, lang);
+  // With JavaScript on, straight on to the provider's checkout; the link stays for a browser without it.
+  const checkout = result?.checkout;
+  useEffect(() => {
+    if (checkout !== undefined) window.location.assign(checkout);
+  }, [checkout]);
   const d = deal.terms.document;
   const q = deal.terms.quote;
   const buyer = deal.yourSide === "buyer";
@@ -442,7 +452,15 @@ export default function DealPage() {
 
       {/* The one main action for this side, at this stage. */}
       {deal.state === "AGREED" && buyer ? (
-        result?.payment && !waitingForPayment ? (
+        result?.checkout ? (
+          <section className="card" aria-labelledby="checkout-heading">
+            <h2 id="checkout-heading">{t.pay.toProviderHeading}</h2>
+            <p className="muted">{t.pay.providerNote}</p>
+            <a href={result.checkout} className="btn btn-primary btn-block" data-checkout rel="noreferrer">
+              {t.pay.toProvider}
+            </a>
+          </section>
+        ) : result?.payment && !waitingForPayment ? (
           <section className="card" aria-labelledby="pay-heading">
             <h2 id="pay-heading">{t.pay.heading(birr(result.payment.amount))}</h2>
             <p className="muted">{t.pay.testNote}</p>

@@ -28,11 +28,17 @@ export async function providerHasIt(db: Pick<Queryable, "query">, reference: str
   await db.query(`UPDATE app.transfer_attempts SET provider_has_it_at = ${TS(2)} WHERE reference = $1 AND provider_has_it_at IS NULL`, [reference, now]);
 }
 
-/** Whether the attempt under this reference was made before `before` and the provider has never said it holds it. */
-export async function unknownSince(db: Pick<Queryable, "query">, reference: string, before: number): Promise<boolean> {
-  const found = await db.query(`SELECT 1 FROM app.transfer_attempts WHERE reference::text = $1 AND provider_has_it_at IS NULL AND created_at < ${TS(2)}`, [
+/** How long a payout's or refund's outcome may stay unknown before a person is told. */
+export const UNKNOWN_FOR_A_PERSON_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Whether the attempt under this reference was made long enough ago that, still without a definite answer, a person must
+ * be told: whether or not the provider ever said it holds it (review of #127). Nothing is booked for it.
+ */
+export async function unknownTooLong(db: Pick<Queryable, "query">, reference: string, now: number): Promise<boolean> {
+  const found = await db.query(`SELECT 1 FROM app.transfer_attempts WHERE reference::text = $1 AND created_at < ${TS(2)}`, [
     reference,
-    before,
+    now - UNKNOWN_FOR_A_PERSON_MS,
   ]);
   return found.rows.length === 1;
 }

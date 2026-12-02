@@ -47,6 +47,7 @@ import {
   providerHadIt,
   providerHasIt,
   recordAttempt,
+  unknownTooLong,
   watchedAttempts,
 } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
@@ -444,6 +445,15 @@ async function markIfClear(tx: Queryable, mode: ReleaseContext["mode"], payout: 
   return null;
 }
 
+/**
+ * A payout whose outcome has been unknown for a day: a person is told, once, unless something else is already marked on
+ * it. Nothing is booked; the money stays in transit until the provider answers or a person settles it with them
+ * (review of #127).
+ */
+async function tellIfSilent(ctx: ReleaseContext, payout: PayoutRow): Promise<void> {
+  if (await unknownTooLong(ctx.pool, payout.reference, ctx.now())) await flagIfClear(ctx, payout, "PROVIDER_SILENT");
+}
+
 /** Marks a payout as needing a person, once, and queues the message that tells them. Call it inside a transaction. */
 async function needsAttention(tx: Queryable, mode: ReleaseContext["mode"], payout: PayoutRow, code: string): Promise<null> {
   const marked = await tx.query(
@@ -799,7 +809,8 @@ async function accountChanged(ctx: ReleaseContext, payout: PayoutRow, reason: "D
     outcome: "retry",
     error: NO_ANSWER.error,
   });
-  const neverMade = known.outcome === "failed" || (known.outcome === "retry" && known.error.code === "NOT_FOUND");
+  const neverMade =
+    known.outcome === "failed" || (known.outcome === "retry" && known.error.code === "NOT_FOUND" && !(await providerHadIt(ctx.pool, payout.reference)));
   // Booked under the reason that was found: an account with no fingerprint kept is never reported as a changed one
   // (review of #86). A key no longer held shows as unknown, never as changed: each fingerprint names its key (#97).
   return neverMade && (await failPayout(ctx, payout, reason, null, true)) ? "refused" : "held";
@@ -852,7 +863,8 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
         error: NO_ANSWER.error,
       },
     );
-    const neverMade = known.outcome === "failed" || (known.outcome === "retry" && known.error.code === "NOT_FOUND");
+    const neverMade =
+      known.outcome === "failed" || (known.outcome === "retry" && known.error.code === "NOT_FOUND" && !(await providerHadIt(ctx.pool, payout.reference)));
     return neverMade && (await failPayout(ctx, payout, "NO_DESTINATION", null, true)) ? "no_destination" : "held";
   }
 
@@ -930,7 +942,10 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
   const expected = { reference: payout.reference, amount: birrAmount(payout.amount) };
   const transfer = await bounded(ctx.provider.createTransfer({ ...expected, destination }), PROVIDER_CALL_MS, NO_ANSWER);
   // No answer, or cut off: the provider may still make this request, so it stays recorded as unanswered.
-  if (!transfer.ok && transfer.error.code === "UNAVAILABLE") return "retry";
+  if (!transfer.ok && transfer.error.code === "UNAVAILABLE") {
+    await tellIfSilent(ctx, payout);
+    return "retry";
+  }
   await requestAnswered(ctx.pool, "payouts", payout.id, sender, started);
   if (!transfer.ok) {
     // A refusal can mean the provider already has a transfer under this reference (an earlier send whose
@@ -940,7 +955,11 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
       await providerHasIt(ctx.pool, payout.reference, ctx.now());
       return "submitted";
     }
-    if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") return "retry";
+    // Refused, and the provider cannot say whether it has it: asked again, and after a day a person is told (review of #127).
+    if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") {
+      await tellIfSilent(ctx, payout);
+      return "retry";
+    }
     if (known.outcome === "mismatch") {
       await flagPayout(ctx, payout, `${known.reason}_MISMATCH`);
       return "refused";
@@ -990,7 +1009,12 @@ export async function settlePayout(ctx: ReleaseContext, payoutId: string): Promi
     return "not_yet";
   }
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
-  if (outcome.outcome === "retry") return outcome.error.code === "NOT_FOUND" ? "not_yet" : "retry";
+  if (outcome.outcome === "retry" && outcome.error.code === "NOT_FOUND") return "not_yet";
+  if (outcome.outcome === "retry") {
+    // Unknown: asked again; after a day a person is told (review of #127).
+    await tellIfSilent(ctx, payout);
+    return "retry";
+  }
   if (outcome.outcome === "mismatch") {
     // An odd answer about an attempt that has been replaced since may mean it was made: hold it. Otherwise a person is told.
     return unwrap(

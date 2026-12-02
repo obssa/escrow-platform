@@ -269,6 +269,47 @@ describe("paying the seller", () => {
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
 
+  it("unknown for a day, though the provider held it: a person is told once, without writing over another mark (review of #127)", async () => {
+    const { deal, holdingId, payoutId } = await released();
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    const silent = context({ provider: provider({ verifyTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" })) }) });
+    expect(await settlePayout(silent, payoutId)).toBe("retry");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: null });
+
+    await db.owner.query("UPDATE app.transfer_attempts SET created_at = created_at - interval '25 hours' WHERE reference::text = $1", [payoutId]);
+    await db.app.query("UPDATE app.payouts SET attention = 'AMOUNT_MISMATCH' WHERE id = $1", [payoutId]);
+    expect(await settlePayout(silent, payoutId)).toBe("retry");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "AMOUNT_MISMATCH" });
+    await db.app.query("UPDATE app.payouts SET attention = NULL WHERE id = $1", [payoutId]);
+    const before = await messages("payout.attention", deal.id);
+    expect(await settlePayout(silent, payoutId)).toBe("retry");
+    expect(await settlePayout(silent, payoutId)).toBe("retry");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "PROVIDER_SILENT" });
+    expect(await messages("payout.attention", deal.id)).toBe(before + 1);
+    // Nothing booked: the money is still on its way.
+    expect(await balanceOf(db.app, accounts.payoutInTransit(payoutId))).toBe(97_700n);
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("refused, and the provider cannot say whether it has it, for a day: a person is told; nothing is booked (review of #127)", async () => {
+    const { holdingId, payoutId } = await released();
+    const unsure = context({
+      provider: provider({
+        createTransfer: () => Promise.resolve(err({ code: "REJECTED", reason: "x" })),
+        verifyTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" })),
+      }),
+    });
+    expect(await sendPayout(unsure, payoutId)).toBe("retry");
+    expect((await payoutRow(payoutId)).attention).toBeNull();
+    await db.owner.query("UPDATE app.transfer_attempts SET created_at = created_at - interval '25 hours' WHERE reference::text = $1", [payoutId]);
+    expect(await sendPayout(unsure, payoutId)).toBe("retry");
+    expect(await payoutRow(payoutId)).toMatchObject({ attention: "PROVIDER_SILENT" });
+    expect((await payoutRow(payoutId)).state).not.toBe("NEEDS_ATTENTION");
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
   it("when the bank refuses the transfer later, the same happens", async () => {
     const { deal, buyer, holdingId, payoutId } = await released();
     sim.faults.transfers = "fail";
@@ -761,6 +802,18 @@ describe("review of #84: a changed account never leaves a payout stuck", () => {
     expect(await sendPayout(context(), payoutId)).toBe("held");
     expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED", attention: "DESTINATION_CHANGED" });
     expect(["confirmed", "not_yet"]).toContain(await settlePayout(context(), payoutId));
+  });
+
+  it("stays sent when the provider, which held the first request, now says it never heard of it (review of #127)", async () => {
+    const { payoutId, seller } = await released();
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    await db.app.query("UPDATE app.payouts SET provider_reference = NULL WHERE id = $1", [payoutId]);
+    kit.destinations.set(seller, { kind: "bank", institution: "cbe", accountNumber: "5555556", accountName: "Changed" });
+    clock.now += HOUR;
+    const forgetting = context({ provider: provider({ verifyTransfer: () => Promise.resolve(err({ code: "NOT_FOUND" })) }) });
+    expect(await sendPayout(forgetting, payoutId)).toBe("held");
+    expect(await payoutRow(payoutId)).toMatchObject({ state: "SUBMITTED" });
+    expect((await checkLedger(db.app)).ok).toBe(true);
   });
 
   it("never writes a changed account over another reason already marked", async () => {
