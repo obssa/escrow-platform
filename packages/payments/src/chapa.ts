@@ -42,6 +42,8 @@ export interface ChapaOptions {
   readonly callbackUrl?: string | undefined;
   /** Chapa's id of a refund (its `ref_id`), from our reference: refunds are verified by Chapa's id, not ours. */
   readonly refundIdOf?: ((reference: string) => Promise<string | null>) | undefined;
+  /** Hosts a checkout address may be on (claim C2). */
+  readonly checkoutHosts?: readonly string[];
   readonly baseUrl?: string;
   readonly timeoutMs?: number;
   readonly fetch?: typeof fetch;
@@ -61,6 +63,21 @@ export function santimOf(value: unknown): bigint | null {
   return BigInt(found[1] as string) * 100n + BigInt((found[2] ?? "").padEnd(2, "0"));
 }
 
+/**
+ * Chapa's charge, a percentage, may come with more than two decimals (3% of 123.45 is 3.7035). Rounded up to the santim:
+ * counting a charge as larger than it was shows less money with the provider, which errs towards pausing payouts, never
+ * towards hiding a shortfall. Its real form is claim C14, to be confirmed by `pnpm chapa:probe`.
+ */
+export function chargeOf(value: unknown): bigint | null {
+  if (value === null || value === undefined) return 0n;
+  const text = typeof value === "number" ? (Number.isFinite(value) ? String(value) : "") : typeof value === "string" ? value.trim() : "";
+  const found = /^(\d{1,13})(?:\.(\d{1,8}))?$/.exec(text);
+  if (found === null) return null;
+  const decimals = found[2] ?? "";
+  const santim = BigInt(found[1] as string) * 100n + BigInt(decimals.slice(0, 2).padEnd(2, "0"));
+  return /[1-9]/.test(decimals.slice(2)) ? santim + 1n : santim;
+}
+
 /** Whole santim as birr with two decimals, as Chapa takes amounts. */
 export function birrOf(amount: Money): string {
   const santim = amount.amount;
@@ -74,6 +91,11 @@ const etb = (santim: bigint): Money | null => {
 
 const text = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
 const messageOf = (body: Record<string, unknown> | null): string => (typeof body?.["message"] === "string" ? (body["message"] as string) : "");
+/**
+ * A 404 that is Chapa saying it has no such thing: a JSON answer in its words. Any other 404 (a proxy's page, a changed
+ * route, a cut-off body) says nothing about the transfer and is "unknown" (review of #121).
+ */
+const chapaNotFound = (answer: Answer): boolean => answer.status === 404 && /not found/i.test(messageOf(answer.body));
 const dataOf = (body: Record<string, unknown> | null): Record<string, unknown> | null => {
   const data = body?.["data"];
   return data !== null && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
@@ -95,10 +117,20 @@ function collectionState(status: unknown): CollectionState | null {
   }
 }
 
-function transferState(status: unknown): TransferState | null {
-  switch (typeof status === "string" ? status.toLowerCase() : "") {
+/**
+ * A payout's status, or a refund's: their words differ, and one never stands for the other ("refunded" on a payout
+ * would be money come back, not money paid out; review of #121). Any other word is unknown.
+ */
+function transferState(status: unknown, kind: "payout" | "refund"): TransferState | null {
+  const word = typeof status === "string" ? status.toLowerCase() : "";
+  if (kind === "refund") {
+    if (word === "refunded") return "succeeded";
+    if (word === "initiated" || word === "processing" || word === "pending") return "pending";
+    if (word === "reversed" || word === "failed") return "failed";
+    return null;
+  }
+  switch (word) {
     case "success":
-    case "refunded":
       return "succeeded";
     case "pending":
     case "queued":
@@ -114,6 +146,9 @@ function transferState(status: unknown): TransferState | null {
       return null;
   }
 }
+
+/** Whether a verify answer's own reference, when it gives one, is ours. A state about another reference is not ours to act on. */
+const aboutOurs = (given: string | null, reference: string): boolean => given === null || given === reference;
 
 export class ChapaProvider implements PaymentProvider {
   readonly code = "chapa";
@@ -165,10 +200,20 @@ export class ChapaProvider implements PaymentProvider {
     if (!called.ok) return called;
     const { status, body } = called.value;
     const checkoutUrl = text(dataOf(body)?.["checkout_url"]);
-    if (status === 200 && body?.["status"] === "success" && checkoutUrl?.startsWith("https://") === true) {
+    if (status === 200 && body?.["status"] === "success" && checkoutUrl !== null && this.#onCheckoutHost(checkoutUrl)) {
       return ok({ reference: input.reference, providerReference: input.reference, checkoutUrl, expiresAt: input.expiresAt });
     }
     return err(this.#refusal(status, body));
+  }
+
+  /** A checkout address only on Chapa's own checkout host, over https (review of #121). */
+  #onCheckoutHost(address: string): boolean {
+    try {
+      const url = new URL(address);
+      return url.protocol === "https:" && (this.#options.checkoutHosts ?? ["checkout.chapa.co"]).includes(url.hostname);
+    } catch {
+      return false;
+    }
   }
 
   async verifyCollection(reference: string): Promise<Result<CollectionStatus, ProviderError>> {
@@ -180,15 +225,18 @@ export class ChapaProvider implements PaymentProvider {
       // Started but not paid yet is not "unknown".
       if (/not paid yet/i.test(messageOf(body)))
         return ok({ reference, providerReference: reference, state: "pending", requested: zero, paid: zero, charge: zero });
-      return err({ code: "NOT_FOUND" });
+      return err(chapaNotFound(called.value) ? { code: "NOT_FOUND" } : UNAVAILABLE);
     }
     const data = dataOf(body);
     if (status !== 200 || body?.["status"] !== "success" || data === null)
       return err(status === 400 || status === 401 ? this.#refusal(status, body) : UNAVAILABLE);
     const state = collectionState(data["status"]);
     if (state === null || data["mode"] !== "test" || data["currency"] !== "ETB") return err(UNAVAILABLE);
+    // A pending or failed answer about another reference is not acted on; a success is passed on for confirm.ts to
+    // find the mismatch and send to a person (review of #121).
+    if (state !== "succeeded" && !aboutOurs(text(data["tx_ref"]), reference)) return err(UNAVAILABLE);
     const amount = santimOf(data["amount"]);
-    const charge = data["charge"] === null || data["charge"] === undefined ? 0n : santimOf(data["charge"]);
+    const charge = chargeOf(data["charge"]);
     if (amount === null || charge === null) return err(UNAVAILABLE);
     const requested = etb(amount);
     const kept = etb(charge);
@@ -233,8 +281,8 @@ export class ChapaProvider implements PaymentProvider {
   }
 
   async createTransfer(input: TransferInput): Promise<Result<TransferStatus, ProviderError>> {
-    // Chapa names banks and wallets by its own code (GET /banks).
-    if (!/^\d{1,6}$/.test(input.destination.institution)) return err({ code: "REJECTED", reason: "BANK_CODE_UNKNOWN" });
+    // Chapa names banks and wallets by its own code (GET /banks), a number: no leading zero to lose.
+    if (!/^[1-9]\d{0,5}$/.test(input.destination.institution)) return err({ code: "REJECTED", reason: "BANK_CODE_UNKNOWN" });
     const called = await this.#call("POST", "/transfers", {
       account_name: input.destination.accountName,
       account_number: input.destination.accountNumber,
@@ -257,7 +305,7 @@ export class ChapaProvider implements PaymentProvider {
   async verifyTransfer(reference: string): Promise<Result<TransferStatus, ProviderError>> {
     const called = await this.#call("GET", `/transfers/verify/${encodeURIComponent(reference)}`);
     if (!called.ok) return called;
-    return this.#transferStatus(called.value, reference, "reference");
+    return this.#transferStatus(called.value, reference, "reference", "payout");
   }
 
   async createRefund(input: RefundInput): Promise<Result<TransferStatus, ProviderError>> {
@@ -284,27 +332,33 @@ export class ChapaProvider implements PaymentProvider {
   }
 
   async verifyRefund(reference: string): Promise<Result<TransferStatus, ProviderError>> {
-    // Chapa verifies a refund by its own id. Without it (its answer to our request was lost), nothing can be asked.
+    // Chapa verifies a refund by its own id, kept with this attempt (never an earlier attempt's). Without it, its answer
+    // to our request was lost: the refund may have been made, so the outcome is unknown, never "not found", which would
+    // let it be failed and sent again (review of #121). A person looks once it has waited too long.
     const refId = (await this.#options.refundIdOf?.(reference)) ?? null;
-    if (refId === null) return err({ code: "NOT_FOUND" });
+    if (refId === null) return err(UNAVAILABLE);
     const called = await this.#call("GET", `/refund/${encodeURIComponent(refId)}/verify`);
     if (!called.ok) return called;
-    const found = this.#transferStatus(called.value, reference, "merchant_reference");
+    const found = this.#transferStatus(called.value, reference, "merchant_reference", "refund");
     if (!found.ok) return found;
-    // Chapa's answer may not repeat our reference (its example has none): the id we asked by is ours, kept against it.
+    // Chapa's answer may not repeat our reference (its example has none): the id we asked by was given for this attempt
+    // only, so it stands for our reference. One that names another reference is not ours.
     return ok({ ...found.value, reference: found.value.reference === "" ? reference : found.value.reference, providerReference: refId });
   }
 
-  #transferStatus(answer: Answer, reference: string, ours: string): Result<TransferStatus, ProviderError> {
+  #transferStatus(answer: Answer, reference: string, ours: string, kind: "payout" | "refund"): Result<TransferStatus, ProviderError> {
     const { status, body } = answer;
-    if (status === 404) return err({ code: "NOT_FOUND" });
+    if (status === 404) return err(chapaNotFound(answer) ? { code: "NOT_FOUND" } : UNAVAILABLE);
     const data = dataOf(body);
     if (status !== 200 || body?.["status"] !== "success" || data === null)
       return err(status === 400 || status === 401 ? this.#refusal(status, body) : UNAVAILABLE);
-    const state = transferState(data["status"]);
+    const state = transferState(data["status"], kind);
     const amount = santimOf(data["amount"]);
-    const charge = data["charge"] === null || data["charge"] === undefined ? 0n : santimOf(data["charge"]);
-    if (state === null || amount === null || charge === null || (data["currency"] ?? "ETB") !== "ETB") return err(UNAVAILABLE);
+    const charge = chargeOf(data["charge"]);
+    // The currency must be named, and be birr; a mode, if named, must be test (review of #121).
+    if (state === null || amount === null || charge === null || data["currency"] !== "ETB") return err(UNAVAILABLE);
+    if (data["mode"] !== undefined && data["mode"] !== "test") return err(UNAVAILABLE);
+    if (state !== "succeeded" && !aboutOurs(text(data[ours]), reference)) return err(UNAVAILABLE);
     const sent = etb(amount);
     const kept = etb(charge);
     if (sent === null || kept === null) return err(UNAVAILABLE);

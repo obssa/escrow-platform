@@ -28,6 +28,17 @@ export async function providerHasIt(db: Pick<Queryable, "query">, reference: str
   await db.query(`UPDATE app.transfer_attempts SET provider_has_it_at = ${TS(2)} WHERE reference = $1 AND provider_has_it_at IS NULL`, [reference, now]);
 }
 
+/**
+ * The provider's own id for the transfer made under this reference: kept with the attempt, so a later attempt is never
+ * asked about by an earlier one's id (review of #121). Set once.
+ */
+export async function rememberProviderReference(db: Pick<Queryable, "query">, reference: string, providerReference: string): Promise<void> {
+  await db.query("UPDATE app.transfer_attempts SET provider_reference = $2 WHERE reference = $1 AND provider_reference IS NULL", [
+    reference,
+    providerReference.slice(0, 200),
+  ]);
+}
+
 /** Records a reference when a request is about to be made under it. Safe to call for every request. */
 export async function recordAttempt(
   tx: Queryable,

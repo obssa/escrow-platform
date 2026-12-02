@@ -179,7 +179,8 @@ function chapaProvider(chapa: ChapaSandbox): PaymentProvider {
     webhookSecret: chapa.webhookSecret ?? undefined,
     returnUrl: chapa.returnUrl,
     refundIdOf: async (reference) => {
-      const found = await chapa.pool.query("SELECT provider_reference FROM app.refunds WHERE coalesce(retry_reference, id)::text = $1", [reference]);
+      // The id Chapa gave this attempt, never another attempt's (review of #121).
+      const found = await chapa.pool.query("SELECT provider_reference FROM app.transfer_attempts WHERE kind = 'refund' AND reference::text = $1", [reference]);
       return (found.rows[0] as { provider_reference: string | null } | undefined)?.provider_reference ?? null;
     },
   });
