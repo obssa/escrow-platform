@@ -1249,5 +1249,24 @@ describe("payment links over HTTP (R3 step 4)", () => {
     const off = await call("POST", `/v1/orgs/${org}/links/${made.body.id}/disable`, { user: owner, key: key() });
     expect(off.body.disabled).toBe(true);
     expect((await call("POST", `/v1/links/${code}/deals`, { user: kit.person(), key: key(), body })).body.code).toBe("LINK_UNAVAILABLE");
+
+    // Its deals and dashboard (R3 step 6), with the query checked.
+    const listed = await call("GET", `/v1/orgs/${org}/deals?view=unpaid`, { user: owner });
+    expect([listed.status, listed.body.deals.map((d: { id: string }) => d.id), listed.body.next]).toEqual([200, [bought.body.id], null]);
+    expect((await call("GET", `/v1/orgs/${org}/deals`, { user: owner })).body.deals).toHaveLength(1);
+    expect((await call("GET", `/v1/orgs/${org}/deals?view=going`, { user: owner })).body.deals).toEqual([]);
+    for (const query of ["view=nope", "view=all&view=unpaid", "colour=red", `after=${"9".repeat(61)}`])
+      expect((await call("GET", `/v1/orgs/${org}/deals?${query}`, { user: owner })).body.code).toBe("INVALID_REQUEST");
+    expect((await call("GET", `/v1/orgs/${org}/deals`, { user: buyer })).body.code).toBe("NOT_FOUND");
+    const summary = await call("GET", `/v1/orgs/${org}/summary`, { user: owner });
+    expect([summary.status, summary.body.unpaid.deals, summary.body.linksOn]).toEqual([200, 1, 0]);
+    // A route without a query reads none of it.
+    expect((await call("GET", `/v1/orgs/${org}/summary?anything=1`, { user: owner })).status).toBe(200);
+    // The description names the query's fields.
+    const described = (openApi() as { paths: Record<string, { get: { parameters: { name: string; in: string; required: boolean }[] } }> }).paths;
+    expect(described["/v1/orgs/{id}/deals"]?.get.parameters.filter((p) => p.in === "query")).toEqual([
+      { name: "view", in: "query", required: false, schema: { type: "string" } },
+      { name: "after", in: "query", required: false, schema: { type: "string" } },
+    ]);
   });
 });
