@@ -67,6 +67,28 @@ const schema = z.object({
    * showing it; live mode will require it. It must differ from API_CLIENT_SECRET: the public web app never holds it.
    */
   STAFF_CLIENT_SECRET: z.string().min(32, "must be at least 32 characters").optional(),
+  /**
+   * Which payment provider test mode talks to: the simulator in this process (the default), or Chapa's own test mode
+   * (packages/payments/src/chapa.ts), where buyers pay on Chapa's test checkout with its test cards and numbers.
+   */
+  PAYMENT_PROVIDER: z.enum(["simulator", "chapa"]).default("simulator"),
+  /** Chapa's test secret key. Only a test key is taken: live keys are refused. Kept in .env, never committed. */
+  CHAPA_TEST_SECRET_KEY: z
+    .string()
+    .regex(/^CHASECK_TEST-[A-Za-z0-9_-]{8,200}$/, "must be a Chapa test secret key (CHASECK_TEST-...); live keys are refused")
+    .optional(),
+  /** The webhook "secret hash" set in Chapa's dashboard. Unset, callbacks are refused and the scheduled poll finds payments. */
+  CHAPA_WEBHOOK_SECRET: z.string().min(16, "must be at least 16 characters").optional(),
+  /** Chapa's code (GET /banks) for the bank or wallet that test-mode payouts go to, with CHAPA_TEST_ACCOUNT. */
+  CHAPA_TEST_BANK_CODE: z
+    .string()
+    .regex(/^\d{1,6}$/, "must be Chapa's numeric bank code")
+    .optional(),
+  /** The account test-mode payouts go to: one of Chapa's test numbers by default. */
+  CHAPA_TEST_ACCOUNT: z
+    .string()
+    .regex(/^[0-9]{6,20}$/, "must be digits")
+    .default("0900123456"),
   /** Addresses of proxies whose X-Forwarded-For is believed (a reverse proxy, a load balancer), comma-separated. */
   TRUST_PROXY: z
     .string()
@@ -93,6 +115,13 @@ export interface Config {
   readonly staffClientSecret: string | null;
   readonly passkeyOrigin: string;
   readonly staffPasskeyOrigin: string;
+  /** Chapa's test mode instead of the simulator; null for the simulator. */
+  readonly chapa: {
+    readonly secretKey: string;
+    readonly webhookSecret: string | null;
+    readonly bankCode: string | null;
+    readonly account: string;
+  } | null;
 }
 
 export function readConfig(env: Readonly<Record<string, string | undefined>>): Result<Config, readonly string[]> {
@@ -115,6 +144,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     // The apps' own secrets too: the public web app holds API_CLIENT_SECRET, so no key may be it (review of #99).
     ["API_CLIENT_SECRET", value.API_CLIENT_SECRET],
     ["STAFF_CLIENT_SECRET", value.STAFF_CLIENT_SECRET],
+    ["CHAPA_WEBHOOK_SECRET", value.CHAPA_WEBHOOK_SECRET],
   ] as const;
   keys.forEach(([name, key], index) => {
     const same = keys.slice(0, index).find(([, earlier]) => earlier !== undefined && earlier === key);
@@ -122,6 +152,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     if (name === "STAFF_CLIENT_SECRET" && same?.[0] === "API_CLIENT_SECRET") return;
     if (key !== undefined && same !== undefined) clash.push(`${name}: must differ from ${same[0]}`);
   });
+  if (value.PAYMENT_PROVIDER === "chapa" && value.CHAPA_TEST_SECRET_KEY === undefined)
+    clash.push("CHAPA_TEST_SECRET_KEY: needed when PAYMENT_PROVIDER is chapa");
   if (clash.length > 0) return err(clash);
   // Real money needs real sign-in and a real payment provider. Neither exists yet, so live mode cannot be started at all.
   if (value.MODE !== "test") return err(["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."]);
@@ -144,5 +176,14 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     staffClientSecret: value.STAFF_CLIENT_SECRET ?? null,
     passkeyOrigin: value.PASSKEY_ORIGIN,
     staffPasskeyOrigin: value.STAFF_PASSKEY_ORIGIN,
+    chapa:
+      value.PAYMENT_PROVIDER === "chapa" && value.CHAPA_TEST_SECRET_KEY !== undefined
+        ? {
+            secretKey: value.CHAPA_TEST_SECRET_KEY,
+            webhookSecret: value.CHAPA_WEBHOOK_SECRET ?? null,
+            bankCode: value.CHAPA_TEST_BANK_CODE ?? null,
+            account: value.CHAPA_TEST_ACCOUNT,
+          }
+        : null,
   });
 }
