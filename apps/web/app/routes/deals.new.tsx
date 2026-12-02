@@ -6,6 +6,7 @@ import type { DealView } from "../lib/deal.js";
 import { fieldOfPath, limitMessage, problemMessage, termsCheckMessage } from "../lib/format.js";
 import { metaMessages, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
+import { endOfDay } from "../lib/link-form.js";
 import { messagesFor } from "../lib/messages.js";
 import { requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
 
@@ -17,13 +18,6 @@ export async function loader({ request }: { request: Request }) {
   await requireUser(request);
   // A new key each time the form is shown. Sending the same form twice uses the same key, so the deal is made once.
   return { idempotencyKey: randomUUID() };
-}
-
-/** The end of the chosen day in Addis Ababa (UTC+3), as an instant. */
-function endOfDay(date: string): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  const at = Date.parse(`${date}T23:59:00+03:00`);
-  return Number.isNaN(at) ? null : at;
 }
 
 export async function action({ request }: { request: Request }) {
