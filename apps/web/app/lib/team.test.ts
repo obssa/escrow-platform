@@ -3,7 +3,7 @@ import { problemMessage } from "./format.js";
 import { MESSAGES } from "./messages.js";
 import { INVITE_ID, inviteOf, joinAddress, MEMBER_ID, mayRemove, ORG_ROLES, rolesGivable } from "./team.js";
 
-const CODE = "a".repeat(20) + "_-B9";
+const CODE = `${"a".repeat(20)}_-B9`;
 
 describe("the team screens' helpers", () => {
   it("offers only the roles the API would let the reader give", () => {
