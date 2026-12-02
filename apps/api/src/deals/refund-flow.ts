@@ -29,7 +29,7 @@ import {
   providerHasIt,
   recordAttempt,
   rememberProviderReference,
-  unknownSince,
+  unknownTooLong,
   watchedAttempts,
 } from "./attempts.js";
 import type { FundingContext } from "./funding-flow.js";
@@ -317,7 +317,10 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
   const expected = { reference: refund.reference, amount: amountOf(refund) };
   const made = await bounded(ctx.provider.createRefund({ ...expected, collectionReference: refund.payment_id }), PROVIDER_CALL_MS, NO_ANSWER);
   // No answer, or cut off: the provider may still make this request, so it stays recorded as unanswered.
-  if (!made.ok && made.error.code === "UNAVAILABLE") return "retry";
+  if (!made.ok && made.error.code === "UNAVAILABLE") {
+    await tellIfSilent(ctx, refund);
+    return "retry";
+  }
   await requestAnswered(ctx.pool, "refunds", refund.id, sender, started);
   if (!made.ok) {
     // A refusal can mean the provider already has a refund under this reference (an earlier send whose
@@ -327,7 +330,11 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
       await providerHasIt(ctx.pool, refund.reference, ctx.now());
       return "submitted";
     }
-    if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") return "retry";
+    // Refused, and the provider cannot say whether it has it: asked again, and after a day a person is told (review of #127).
+    if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") {
+      await tellIfSilent(ctx, refund);
+      return "retry";
+    }
     if (known.outcome === "mismatch") {
       await flagRefund(ctx, refund, `${known.reason}_MISMATCH`);
       return "refused";
@@ -350,8 +357,22 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
 
 const EARLIER_MADE = "PROVIDER_REPORTS_EARLIER_ATTEMPT_MADE";
 
-/** How long a refund's outcome may stay unknown before a person is told. */
-export const UNKNOWN_FOR_A_PERSON_MS = 24 * 60 * 60 * 1000;
+/**
+ * A refund whose outcome has been unknown for a day: a person is told, once, unless something else is already marked on
+ * it (one reason never written over another). Nothing is booked; the money stays in transit until the provider answers
+ * or a person settles it with them (reviews of #123 and #127).
+ */
+async function tellIfSilent(ctx: FundingContext, refund: RefundRow): Promise<void> {
+  if (!(await unknownTooLong(ctx.pool, refund.reference, ctx.now()))) return;
+  await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
+    const marked = await tx.query(
+      "UPDATE app.refunds SET attention = 'PROVIDER_SILENT' WHERE id = $1 AND attention IS NULL AND coalesce(retry_reference, id)::text = $2 RETURNING 1",
+      [refund.id, refund.reference],
+    );
+    if (marked.rows.length === 1) await publish(tx, ctx.mode, "refund.attention", { refundId: refund.id, dealId: refund.deal_id, code: "PROVIDER_SILENT" });
+    return ok(null);
+  });
+}
 
 export type RefundHoldLifted = { readonly refundId: string; readonly state: PayoutState };
 
@@ -472,15 +493,8 @@ export async function settleRefund(ctx: FundingContext, refundId: string): Promi
   // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
   if (outcome.outcome === "retry" && outcome.error.code === "NOT_FOUND") return "not_yet";
   if (outcome.outcome === "retry") {
-    // Unknown for a day (no answer, or nothing to ask the provider by): a person is told, once. Nothing is booked; the
-    // money stays in transit until the provider answers or a person settles it with them (review of #123).
-    if (await unknownSince(ctx.pool, refund.reference, ctx.now() - UNKNOWN_FOR_A_PERSON_MS)) {
-      await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
-        const current = await lockRefund(tx, ctx, refund);
-        if (current.state === "SUBMITTED") await needsAttention(tx, ctx, current, "PROVIDER_SILENT");
-        return ok(null);
-      });
-    }
+    // Unknown (no answer, or nothing to ask the provider by): asked again; after a day a person is told.
+    await tellIfSilent(ctx, refund);
     return "retry";
   }
   if (outcome.outcome === "mismatch") {

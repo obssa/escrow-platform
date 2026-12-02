@@ -83,7 +83,18 @@ describe("its QR code", () => {
 describe("paying at the provider", () => {
   it("sends the buyer to a real provider's checkout over https, never the simulator's or anything else", () => {
     expect(providerCheckout("https://checkout.chapa.co/checkout/payment/abc")).toBe("https://checkout.chapa.co/checkout/payment/abc");
-    for (const address of [null, "https://pay.simulator.invalid/ref-1", "http://checkout.chapa.co/x", "javascript:alert(1)", "not a url"])
+    for (const address of [
+      null,
+      "https://pay.simulator.invalid/ref-1",
+      "http://checkout.chapa.co/x",
+      "javascript:alert(1)",
+      "not a url",
+      // Any other host, however close, is refused (review of #124).
+      "https://evil.example/x",
+      "https://checkout.chapa.co.evil.example/x",
+      "https://user@checkout.chapa.co/x",
+      "https://checkout.chapa.co:8443/x",
+    ])
       expect(providerCheckout(address)).toBeNull();
   });
 });

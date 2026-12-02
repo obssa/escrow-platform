@@ -284,11 +284,18 @@ export function newDeviceWarning(payout: PayoutView, note: PayoutNote, now: numb
 
 const SIMULATOR_CHECKOUT = "https://pay.simulator.invalid/";
 
-/** The provider's own checkout page to send the buyer to, or null for the simulator's (paid on this page) or a bad address. */
+/** The hosts of the providers' own checkout pages: the API checks the same, this is a second guard (review of #124). */
+export const PROVIDER_CHECKOUT_HOSTS: readonly string[] = ["checkout.chapa.co"];
+
+/**
+ * The provider's own checkout page to send the buyer to, or null for the simulator's (paid on this page), a bad address
+ * or one on any other host.
+ */
 export function providerCheckout(address: string | null): string | null {
   if (address === null || address.startsWith(SIMULATOR_CHECKOUT)) return null;
   try {
-    return new URL(address).protocol === "https:" ? address : null;
+    const url = new URL(address);
+    return url.protocol === "https:" && url.port === "" && url.username === "" && PROVIDER_CHECKOUT_HOSTS.includes(url.hostname) ? address : null;
   } catch {
     return null;
   }

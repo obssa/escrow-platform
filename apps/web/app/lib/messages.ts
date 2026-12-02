@@ -272,6 +272,9 @@ const en = {
       waiting: "Payment sent. Waiting for the provider to confirm it; this page updates by itself.",
       checkAgain: "Check again",
       pay: (amount: string) => `Pay ${amount}`,
+      toProviderHeading: "Pay on the payment company's page",
+      providerNote: "You pay on the payment company's own secure page, then come back to this deal. Nothing is paid until you confirm it there.",
+      toProvider: "Continue to the payment page",
     },
     code: {
       heading: "Your handover code",
@@ -641,6 +644,9 @@ const am: Messages = {
       waiting: "ክፍያው ተልኳል። አቅራቢው እስኪያረጋግጥ እየተጠበቀ ነው፤ ይህ ገጽ በራሱ ይታደሳል።",
       checkAgain: "እንደገና ያረጋግጡ",
       pay: (amount: string) => `${amount} ይክፈሉ`,
+      toProviderHeading: "በክፍያ ኩባንያው ገጽ ይክፈሉ",
+      providerNote: "የሚከፍሉት በክፍያ ኩባንያው ደህንነቱ በተጠበቀ ገጽ ነው፤ ከዚያ ወደዚህ ስምምነት ይመለሳሉ። እዚያ እስኪያረጋግጡ ድረስ ምንም አይከፈልም።",
+      toProvider: "ወደ ክፍያ ገጹ ይቀጥሉ",
     },
     code: {
       heading: "የማስረከቢያ ኮድዎ",
