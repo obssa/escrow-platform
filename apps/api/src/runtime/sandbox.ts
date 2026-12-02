@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { type Level, money, unwrap } from "@escrow/domain";
 import { bufferToppedUp, post } from "@escrow/ledger";
-import { type Destination, Simulator } from "@escrow/payments";
+import { ChapaProvider, type Destination, type PaymentProvider, Simulator } from "@escrow/payments";
 import { z } from "zod";
 import { normalizePhone } from "../accounts/phone.js";
 import { SimulatedSms } from "../accounts/sms.js";
@@ -11,7 +11,9 @@ import type { ReleaseContext } from "../deals/release-flow.js";
 import { STAFF_ROLES } from "../http/auth.js";
 import { Refusal } from "../http/problem.js";
 import type { Call, Route, RouteResponse } from "../http/server.js";
+import type { Pool } from "../platform/db.js";
 import { inviteStaff } from "../staff/staff-flow.js";
+import type { Config } from "./config.js";
 
 /**
  * The sandbox: everything test mode needs in place of the outside world.
@@ -30,8 +32,30 @@ const SANDBOX_LEVEL: Level = "L2";
 /** The operating buffer the sandbox starts with: 1,000,000.00 birr. */
 const SANDBOX_BUFFER = unwrap(money(100_000_000n));
 
+/** Chapa's test mode in place of the simulator (runtime/config.ts). */
+export interface ChapaSandbox {
+  readonly secretKey: string;
+  readonly webhookSecret: string | null;
+  readonly bankCode: string | null;
+  readonly account: string;
+  /** Where the buyer comes back to after paying. */
+  readonly returnUrl: string;
+  /** For Chapa's own id of each refund, which it verifies refunds by. */
+  readonly pool: Pool;
+}
+
+/** The sandbox's Chapa settings from the configuration, or null for the simulator. Buyers come back to the web app's deals. */
+export function chapaSandbox(config: Pick<Config, "chapa" | "passkeyOrigin">, pool: Pool): ChapaSandbox | null {
+  return config.chapa === null ? null : { ...config.chapa, returnUrl: `${config.passkeyOrigin}/deals`, pool };
+}
+
+/** What the start reports about Chapa: never the keys, only whether callbacks and payouts are on. */
+export function chapaReport(chapa: ChapaSandbox): Readonly<Record<string, string>> {
+  return { provider: "chapa", mode: "test", webhooks: chapa.webhookSecret === null ? "off" : "on", payouts: chapa.bankCode === null ? "off" : "on" };
+}
+
 export interface Sandbox {
-  readonly provider: Simulator;
+  readonly provider: PaymentProvider;
   /** The simulated SMS provider: sign-in codes are kept here instead of being sent. */
   readonly sms: SimulatedSms;
   readonly parties: PartyDirectory;
@@ -46,9 +70,10 @@ const positive = z.object({ amount: z.string().regex(/^[1-9]\d{0,17}$/, "must be
 const payAmountBody = z.object({ amount: positive }).strict();
 const staffInviteTestBody = z.object({ name: z.string().min(1).max(100), role: z.enum(STAFF_ROLES) }).strict();
 
-export function createSandbox(now: () => number): Sandbox {
+export function createSandbox(now: () => number, chapa: ChapaSandbox | null = null): Sandbox {
   // The simulator lives in this process, so its signing secret never needs to leave it.
-  const provider = new Simulator({ secret: randomBytes(32).toString("hex"), now });
+  const simulator = new Simulator({ secret: randomBytes(32).toString("hex"), now });
+  const provider = chapa === null ? simulator : chapaProvider(chapa);
   const sms = new SimulatedSms();
 
   const act = (result: ReturnType<Simulator["customerPays"]>): RouteResponse => {
@@ -59,13 +84,14 @@ export function createSandbox(now: () => number): Sandbox {
   const paymentId = (call: Call): string => call.params["id"] as string;
   let buffered = false;
 
-  const routes: Route[] = [
+  // With Chapa, the buyer pays on its test checkout: the routes that pay at the simulator are left out.
+  const simulatorRoutes: Route[] = [
     {
       method: "POST",
       path: "/v1/test/payments/:id/pay",
       summary: "Test mode only: the customer pays this payment in full at the simulated provider.",
       access: "user",
-      handle: (call) => Promise.resolve(act(provider.customerPays(paymentId(call)))),
+      handle: (call) => Promise.resolve(act(simulator.customerPays(paymentId(call)))),
     },
     {
       method: "POST",
@@ -75,7 +101,7 @@ export function createSandbox(now: () => number): Sandbox {
       body: payAmountBody,
       handle: (call) => {
         const { amount } = call.body as z.infer<typeof payAmountBody>;
-        return Promise.resolve(act(provider.customerPays(paymentId(call), { amount: BigInt(amount.amount), currency: amount.currency })));
+        return Promise.resolve(act(simulator.customerPays(paymentId(call), { amount: BigInt(amount.amount), currency: amount.currency })));
       },
     },
     {
@@ -83,8 +109,11 @@ export function createSandbox(now: () => number): Sandbox {
       path: "/v1/test/payments/:id/fail",
       summary: "Test mode only: the customer gives up, or their bank declines.",
       access: "user",
-      handle: (call) => Promise.resolve(act(provider.customerFails(paymentId(call)))),
+      handle: (call) => Promise.resolve(act(simulator.customerFails(paymentId(call)))),
     },
+  ];
+  const routes: Route[] = [
+    ...(chapa === null ? simulatorRoutes : []),
     {
       method: "POST",
       path: "/v1/test/staff-invites",
@@ -117,20 +146,41 @@ export function createSandbox(now: () => number): Sandbox {
     sms,
     parties: { levelOf: (userId) => Promise.resolve(USER_ID.test(userId) ? SANDBOX_LEVEL : null) },
     destinations: {
-      payoutDestinationOf: (userId): Promise<Destination | null> =>
-        Promise.resolve(USER_ID.test(userId) ? { kind: "bank", institution: "sandbox-bank", accountNumber: `SBX-${userId}`, accountName: userId } : null),
+      payoutDestinationOf: (userId): Promise<Destination | null> => {
+        if (!USER_ID.test(userId)) return Promise.resolve(null);
+        // With Chapa, every test payout goes to the one test account set for it; without a bank code, nowhere (a person looks).
+        if (chapa !== null)
+          return Promise.resolve(
+            chapa.bankCode === null ? null : { kind: "wallet", institution: chapa.bankCode, accountNumber: chapa.account, accountName: userId.slice(0, 50) },
+          );
+        return Promise.resolve({ kind: "bank", institution: "sandbox-bank", accountNumber: `SBX-${userId}`, accountName: userId });
+      },
     },
     routes,
     pump: async (ctx) => {
+      // Chapa does its own work; its callbacks, if any reach us, come to the provider route, and the poll asks the rest.
+      if (chapa !== null) return;
       // The first time: put the operating buffer at the provider, and record it. The simulator lives only in this
       // process, so each start puts its own.
       if (!buffered) {
         unwrap(await post(ctx.pool, unwrap(bufferToppedUp({ transferId: randomUUID(), provider: ctx.provider.code, amount: SANDBOX_BUFFER }))));
-        provider.topUp(SANDBOX_BUFFER);
+        simulator.topUp(SANDBOX_BUFFER);
         buffered = true;
       }
-      provider.processOutgoing();
-      for (const callback of provider.takeDueCallbacks()) await receiveProviderCallback(ctx, callback.rawBody, callback.headers);
+      simulator.processOutgoing();
+      for (const callback of simulator.takeDueCallbacks()) await receiveProviderCallback(ctx, callback.rawBody, callback.headers);
     },
   };
+}
+
+function chapaProvider(chapa: ChapaSandbox): PaymentProvider {
+  return new ChapaProvider({
+    secretKey: chapa.secretKey,
+    webhookSecret: chapa.webhookSecret ?? undefined,
+    returnUrl: chapa.returnUrl,
+    refundIdOf: async (reference) => {
+      const found = await chapa.pool.query("SELECT provider_reference FROM app.refunds WHERE coalesce(retry_reference, id)::text = $1", [reference]);
+      return (found.rows[0] as { provider_reference: string | null } | undefined)?.provider_reference ?? null;
+    },
+  });
 }

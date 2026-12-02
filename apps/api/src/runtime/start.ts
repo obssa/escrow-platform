@@ -13,7 +13,7 @@ import { allMigrations } from "../platform/migrations.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import type { Config } from "./config.js";
 import { checkLogins } from "./logins.js";
-import { createSandbox } from "./sandbox.js";
+import { chapaReport, chapaSandbox, createSandbox } from "./sandbox.js";
 import { runWorker } from "./worker-loop.js";
 
 /**
@@ -94,7 +94,9 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   for (const key of [config.payoutFingerprintSecret, config.payoutFingerprintSecretPrevious]) if (key !== null) keyFingerprint(key, "payout");
 
   const now = (): number => Date.now();
-  const sandbox = createSandbox(now);
+  const chapa = chapaSandbox(config, pool);
+  const sandbox = createSandbox(now, chapa);
+  if (chapa !== null) report.info("payment_provider", chapaReport(chapa));
   const ctx: ServerContext = {
     pool,
     ruleSets: [PLACEHOLDER_RULE_SET],
