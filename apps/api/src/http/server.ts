@@ -42,6 +42,7 @@ import {
   resolvePayoutHoldAsMade,
   switchPayouts,
 } from "../deals/release-flow.js";
+import { DEAL_VIEWS, type DealListView, listOrgDeals, orgSummary } from "../organisations/org-deal-list.js";
 import {
   acceptInvite,
   changeRole,
@@ -120,6 +121,8 @@ export interface Call {
   readonly headers: RequestHeaders;
   /** The body, already checked against the route's schema. */
   readonly body: unknown;
+  /** The query string, already checked against the route's schema; empty for a route without one. */
+  readonly query: unknown;
   /** The body exactly as it arrived. */
   readonly raw: Uint8Array;
   readonly idempotencyKey: string;
@@ -163,6 +166,8 @@ export interface Route {
    */
   readonly staffStepUp?: boolean | ((body: unknown) => boolean);
   readonly body?: z.ZodType;
+  /** The query string's fields, each a string, optional or not. A route without it takes none. */
+  readonly query?: z.ZodObject<Record<string, z.ZodType<string | undefined>>>;
   handle(call: Call): Promise<RouteResponse>;
 }
 
@@ -182,6 +187,11 @@ function answer<T extends Json>(result: Result<Answer<T>, Failure>, status = 200
 
 const param = (call: Call, name: string): string => call.params[name] as string;
 const id = (call: Call): string => param(call, "id");
+
+const orgDealsQuery = z.object({
+  view: z.enum(Object.keys(DEAL_VIEWS) as [DealListView, ...DealListView[]]).optional(),
+  after: z.string().max(60).optional(),
+});
 
 export const routes: readonly Route[] = [
   {
@@ -404,6 +414,26 @@ export const routes: readonly Route[] = [
     summary: "An organisation's payment links, newest first, for any member.",
     access: "user",
     handle: async (call) => plain((await listLinks(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/deals",
+    summary: "An organisation's deals, newest first, fifty at a time, for any member. `view` narrows them; `after` is the previous page's `next`.",
+    access: "user",
+    query: orgDealsQuery,
+    handle: async (call) => {
+      const query = call.query as z.infer<typeof orgDealsQuery>;
+      return plain(
+        (await listOrgDeals(call.ctx, call.actor, id(call), { view: (query.view ?? "all") as DealListView, after: query.after })) as Result<Json, Failure>,
+      );
+    },
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/summary",
+    summary: "An organisation's dashboard, for any member: deals waiting for payment, money held, on its way and paid out.",
+    access: "user",
+    handle: async (call) => plain((await orgSummary(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
   },
   {
     method: "POST",
@@ -1227,6 +1257,19 @@ function parseBody(route: Route, raw: Uint8Array): unknown {
   return parsed.data;
 }
 
+/**
+ * The query string, checked against the route's schema: a field given twice, or one the route does not take, is refused.
+ * A route without a schema reads none of it.
+ */
+function parseQuery(route: Route, given: unknown): unknown {
+  if (route.query === undefined) return {};
+  const fields = given !== null && typeof given === "object" ? (given as Record<string, unknown>) : {};
+  const parsed = route.query.strict().safeParse(fields);
+  if (!parsed.success)
+    throw new Refusal("INVALID_REQUEST", { issues: parsed.error.issues.map((issue) => ({ path: issue.path.join("."), message: issue.message })) });
+  return parsed.data;
+}
+
 const NOBODY: Actor = { userId: "" };
 
 const HOUR_MS = 3_600_000;
@@ -1354,6 +1397,7 @@ async function callFor(
 
   const raw = request.body instanceof Uint8Array ? request.body : new Uint8Array();
   const body = parseBody(route, raw);
+  const query = parseQuery(route, request.query);
   // Step-up fails closed: only the test-mode header, which exists only in test mode, is not asked (docs/04).
   const stepUpNeeded = route.stepUp === true || (typeof route.stepUp === "function" && route.stepUp(body));
   if (
@@ -1374,6 +1418,7 @@ async function callFor(
     params: request.params as Readonly<Record<string, string>>,
     headers,
     body,
+    query,
     raw,
     idempotencyKey,
     actor,
@@ -1432,6 +1477,8 @@ export function openApi(): Json {
       required: true,
       schema: { type: "string" },
     }));
+    for (const [name, field] of Object.entries(route.query?.shape ?? {}))
+      parameters.push({ name, in: "query", required: !field.safeParse(undefined).success, schema: { type: "string" } });
     if (route.idempotent === true)
       parameters.push({ name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", minLength: 1, maxLength: 200 } });
     const operation: Record<string, Json> = {
