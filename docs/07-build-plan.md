@@ -71,16 +71,16 @@ R2 cannot go live without the payment company's answers (see below). These steps
 
 Designed in `docs/adr/0006-organisations-and-payment-links.md`. Started on 1 Dec 2026 with the owner's go-ahead. R3's gate: tenant isolation tests pass and the checkout journey is tested end to end.
 
-| #   | Step                                                                                                                    | Status                                                          |
-| --- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| 1   | The plan: ADR 0006                                                                                                      | Done (#114)                                                     |
-| 2   | Organisations, members and roles, with row-level security and tests that try to cross tenants                           | Done (#115)                                                     |
-| 3   | An organisation as the seller in a deal: members acting for it, its payouts and their wait                              | Done (#117)                                                     |
-| 4   | Payment links: made, changed, disabled; a deal made from one, already agreed by the seller                              | Done (#118)                                                     |
-| 5   | Hosted checkout in the web app: the link's page, sign-in, point-by-point acceptance, payment, confirmation; the QR code | Done (#124, #125); Chapa's real test-mode answers read (#PROBE) |
-| 6   | Business screens: dashboard, deals, links, team                                                                         | To do                                                           |
-| 7   | Statements and CSV export, matching the ledger, every export recorded                                                   | To do                                                           |
-| 8   | The gate: tenant isolation across every organisation route; the checkout journey end to end                             | To do                                                           |
+| #   | Step                                                                                                                    | Status                                                        |
+| --- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| 1   | The plan: ADR 0006                                                                                                      | Done (#114)                                                   |
+| 2   | Organisations, members and roles, with row-level security and tests that try to cross tenants                           | Done (#115)                                                   |
+| 3   | An organisation as the seller in a deal: members acting for it, its payouts and their wait                              | Done (#117)                                                   |
+| 4   | Payment links: made, changed, disabled; a deal made from one, already agreed by the seller                              | Done (#118)                                                   |
+| 5   | Hosted checkout in the web app: the link's page, sign-in, point-by-point acceptance, payment, confirmation; the QR code | Done (#124, #125); Chapa's real test-mode answers read (#127) |
+| 6   | Business screens: dashboard, deals, links, team                                                                         | To do                                                         |
+| 7   | Statements and CSV export, matching the ledger, every export recorded                                                   | To do                                                         |
+| 8   | The gate: tenant isolation across every organisation route; the checkout journey end to end                             | To do                                                         |
 
 ## Technical tests that gate later features
 
