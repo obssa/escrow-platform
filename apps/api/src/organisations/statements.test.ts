@@ -118,13 +118,19 @@ describe("an organisation's statement", () => {
     const other = await business("Other Statement PLC");
     const done = await sold(shop);
     const waiting = await buy(shop.code);
+    // A buyer who pays the wrong amount: the payment is not used, and is owed back to them. Its lines name the payment,
+    // not a holding, so they reach the statement through the deal's payments (review of #133).
+    const wrong = await buy(shop.code);
+    const payment = value(await startPayment(context(), { userId: wrong.buyer }, wrong.deal.id));
+    sim.customerPays(payment.paymentId, { amount: 99_900n, currency: "ETB" });
+    expect(await settlePayment(context(), payment.paymentId)).toBe("unmatched");
     await sold(other);
 
     const period = everything();
     const statement = value(await statementOf(context(), { userId: shop.owner }, shop.id, period));
     const total = (account: string) => statement.totals.find((row) => row.account === account);
     const { buyerPays, sellerReceives } = done.quote;
-    expect(statement.deals).toBe(2);
+    expect(statement.deals).toBe(3);
     expect(statement.totals.map((row) => row.account)).toEqual([...STATEMENT_ACCOUNTS]);
     // Held when paid, then released: owed to the shop less the fee and VAT, then on its way.
     expect(total("deal_held")).toEqual({ account: "deal_held", debit: buyerPays.amount, credit: buyerPays.amount });
@@ -133,14 +139,19 @@ describe("an organisation's statement", () => {
     expect(BigInt(total("fee_revenue")?.credit ?? "") + BigInt(total("vat_payable")?.credit ?? "")).toBe(
       BigInt(buyerPays.amount) - BigInt(sellerReceives.amount),
     );
-    expect(total("refund_in_transit")).toEqual({ account: "refund_in_transit", debit: "0", credit: "0" });
+    expect(total("owed_back")?.credit).toBe("99900");
 
     // The movements export is every line the totals count, each on the shop's own deal.
     const moved = value(await exportStatement(context(), { userId: shop.owner }, shop.id, { idempotencyKey: key(), kind: "movements", ...period }));
     if (moved.kind !== "movements") throw new Error("not movements");
     expect(moved.rows).toHaveLength(statement.movements);
-    expect(new Set(moved.rows.map((row) => row.dealId))).toEqual(new Set([done.deal.id]));
-    expect(new Set(moved.rows.map((row) => row.event))).toEqual(new Set(["funding_confirmed", "release_decided", "payout_submitted"]));
+    expect(new Set(moved.rows.map((row) => row.dealId))).toEqual(new Set([done.deal.id, wrong.deal.id]));
+    expect(new Set(moved.rows.filter((row) => row.dealId === done.deal.id).map((row) => row.event))).toEqual(
+      new Set(["funding_confirmed", "release_decided", "payout_submitted"]),
+    );
+    expect(moved.rows.filter((row) => row.dealId === wrong.deal.id && row.event === "unmatched_payment" && row.account === "owed_back")).toEqual([
+      expect.objectContaining({ direction: "credit", amount: "99900" }),
+    ]);
     for (const row of statement.totals) {
       expect(sum(moved.rows, row.account, "debit"), row.account).toBe(row.debit);
       expect(sum(moved.rows, row.account, "credit"), row.account).toBe(row.credit);
@@ -155,7 +166,7 @@ describe("an organisation's statement", () => {
     for (const { account_kind, balance } of balances.rows as { account_kind: string; balance: string }[])
       expect(String(BigInt(total(account_kind)?.credit ?? "") - BigInt(total(account_kind)?.debit ?? "")), account_kind).toBe(balance);
 
-    // The deals export: both of the shop's deals, oldest first, with what each costs and pays.
+    // The deals export: the shop's three deals, oldest first, with what each costs and pays.
     const deals = value(await exportStatement(context(), { userId: shop.owner }, shop.id, { idempotencyKey: key(), kind: "deals", ...period }));
     expect(deals.rows).toEqual([
       expect.objectContaining({
@@ -168,6 +179,7 @@ describe("an organisation's statement", () => {
         sellerReceives: sellerReceives.amount,
       }),
       expect.objectContaining({ id: waiting.deal.id, state: "AGREED" }),
+      expect.objectContaining({ id: wrong.deal.id, state: "AGREED" }),
     ]);
 
     // Nothing in a period before any of it.
@@ -184,6 +196,9 @@ describe("an organisation's statement", () => {
     value(await exportStatement(context(), { userId: shop.owner }, shop.id, asked));
     // Sent twice: one record.
     value(await exportStatement(context(), { userId: shop.owner }, shop.id, asked));
+    // The same key for another file or another period: refused, so nothing is taken away off the record.
+    for (const other of [{ kind: "movements" as const }, { from: "2026-10-01" }, { to: "2026-11-29" }])
+      expect(failure(await exportStatement(context(), { userId: shop.owner }, shop.id, { ...asked, ...other }))).toEqual({ code: "IDEMPOTENCY_KEY_REUSED" });
     clock.now = START + HOUR;
     value(await exportStatement(context(), { userId: finance }, shop.id, { idempotencyKey: key(), kind: "movements", ...period }));
     clock.now = START;

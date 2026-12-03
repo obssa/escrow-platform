@@ -43,11 +43,12 @@ An organisation's finance, admin or owner downloads a statement for a period: ev
 
 How it is built (R3 step 7):
 
-- **A period** is whole days in Addis Ababa, both included, of at most 366 days. A statement covers the deals made in it and the ledger lines posted in it.
+- **A period** is whole days in Addis Ababa, both included, of at most 366 days. A statement covers the deals made in it and the ledger lines posted in it. A ledger line is dated by the database when its transaction began, a deal by the service's clock: a line whose transaction spans midnight is dated to the earlier day and seen a moment after it, so a statement of a day that has only just ended can still gain a line in its last seconds.
 - **The lines shown** are those of ledger entries whose reference is a holding or payment of the organisation's own deals, on the accounts that are its money (`deal_held`, `seller_payable`, `payout_in_transit`, `refund_in_transit`, `owed_back`) and the fee and VAT charged in its deals (`fee_revenue`, `vat_payable`). The provider's balance and charges are the platform's own and are left out.
 - **Totals** are each account's debits and credits in the period, from the same lines, so the export and the totals always agree; a test checks them against the ledger's balances.
 - **Buyers are not named**: the deals export carries each deal's id, state, title, price, what the buyer pays, the organisation's fee and what it receives, and the payment link it came from.
 - **An export** (`POST /v1/orgs/{id}/exports`, with an idempotency key) returns every row as JSON and is recorded in `app.organisation_exports` (who, when, which period, which kind, how many rows), only added to and isolated by row-level security. The web app turns it into the CSV file. More than 10,000 rows is refused whole (`STATEMENT_TOO_LARGE`): the member asks for a shorter period. Owners, admins and finance members see the record (`GET /v1/orgs/{id}/exports`).
+- **One key, one file**: the same key sent again for the same file and period gives it again, recorded once; under another file or period it is refused (`IDEMPOTENCY_KEY_REUSED`), so nothing is taken away off the record. The statements page reads itself again shortly after each download, which also gives the next download a key of its own.
 - **Seeing the totals** (`GET /v1/orgs/{id}/statement`) is not an export and is not recorded.
 
 ## 5. Not in R3
