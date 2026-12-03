@@ -12,6 +12,7 @@ import {
   ORG_LIMITS,
   organisationFor,
   organisationsOf,
+  phoneHint,
   removeMember,
   revokeInvite,
 } from "./org-flow.js";
@@ -60,6 +61,7 @@ describe("organisations and their members", () => {
     const seen = value(await organisationFor(context(), { userId: owner }, id));
     expect(seen).toMatchObject({ id, name: "Sample Trading PLC", role: "owner", members: [{ memberId: owner, role: "owner" }], invites: [] });
     // Someone not in it learns nothing, not even that it exists.
+    expect(seen.members).toEqual([{ memberId: owner, label: owner, role: "owner", addedAt: expect.any(Number) }]);
     expect(failure(await organisationFor(context(), { userId: person() }, id))).toEqual({ code: "NOT_FOUND" });
     expect(failure(await organisationFor(context(), { userId: owner }, "not-an-id"))).toEqual({ code: "NOT_FOUND" });
     // A repeat of the same request makes nothing more.
@@ -264,5 +266,21 @@ describe("tenant isolation in the database (docs/04, threat 8)", () => {
     ).toEqual({
       code: "NOT_FOUND",
     });
+  });
+});
+
+describe("how members see each other", () => {
+  it("names an account by its phone number mostly hidden, never the whole of it", async () => {
+    const phone = `+2519${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`;
+    const account = (await db.app.query("INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', $1, now()) RETURNING id::text AS id", [phone]))
+      .rows[0] as { id: string };
+    const { owner, id } = await made();
+    const { invite } = value(await inviteMember(context(), { userId: owner }, { idempotencyKey: key(), organisationId: id, role: "viewer" })).response;
+    value(await acceptInvite(context(), { userId: account.id }, { idempotencyKey: key(), invite: shown(invite) }));
+    const members = value(await organisationFor(context(), { userId: owner }, id)).members;
+    expect(members.map((m) => m.label)).toEqual([owner, phoneHint(phone)]);
+    expect(JSON.stringify(members)).not.toContain(phone.slice(4));
+    expect(phoneHint("+251911234567")).toBe("09•• ••• 567");
+    expect(phoneHint("+251711234567")).toBe("07•• ••• 567");
   });
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useNavigation } from "react-router";
+import { Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useNavigation, useSearchParams } from "react-router";
 import { api } from "../lib/api.server.js";
 import type { Membership } from "../lib/business.js";
 import { problemMessage } from "../lib/format.js";
@@ -39,10 +39,16 @@ export default function Business() {
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== "idle";
   const t = useMessages().business;
+  const left = useSearchParams()[0].get("left") === "1";
   return (
     <main>
       <h1>{t.title}</h1>
       <p className="muted">{t.intro}</p>
+      {left ? (
+        <p className="banner ok" role="status" data-left>
+          <span>{t.left}</span>
+        </p>
+      ) : null}
 
       <section aria-labelledby="yours-heading">
         <h2 id="yours-heading">{t.yours}</h2>
@@ -84,6 +90,9 @@ export default function Business() {
           </button>
         </Form>
       </section>
+      <p className="after-action">
+        <Link to="/business/join">{t.joinLink}</Link>
+      </p>
     </main>
   );
 }
