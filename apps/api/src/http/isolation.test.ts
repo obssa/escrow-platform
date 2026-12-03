@@ -81,6 +81,7 @@ const ORG_ROUTES: Readonly<Record<string, { readonly body?: unknown; readonly qu
   "POST /v1/orgs/:id/webhooks": { body: { url: "https://hooks.example.com/escrow", events: ["deal.funded"] } },
   "GET /v1/orgs/:id/webhooks": {},
   "POST /v1/orgs/:id/webhooks/:endpointId/rotate-secret": {},
+  "GET /v1/orgs/:id/webhooks/:endpointId": {},
   "POST /v1/orgs/:id/webhooks/:endpointId/disable": {},
   "GET /v1/orgs/:id/webhooks/:endpointId/deliveries": {},
   "GET /v1/orgs/:id/webhook-deliveries/:deliveryId": {},

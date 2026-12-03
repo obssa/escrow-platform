@@ -5,7 +5,7 @@ import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
 import { transactFor } from "../platform/db.js";
 import { allMigrations } from "../platform/migrations.js";
 import { acceptInvite, createOrganisation, inviteMember } from "./org-flow.js";
-import { addEndpoint, disableEndpoint, listEndpoints, openSecret, rotateSecret, sealSecret, WEBHOOK_LIMITS } from "./webhooks.js";
+import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, openSecret, rotateSecret, sealSecret, WEBHOOK_LIMITS } from "./webhooks.js";
 
 /** An organisation's webhook endpoints (R4 step 4; docs/adr/0007-developer-platform.md, section 3). */
 
@@ -227,6 +227,24 @@ describe("a webhook endpoint", () => {
     const last = page.endpoints.at(-1);
     const after = value(await listEndpoints(context(), me, shop.id, { after: `${last?.madeAt}.${last?.id}` }));
     expect(after.endpoints).toEqual([]);
+  });
+
+  it("is read one at a time by its id, for those who manage them, never with its secret", async () => {
+    const shop = await business("One Hook PLC");
+    const made = value(
+      await addEndpoint(
+        context(),
+        { userId: shop.owner },
+        { idempotencyKey: key(), organisationId: shop.id, url: "https://hooks.example.com/one", events: ["deal.funded"] },
+      ),
+    ).response;
+    const seen = value(await getEndpoint(context(), { userId: shop.owner }, shop.id, made.endpoint.id));
+    expect(seen).toEqual(made.endpoint);
+    expect(JSON.stringify(seen)).not.toContain("whsec_");
+    const other = await business("Other One Hook PLC");
+    expect(failure(await getEndpoint(context(), { userId: other.owner }, other.id, made.endpoint.id))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await getEndpoint(context(), { userId: other.owner }, shop.id, made.endpoint.id))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await getEndpoint(context(), { userId: shop.owner }, shop.id, "nope"))).toEqual({ code: "NOT_FOUND" });
   });
 
   it("is the organisation's alone", async () => {

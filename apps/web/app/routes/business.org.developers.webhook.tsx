@@ -22,8 +22,8 @@ export async function loader({ request, params }: { request: Request; params: { 
   if (!mayManageKeys(org.role) || !ENTITY_ID.test(endpointId)) throw data("Not found", { status: 404 });
   const asked = new URL(request.url).searchParams.get("after");
   const after = asked !== null && PAGE_AFTER.test(asked) ? asked : null;
-  const [endpoints, page] = await Promise.all([
-    api<{ readonly endpoints: readonly Endpoint[] }>("GET", `/v1/orgs/${org.id}/webhooks`, { user: caller }),
+  const [endpoint, page] = await Promise.all([
+    api<Endpoint>("GET", `/v1/orgs/${org.id}/webhooks/${endpointId}`, { user: caller }),
     api<{ readonly deliveries: readonly Delivery[]; readonly next: string | null }>(
       "GET",
       `/v1/orgs/${org.id}/webhooks/${endpointId}/deliveries${after === null ? "" : `?${new URLSearchParams({ after }).toString()}`}`,
@@ -35,8 +35,7 @@ export async function loader({ request, params }: { request: Request; params: { 
     if (page.problem.status === 404 || page.problem.status === 403) throw data("Not found", { status: 404 });
     throw data(problemMessage(page.problem.code, lang), { status: page.problem.status });
   }
-  const endpoint = endpoints.ok ? endpoints.value.endpoints.find((each) => each.id === endpointId) : undefined;
-  return { url: endpoint?.url ?? "", deliveries: page.value.deliveries, next: page.value.next, after };
+  return { url: endpoint.ok ? endpoint.value.url : "", deliveries: page.value.deliveries, next: page.value.next, after };
 }
 
 export default function Deliveries() {

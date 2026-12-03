@@ -145,6 +145,23 @@ Run by a review agent that was given the code and the questions, not my reasonin
 
 Not fixed here: a worker past its lease (see the table below), and a real party directory that queries the database inside these transactions could need a second connection (none does today).
 
+## Sixty-seventh independent review, 3 Dec 2026: #148, #150 and #151 (the developer screens, the SDK, R4's gate)
+
+Run by a review agent given the code, not my reasoning; it ran the web, SDK and type checks, and a throwaway SDK test. Nothing that moves money; no key or secret leaks from the screens. Fixed in #152:
+
+| Severity | Finding                                                                                                                  | Fix                                                                                                                           |
+| -------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| Medium   | The gate said every answer matches the OpenAPI document; only refusals and the SDK's run were checked                    | The gate says what it checks; successful answers described field by field are for later                                       |
+| Medium   | A leaked key with `webhooks.manage` could rotate the organisation's secret, take its address over and sign forged events | Rotating a secret is for a person, with the PIN, never a key; adding an address by key stays, for the owner (checklist, API2) |
+| Medium   | The SDK gave a proxy's HTML error as a SyntaxError, not an EscrowError                                                   | Any answer that is not the API's is an EscrowError                                                                            |
+| Medium   | The SDK made a new idempotency key per call and never retried: a retry after a lost answer made a second deal            | A request with no answer is sent once more under the same key; the comment and README say to pass one's own key               |
+| Medium   | The developer screens showed only the first fifty keys and addresses; one further back could not be revoked              | Older keys and addresses a page at a time; an address read by its id                                                          |
+| Low      | An id of `.` or `..` sent the SDK to another route                                                                       | Refused                                                                                                                       |
+| Low      | The export body was not strict                                                                                           | Strict                                                                                                                        |
+| Low      | Contract tests that could not fail as meant; staff and public routes not tried with a key                                | No 401 or 403 past the key, lists answer 200; every route without a key scope refuses one                                     |
+| Low      | The document named no way in for people or staff                                                                         | Sessions for people and staff described                                                                                       |
+| Low      | A failed delivery or a refused address did not say why                                                                   | Said, in English and Amharic                                                                                                  |
+
 ## The R4 gate: the API security checklist (OWASP API Security Top 10, 2023), 3 Dec 2026
 
 What answers each item for the public API (an organisation's key and its routes), with the tests that hold it. Written

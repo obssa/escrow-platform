@@ -83,6 +83,14 @@ export default function DeliveryPage() {
             <dt>{t.stateLabel}</dt>
             <dd>{delivery.state === "pending" && delivery.nextAt !== null ? t.nextTry(whenText(delivery.nextAt, lang)) : t.state[delivery.state]}</dd>
           </div>
+          {delivery.lastError !== null ? (
+            <div data-delivery-error={delivery.lastError}>
+              <dt>{t.why}</dt>
+              <dd>
+                {t.failedBecause[delivery.lastError] ?? (delivery.lastError.startsWith("HTTP_") ? `HTTP ${delivery.lastError.slice(5)}` : delivery.lastError)}
+              </dd>
+            </div>
+          ) : null}
           <div>
             <dt>{t.messageId}</dt>
             <dd className="link-address">msg_{delivery.id}</dd>

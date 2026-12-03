@@ -58,7 +58,7 @@ import { changeLinkTerms, createLink, disableLink, getLink, listLinks, publicLin
 import { type OrgPermission, orgMay } from "../organisations/roles.js";
 import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../organisations/statements.js";
 import { getDelivery, listDeliveries, resendDelivery } from "../organisations/webhook-delivery.js";
-import { addEndpoint, disableEndpoint, listEndpoints, rotateSecret, type WebhookContext } from "../organisations/webhooks.js";
+import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret, type WebhookContext } from "../organisations/webhooks.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
@@ -198,7 +198,7 @@ const param = (call: Call, name: string): string => call.params[name] as string;
 const id = (call: Call): string => param(call, "id");
 
 const statementQuery = z.object({ from: z.string().max(10), to: z.string().max(10) });
-const exportBody = z.object({ kind: z.enum(EXPORT_KINDS), from: z.string().max(10), to: z.string().max(10) });
+const exportBody = z.object({ kind: z.enum(EXPORT_KINDS), from: z.string().max(10), to: z.string().max(10) }).strict();
 /** A list's page: `after` is the previous page's `next`. */
 const pageQuery = z.object({ after: z.string().max(60).optional() });
 const webhookBody = z.object({ url: z.string().min(1).max(500), events: z.array(z.string().max(40)).min(1).max(10) }).strict();
@@ -410,9 +410,9 @@ export const routes: readonly Route[] = [
   {
     method: "POST",
     path: "/v1/orgs/:id/webhooks/:endpointId/rotate-secret",
-    summary: "A new signing secret for an endpoint, shown once; the one before keeps signing beside it for a day.",
+    summary:
+      "A new signing secret for an endpoint, shown once; the one before keeps signing beside it for a day. A person, with the PIN: never an API key, which could then sign for the organisation.",
     access: "user",
-    apiKey: "webhooks.manage",
     idempotent: true,
     stepUp: true,
     handle: async (call) =>
@@ -423,6 +423,14 @@ export const routes: readonly Route[] = [
           endpointId: param(call, "endpointId"),
         })) as Result<Answer<Json>, Failure>,
       ),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/webhooks/:endpointId",
+    summary: "One of the organisation's webhook endpoints; never its secret.",
+    access: "user",
+    apiKey: "webhooks.manage",
+    handle: async (call) => plain((await getEndpoint(call.ctx, call.actor, id(call), param(call, "endpointId"))) as Result<Json, Failure>),
   },
   {
     method: "POST",
@@ -1704,6 +1712,12 @@ const PROBLEM_SCHEMA = {
 };
 
 /** An OpenAPI 3.1 description of every route, made from the same table the server is made from. */
+function securityOf(route: Route): Json {
+  if (route.access === "user") return route.apiKey === undefined ? [{ session: [] }] : [{ session: [] }, { apiKey: [route.apiKey] }];
+  if (route.access === "staff") return [{ staffSession: [] }];
+  return [];
+}
+
 export function openApi(): Json {
   const paths: Record<string, Record<string, Json>> = {};
   for (const route of routes) {
@@ -1731,11 +1745,10 @@ export function openApi(): Json {
       },
     };
     if (route.permission !== undefined) operation["x-staff-permission"] = route.permission;
-    // A route an organisation's API key may use, and the scope the key needs (ADR 0007, section 2).
-    if (route.apiKey !== undefined) {
-      operation["x-api-key-scope"] = route.apiKey;
-      operation["security"] = [{ apiKey: [route.apiKey] }];
-    }
+    // How it is called: a person's session (or, where it says so, an organisation's API key with its scope; ADR 0007,
+    // section 2), a staff member's session, or neither.
+    if (route.apiKey !== undefined) operation["x-api-key-scope"] = route.apiKey;
+    operation["security"] = securityOf(route);
     if (route.stepUp !== undefined) operation["x-step-up"] = route.stepUp === true ? "always" : "when it moves money";
     if (route.body !== undefined) {
       const { $schema: _dialect, ...schema } = z.toJSONSchema(route.body) as Record<string, Json>;
@@ -1754,6 +1767,8 @@ export function openApi(): Json {
     components: {
       schemas: { Problem: PROBLEM_SCHEMA },
       securitySchemes: {
+        session: { type: "http", scheme: "bearer", description: "A person's session, from signing in (ADR 0005)." },
+        staffSession: { type: "http", scheme: "bearer", description: "A staff member's session, through the back office only." },
         apiKey: {
           type: "http",
           scheme: "bearer",

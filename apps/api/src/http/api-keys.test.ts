@@ -224,7 +224,7 @@ describe("an API key over HTTP", () => {
         "GET /v1/orgs/:id/exports statements.read",
         "POST /v1/orgs/:id/webhooks webhooks.manage",
         "GET /v1/orgs/:id/webhooks webhooks.manage",
-        "POST /v1/orgs/:id/webhooks/:endpointId/rotate-secret webhooks.manage",
+        "GET /v1/orgs/:id/webhooks/:endpointId webhooks.manage",
         "POST /v1/orgs/:id/webhooks/:endpointId/disable webhooks.manage",
         "GET /v1/orgs/:id/webhooks/:endpointId/deliveries webhooks.manage",
         "GET /v1/orgs/:id/webhook-deliveries/:deliveryId webhooks.manage",

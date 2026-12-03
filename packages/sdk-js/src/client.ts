@@ -1,9 +1,11 @@
 /**
  * A client for the escrow API with an organisation's API key (docs/adr/0007-developer-platform.md, sections 2 and 4).
  * Every method is one route that takes a key, named with its scope in ROUTES: the API's own tests check the table
- * against its routes, so the two cannot drift apart. Each POST carries an idempotency key, made here unless given, so
- * a request sent again after a lost answer does its work once. A refusal comes back as an EscrowError with the API's
- * problem details. Nothing beyond the platform's fetch and crypto.
+ * against its routes, so the two cannot drift apart. Each POST carries an idempotency key, made here unless given; a
+ * request that never reached the API (no answer at all) is sent once more under the same key, so it does its work once.
+ * Sending your own key for an order (say, its id) keeps that true across your own retries too. A refusal comes back as
+ * an EscrowError with the API's problem details, whatever was in the way answered. Nothing beyond the platform's fetch
+ * and crypto.
  */
 
 export type Scope = "deals.read" | "deals.write" | "links.read" | "links.write" | "statements.read" | "webhooks.manage";
@@ -30,7 +32,7 @@ export const ROUTES = {
   "statements.exports": ["GET", "/v1/orgs/:id/exports", "statements.read"],
   "webhooks.list": ["GET", "/v1/orgs/:id/webhooks", "webhooks.manage"],
   "webhooks.add": ["POST", "/v1/orgs/:id/webhooks", "webhooks.manage"],
-  "webhooks.rotateSecret": ["POST", "/v1/orgs/:id/webhooks/:endpointId/rotate-secret", "webhooks.manage"],
+  "webhooks.get": ["GET", "/v1/orgs/:id/webhooks/:endpointId", "webhooks.manage"],
   "webhooks.disable": ["POST", "/v1/orgs/:id/webhooks/:endpointId/disable", "webhooks.manage"],
   "webhooks.deliveries": ["GET", "/v1/orgs/:id/webhooks/:endpointId/deliveries", "webhooks.manage"],
   "webhooks.delivery": ["GET", "/v1/orgs/:id/webhook-deliveries/:deliveryId", "webhooks.manage"],
@@ -106,20 +108,31 @@ export class Escrow {
     const path = template.replace(/:([A-Za-z]+)/g, (_, key: string) => {
       const value = values[key];
       if (value === undefined) throw new Error(`${name} needs ${key}`);
+      // Never a dot segment: the address would be read as another route's.
+      if (value === "" || value === "." || value === "..") throw new Error(`${name}: ${key} is not an id`);
       return encodeURIComponent(value);
     });
     const query = new URLSearchParams(Object.entries(input.query ?? {}).filter((entry): entry is [string, string] => entry[1] !== undefined)).toString();
     const headers: Record<string, string> = { authorization: `Bearer ${this.#options.apiKey}`, accept: "application/json" };
     if (method === "POST") headers["idempotency-key"] = input.idempotencyKey ?? this.#options.idempotencyKey();
     if (input.body !== undefined) headers["content-type"] = "application/json";
-    const response = await this.#options.fetch(`${this.#options.baseUrl}${path}${query === "" ? "" : `?${query}`}`, {
-      method,
-      headers,
-      ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
-      redirect: "error",
-    });
+    const send = () =>
+      this.#options.fetch(`${this.#options.baseUrl}${path}${query === "" ? "" : `?${query}`}`, {
+        method,
+        headers,
+        ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
+        redirect: "error",
+      });
+    // No answer at all (the network, not the API): once more, under the same idempotency key.
+    const response = await send().catch(() => send());
     const text = await response.text();
-    const body = text === "" ? null : (JSON.parse(text) as { readonly [key: string]: Json });
+    let body: { readonly [key: string]: Json } | null = null;
+    try {
+      body = text === "" ? null : (JSON.parse(text) as { readonly [key: string]: Json });
+    } catch {
+      // Not the API's answer (a proxy's page, say): a refusal without details, or a success that cannot be read.
+      throw new EscrowError(response.ok ? 502 : response.status, null);
+    }
     if (!response.ok) throw new EscrowError(response.status, body);
     return body as T;
   }
@@ -162,7 +175,8 @@ export class Escrow {
     list: (query: { readonly after?: string | undefined } = {}) => this.call<Page<"endpoints">>("webhooks.list", {}, { query }),
     /** The secret is in the answer once: keep it, to verify each message (`verifyWebhook`). */
     add: (body: { readonly url: string; readonly events: readonly string[] }, options: Options = {}) => this.call("webhooks.add", {}, { body, ...options }),
-    rotateSecret: (endpointId: string, options: Options = {}) => this.call("webhooks.rotateSecret", { endpointId }, options),
+    /** One address, never its secret. Its secret is rotated by a person, with the PIN: never with a key. */
+    get: (endpointId: string) => this.call("webhooks.get", { endpointId }),
     disable: (endpointId: string, options: Options = {}) => this.call("webhooks.disable", { endpointId }, options),
     deliveries: (endpointId: string, query: { readonly after?: string | undefined } = {}) =>
       this.call<Page<"deliveries">>("webhooks.deliveries", { endpointId }, { query }),
