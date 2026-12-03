@@ -164,7 +164,7 @@ describe("an organisation's statement", () => {
         title: terms().item.title,
         price: done.quote.price.amount,
         buyerPays: buyerPays.amount,
-        sellerFee: String(BigInt(buyerPays.amount) - BigInt(sellerReceives.amount)),
+        sellerFee: String(BigInt(done.quote.price.amount) - BigInt(sellerReceives.amount)),
         sellerReceives: sellerReceives.amount,
       }),
       expect.objectContaining({ id: waiting.deal.id, state: "AGREED" }),
