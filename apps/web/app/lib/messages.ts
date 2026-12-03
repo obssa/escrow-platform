@@ -312,6 +312,8 @@ const en = {
       },
     },
     links: {
+      older: "Older links",
+      newest: "Back to the newest",
       title: "Payment links",
       intro:
         "A payment link holds terms your organisation accepts once. Anyone with its address or QR code reads them, confirms each key point and buys; the money is held until they have the item.",
@@ -901,6 +903,8 @@ const am: Messages = {
       },
     },
     links: {
+      older: "የቆዩ ሊንኮች",
+      newest: "ወደ አዲሶቹ ተመለስ",
       title: "የክፍያ ሊንኮች",
       intro: "የክፍያ ሊንክ ድርጅትዎ አንድ ጊዜ የተቀበላቸውን ውሎች ይይዛል። አድራሻውን ወይም QR ኮዱን ያገኘ ሁሉ ያነባቸዋል፣ እያንዳንዱን ቁልፍ ነጥብ ያረጋግጣል፣ ይገዛል፤ ዕቃውን እስኪያገኝ ገንዘቡ ይያዛል።",
       none: "ገና የክፍያ ሊንክ የለም።",

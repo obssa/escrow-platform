@@ -20,10 +20,26 @@ export async function membershipOf(request: Request, caller: Caller, orgId: stri
   return org;
 }
 
-/** The organisation's links, newest first. */
-export async function linksOf(request: Request, caller: Caller, orgId: string, lang: Lang): Promise<readonly OrgLink[]> {
-  const found = await api<{ readonly links: readonly OrgLink[] }>("GET", `/v1/orgs/${orgId}/links`, { user: caller });
-  if (found.ok) return found.value.links;
+/** The organisation's links, newest first, a page at a time: `after` is the previous page's `next`. */
+export async function linksOf(
+  request: Request,
+  caller: Caller,
+  orgId: string,
+  lang: Lang,
+  after: string | null = null,
+): Promise<{ readonly links: readonly OrgLink[]; readonly next: string | null }> {
+  const query = after === null ? "" : `?${new URLSearchParams({ after }).toString()}`;
+  const found = await api<{ readonly links: readonly OrgLink[]; readonly next: string | null }>("GET", `/v1/orgs/${orgId}/links${query}`, { user: caller });
+  if (found.ok) return found.value;
+  await throwIfSignedOut(request, found.problem);
+  if (found.problem.status === 404 || found.problem.status === 403) throw data("Not found", { status: 404 });
+  throw data(problemMessage(found.problem.code, lang), { status: found.problem.status });
+}
+
+/** One of the organisation's links; a page "not found" when it is not there. */
+export async function linkOf(request: Request, caller: Caller, orgId: string, linkId: string, lang: Lang): Promise<OrgLink> {
+  const found = await api<OrgLink>("GET", `/v1/orgs/${orgId}/links/${encodeURIComponent(linkId)}`, { user: caller });
+  if (found.ok) return found.value;
   await throwIfSignedOut(request, found.problem);
   if (found.problem.status === 404 || found.problem.status === 403) throw data("Not found", { status: 404 });
   throw data(problemMessage(found.problem.code, lang), { status: found.problem.status });

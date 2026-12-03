@@ -54,7 +54,7 @@ import {
   removeMember,
   revokeInvite,
 } from "../organisations/org-flow.js";
-import { changeLinkTerms, createLink, disableLink, listLinks, publicLink } from "../organisations/payment-links.js";
+import { changeLinkTerms, createLink, disableLink, getLink, listLinks, publicLink } from "../organisations/payment-links.js";
 import { type OrgPermission, orgMay } from "../organisations/roles.js";
 import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../organisations/statements.js";
 import type { Answer, Json } from "../platform/idempotency.js";
@@ -197,6 +197,8 @@ const id = (call: Call): string => param(call, "id");
 
 const statementQuery = z.object({ from: z.string().max(10), to: z.string().max(10) });
 const exportBody = z.object({ kind: z.enum(EXPORT_KINDS), from: z.string().max(10), to: z.string().max(10) });
+/** A list's page: `after` is the previous page's `next`. */
+const pageQuery = z.object({ after: z.string().max(60).optional() });
 const keyBody = z.object({ name: z.string().min(1).max(KEY_LIMITS.nameLength), scopes: z.array(z.string().max(30)).min(1).max(6) }).strict();
 
 const orgDealsQuery = z.object({
@@ -378,9 +380,11 @@ export const routes: readonly Route[] = [
   {
     method: "GET",
     path: "/v1/orgs/:id/keys",
-    summary: "The organisation's API keys, newest first, revoked ones too; never the keys themselves. Owners, admins, developers.",
+    summary: "The organisation's API keys, newest first, revoked ones too, fifty at a time; never the keys themselves. Owners, admins, developers.",
     access: "user",
-    handle: async (call) => plain((await listKeys(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
+    query: pageQuery,
+    handle: async (call) =>
+      plain((await listKeys(call.ctx, call.actor, id(call), { after: (call.query as z.infer<typeof pageQuery>).after })) as Result<Json, Failure>),
   },
   {
     method: "POST",
@@ -463,10 +467,20 @@ export const routes: readonly Route[] = [
   {
     method: "GET",
     path: "/v1/orgs/:id/links",
-    summary: "An organisation's payment links, newest first, for any member.",
+    summary: "An organisation's payment links, newest first, fifty at a time, for any member. `after` is the previous page's `next`.",
     access: "user",
     apiKey: "links.read",
-    handle: async (call) => plain((await listLinks(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
+    query: pageQuery,
+    handle: async (call) =>
+      plain((await listLinks(call.ctx, call.actor, id(call), { after: (call.query as z.infer<typeof pageQuery>).after })) as Result<Json, Failure>),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/links/:linkId",
+    summary: "One of the organisation's payment links, for any member.",
+    access: "user",
+    apiKey: "links.read",
+    handle: async (call) => plain((await getLink(call.ctx, call.actor, id(call), param(call, "linkId"))) as Result<Json, Failure>),
   },
   {
     method: "GET",

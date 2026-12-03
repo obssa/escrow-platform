@@ -7,6 +7,7 @@ import { transactFor } from "../platform/db.js";
 import { allMigrations } from "../platform/migrations.js";
 import { API_KEY, keyCaller, listKeys, makeKey, mayGiveScopes, revokeKey } from "./api-keys.js";
 import { acceptInvite, createOrganisation, inviteMember, removeMember } from "./org-flow.js";
+import { LINKS_PAGE } from "./payment-links.js";
 
 /** An organisation's API keys (R4 step 2; docs/adr/0007-developer-platform.md, section 1). */
 
@@ -165,5 +166,21 @@ describe("an organisation's API keys", () => {
     // which is gone (the HTTP tests show the refusal).
     expect(value(await listKeys(context(), { userId: shop.owner }, shop.id)).keys.map((k) => [k.id, k.madeBy])).toEqual([[made.view.id, developer]]);
     expect(await keyCaller(context(), made.key as string)).toMatchObject({ madeBy: developer });
+  });
+});
+
+describe("an organisation's keys, a page at a time (R4 step 3)", () => {
+  it("come fifty at a time, newest first", async () => {
+    const shop = await business("Many Keys PLC");
+    for (let n = 0; n <= LINKS_PAGE; n += 1) {
+      clock.now = START + n * 1_000;
+      value(await makeKey(context(), { userId: shop.owner }, { idempotencyKey: key(), organisationId: shop.id, name: `Key ${n}`, scopes: ["deals.read"] }));
+    }
+    clock.now = START;
+    const first = value(await listKeys(context(), { userId: shop.owner }, shop.id));
+    expect([first.keys.length, first.keys[0]?.name]).toEqual([LINKS_PAGE, `Key ${LINKS_PAGE}`]);
+    const second = value(await listKeys(context(), { userId: shop.owner }, shop.id, { after: first.next as string }));
+    expect([second.keys.map((k) => k.name), second.next]).toEqual([["Key 0"], null]);
+    expect(failure(await listKeys(context(), { userId: shop.owner }, shop.id, { after: "x" }))).toEqual({ code: "INVALID_REQUEST" });
   });
 });

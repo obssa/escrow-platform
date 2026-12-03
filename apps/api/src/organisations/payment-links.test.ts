@@ -11,7 +11,7 @@ import type { LinkTerms } from "../deals/terms.js";
 import { transact, transactFor } from "../platform/db.js";
 import { allMigrations } from "../platform/migrations.js";
 import { acceptInvite, createOrganisation, inviteMember } from "./org-flow.js";
-import { changeLinkTerms, createLink, disableLink, listLinks, publicLink } from "./payment-links.js";
+import { changeLinkTerms, createLink, disableLink, getLink, LINKS_PAGE, listLinks, publicLink } from "./payment-links.js";
 
 /** Payment links (R3 step 4; docs/adr/0006-organisations-and-payment-links.md, section 3). */
 
@@ -389,5 +389,32 @@ describe("payment links kept apart by row-level security (docs/04, threat 8)", (
     expect(
       failure(await changeLinkTerms(context(), { userId: b.owner }, { idempotencyKey: key(), organisationId: b.id, linkId: made.id, terms: linkTerms() })),
     ).toEqual({ code: "NOT_FOUND" });
+  });
+});
+
+describe("an organisation's links, a page at a time (R4 step 3)", () => {
+  it("come fifty at a time, newest first, each page starting where the last ended; one is read by its id", async () => {
+    const shop = await business("Many Links PLC");
+    const made: string[] = [];
+    for (let n = 0; n <= LINKS_PAGE; n += 1) {
+      clock.now = START + n * 1_000;
+      made.push((await link(shop.id, shop.owner)).id);
+    }
+    clock.now = START;
+    const first = value(await listLinks(context(), { userId: shop.owner }, shop.id));
+    expect(first.links.map((l) => l.id)).toEqual([...made].reverse().slice(0, LINKS_PAGE));
+    expect(first.next).not.toBeNull();
+    const second = value(await listLinks(context(), { userId: shop.owner }, shop.id, { after: first.next as string }));
+    expect([second.links.map((l) => l.id), second.next]).toEqual([[made[0]], null]);
+    for (const bad of ["", "x", "1.2", `${START}.not-an-id`])
+      expect(failure(await listLinks(context(), { userId: shop.owner }, shop.id, { after: bad }))).toEqual({ code: "INVALID_REQUEST" });
+
+    // One by its id: for any member; another organisation's, or none, is not there.
+    const viewer = await join(shop.id, shop.owner, "viewer");
+    expect(value(await getLink(context(), { userId: viewer }, shop.id, made[0] as string)).id).toBe(made[0]);
+    const other = await business("Few Links PLC");
+    expect(failure(await getLink(context(), { userId: other.owner }, other.id, made[0] as string))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await getLink(context(), { userId: other.owner }, shop.id, made[0] as string))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await getLink(context(), { userId: shop.owner }, shop.id, "nope"))).toEqual({ code: "NOT_FOUND" });
   });
 });

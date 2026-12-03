@@ -67,6 +67,7 @@ const ORG_ROUTES: Readonly<Record<string, { readonly body?: unknown; readonly qu
   "POST /v1/orgs/:id/members/:memberId/remove": {},
   "POST /v1/orgs/:id/links": { body: { terms: LINK_TERMS } },
   "GET /v1/orgs/:id/links": {},
+  "GET /v1/orgs/:id/links/:linkId": {},
   "GET /v1/orgs/:id/deals": { query: "?view=all" },
   "GET /v1/orgs/:id/summary": {},
   "GET /v1/orgs/:id/statement": { query: "?from=2026-01-01&to=2026-12-31" },
