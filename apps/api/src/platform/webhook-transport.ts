@@ -1,13 +1,15 @@
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
-import { request as httpsRequest } from "node:https";
+import type { Agent as HttpAgent } from "node:http";
+import { Agent, request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
 import { isPublicAddress } from "./public-address.js";
 
 /**
  * Sending one webhook (ADR 0007, section 3). The name is looked up again as the connection is made, and the connection
  * is made only to public addresses, so a name that leads somewhere else since it was registered (or now, for a moment)
- * reaches nothing inside. Redirects are never followed; at most the first 1,024 characters of the answer are kept;
- * fifteen seconds, then it is given up.
+ * reaches nothing inside. Its own agent, never one an environment proxy would take over (review of #147). Redirects are
+ * never followed; at most the first 1,024 characters of the answer are kept, without control characters. One deadline
+ * for the whole of it, the lookup and a slow answer included: then it is given up.
  */
 
 export interface WebhookRequest {
@@ -48,20 +50,32 @@ export function retryAfterMs(value: string | undefined, now: number): number | n
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 24 * 3_600_000) : null;
 }
 
-export function httpsTransport(options: { readonly request?: typeof httpsRequest; readonly lookup?: LookupFunction } = {}): WebhookSend {
+/** What may be kept of an answer: printable text, tabs and line breaks; never NUL or other control characters. */
+export function cleanExcerpt(text: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this removes
+  return text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").slice(0, EXCERPT);
+}
+
+export function httpsTransport(
+  options: { readonly request?: typeof httpsRequest; readonly lookup?: LookupFunction; readonly agent?: Agent | HttpAgent } = {},
+): WebhookSend {
   const send = options.request ?? httpsRequest;
   const lookup = options.lookup ?? publicLookup();
+  // Its own agent, without keep-alive: no environment proxy is ever used, and no connection outlives its webhook.
+  const agent = options.agent ?? new Agent({ keepAlive: false });
   return (webhook) =>
     new Promise<WebhookAnswer>((resolve) => {
       let settled = false;
+      let deadline: NodeJS.Timeout | undefined;
       const finish = (answer: WebhookAnswer) => {
         if (settled) return;
         settled = true;
+        clearTimeout(deadline);
         resolve(answer);
       };
       const outgoing = send(
         webhook.url,
-        { method: "POST", headers: { ...webhook.headers, "content-length": String(Buffer.byteLength(webhook.body)) }, lookup, timeout: webhook.timeoutMs },
+        { method: "POST", headers: { ...webhook.headers, "content-length": String(Buffer.byteLength(webhook.body)) }, lookup, agent: agent as Agent },
         (response) => {
           let excerpt = "";
           response.setEncoding("utf8");
@@ -72,17 +86,18 @@ export function httpsTransport(options: { readonly request?: typeof httpsRequest
           const done = () =>
             finish({
               status: response.statusCode ?? 0,
-              excerpt,
+              excerpt: cleanExcerpt(excerpt),
               retryAfterMs: retryAfterMs(response.headers["retry-after"] as string | undefined, Date.now()),
             });
           response.on("end", done);
           response.on("close", done);
         },
       );
-      outgoing.on("timeout", () => {
+      // The whole of it, however slowly the other side answers: then given up (review of #147).
+      deadline = setTimeout(() => {
         finish({ error: "TIMEOUT" });
         outgoing.destroy();
-      });
+      }, webhook.timeoutMs);
       outgoing.on("error", (error) => finish({ error: error.message === "NOT_PUBLIC" ? "NOT_PUBLIC" : "CONNECTION" }));
       outgoing.end(webhook.body);
     });

@@ -8,7 +8,7 @@ import { pollOpenPayments } from "../deals/funding-flow.js";
 import { pollSubmittedRefunds } from "../deals/refund-flow.js";
 import { pollSubmittedPayouts, type ReleaseContext, releaseElapsedInspections } from "../deals/release-flow.js";
 import { type PassOptions, processInbox, processOutbox } from "../deals/worker.js";
-import { deliverWebhooks } from "../organisations/webhook-delivery.js";
+import { deliverWebhooks, forgetOldExcerpts } from "../organisations/webhook-delivery.js";
 import type { WebhookContext } from "../organisations/webhooks.js";
 import { type AuditHead, type AuditWatch, newAuditWatch, watchAudit } from "../platform/audit.js";
 import { forgetOldStaffChallenges } from "../staff/staff-flow.js";
@@ -74,12 +74,6 @@ export async function round(
     ["poll_refunds", polling ? () => pollSubmittedRefunds(ctx, options.pass.limit, (error) => options.onError("poll_refunds", error)) : undefined],
     ["expire_deals", polling ? () => expireOverdueDeals(ctx, options.pass.limit, (error) => options.onError("expire_deals", error)) : undefined],
     ["disputes", polling ? () => moveDueDisputes(ctx, options.pass.limit, (error) => options.onError("disputes", error)) : undefined],
-    [
-      "webhooks",
-      "webhooks" in ctx
-        ? () => deliverWebhooks(ctx as ReleaseContext & Pick<WebhookContext, "webhooks">, options.pass.limit, (error) => options.onError("webhooks", error))
-        : undefined,
-    ],
     ["elapsed_inspections", () => releaseElapsedInspections(ctx, options.pass.limit, (error) => options.onError("elapsed_inspections", error))],
     [
       "audit",
@@ -100,7 +94,15 @@ export async function round(
             await forgetOldChallenges(ctx, 1_000),
             await forgetOldStaffChallenges(ctx, 1_000),
             await lapseOldChanges(ctx, 1_000),
+            ...("webhooks" in ctx ? [await forgetOldExcerpts(ctx as ReleaseContext & Pick<WebhookContext, "webhooks">, 1_000)] : []),
           ]
+        : undefined,
+    ],
+    // Last, after the steps that move money: a slow receiver never holds them up (review of #147).
+    [
+      "webhooks",
+      "webhooks" in ctx
+        ? () => deliverWebhooks(ctx as ReleaseContext & Pick<WebhookContext, "webhooks">, options.pass.limit, (error) => options.onError("webhooks", error))
         : undefined,
     ],
   ];
