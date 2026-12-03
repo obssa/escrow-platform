@@ -183,6 +183,23 @@ describe("an API key over HTTP", () => {
     expect(await one("SELECT DISTINCT api_key_id FROM app.deal_events WHERE deal_id = $1", [JSON.parse(theirs.body).id])).toEqual([{ api_key_id: null }]);
   });
 
+  it("registers the organisation's webhook endpoints with the scope for it, named as the key's", async () => {
+    const shop = await business("Hooks Key PLC");
+    const hooks = await keyFor(shop, ["webhooks.manage"]);
+    const made = await call("POST", `/v1/orgs/${shop.id}/webhooks`, withKey(hooks.presented), {
+      url: "https://hooks.example.com/escrow",
+      events: ["deal.funded"],
+    });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    expect(made.body.secret).toMatch(/^whsec_/);
+    const row = (await db.owner.query("SELECT made_by, api_key_id FROM app.webhook_endpoints WHERE id = $1", [made.body.endpoint.id])).rows[0];
+    expect(row).toEqual({ made_by: shop.owner, api_key_id: hooks.id });
+    expect((await call("GET", `/v1/orgs/${shop.id}/webhooks`, withKey(hooks.presented))).body.endpoints).toHaveLength(1);
+    // Without the scope, refused.
+    const reader = await keyFor(shop, ["deals.read"]);
+    expect((await call("GET", `/v1/orgs/${shop.id}/webhooks`, withKey(reader.presented))).body.code).toBe("FORBIDDEN");
+  });
+
   it("is named on the routes that take one, each with a scope, and only on routes for a person", () => {
     const taking = routes.filter((route) => route.apiKey !== undefined);
     expect(taking.map((route) => `${route.method} ${route.path} ${route.apiKey}`).sort()).toEqual(
@@ -205,11 +222,18 @@ describe("an API key over HTTP", () => {
         "GET /v1/orgs/:id/statement statements.read",
         "POST /v1/orgs/:id/exports statements.read",
         "GET /v1/orgs/:id/exports statements.read",
+        "POST /v1/orgs/:id/webhooks webhooks.manage",
+        "GET /v1/orgs/:id/webhooks webhooks.manage",
+        "POST /v1/orgs/:id/webhooks/:endpointId/rotate-secret webhooks.manage",
+        "POST /v1/orgs/:id/webhooks/:endpointId/disable webhooks.manage",
       ].sort(),
     );
     // Never what only a person may do: pay, accept as the buyer, answer a request to cancel or an offer, or change the
     // organisation's members, keys or payout account.
-    for (const route of taking) expect(route.stepUp === undefined || route.path.startsWith("/v1/orgs/:id/links"), route.path).toBe(true);
+    for (const route of taking)
+      expect(route.stepUp === undefined || route.path.startsWith("/v1/orgs/:id/links") || route.path.startsWith("/v1/orgs/:id/webhooks"), route.path).toBe(
+        true,
+      );
     for (const route of taking) expect(route.access).toBe("user");
   });
 });

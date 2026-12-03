@@ -71,6 +71,7 @@ const OWN_TABLES = [
   "payment_link_versions",
   "organisation_exports",
   "api_keys",
+  "webhook_endpoints",
 ];
 
 async function business(name: string) {
