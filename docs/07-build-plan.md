@@ -86,16 +86,16 @@ Designed in `docs/adr/0006-organisations-and-payment-links.md`. Started on 1 Dec
 
 Designed in `docs/adr/0007-developer-platform.md`. R4's gate: contract tests pass and the API security checklist is answered item by item.
 
-| #   | Step                                                                                                                       | Status                                                                                                          |
-| --- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| 1   | The plan: ADR 0007                                                                                                         | Done (#140)                                                                                                     |
-| 2   | API keys: made with step-up, shown once, stored hashed, scoped, revoked; a key as a third way in; limits per key           | Done (#141)                                                                                                     |
-| 3   | The public API for keys: which routes take one and with which scope; pagination on every list; the isolation test for keys | Done: the routes that take a key, each with its scope (#142); lists a page at a time, one link by its id (#143) |
-| 4   | Webhook endpoints and deliveries: Standard Webhooks signing, retries, the delivery log and resend, the address checks      | In progress: endpoints registered, rotated and switched off, the address checks (#145); next, sending them      |
-| 5   | Developer screens: keys, endpoints, deliveries                                                                             | To do                                                                                                           |
-| 6   | The SDK (`packages/sdk-js`), generated from OpenAPI, with webhook verification                                             | To do                                                                                                           |
-| 7   | Commission splits, once the owner has answered ADR 0007, section 5                                                         | Waits on the owner                                                                                              |
-| 8   | The gate: contract tests; the OWASP API Security Top 10 checklist                                                          | To do                                                                                                           |
+| #   | Step                                                                                                                       | Status                                                                                                               |
+| --- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| 1   | The plan: ADR 0007                                                                                                         | Done (#140)                                                                                                          |
+| 2   | API keys: made with step-up, shown once, stored hashed, scoped, revoked; a key as a third way in; limits per key           | Done (#141)                                                                                                          |
+| 3   | The public API for keys: which routes take one and with which scope; pagination on every list; the isolation test for keys | Done: the routes that take a key, each with its scope (#142); lists a page at a time, one link by its id (#143)      |
+| 4   | Webhook endpoints and deliveries: Standard Webhooks signing, retries, the delivery log and resend, the address checks      | Done: endpoints, their secrets and the address checks (#145); sending, signed, retried, logged and sent again (#146) |
+| 5   | Developer screens: keys, endpoints, deliveries                                                                             | To do                                                                                                                |
+| 6   | The SDK (`packages/sdk-js`), generated from OpenAPI, with webhook verification                                             | To do                                                                                                                |
+| 7   | Commission splits, once the owner has answered ADR 0007, section 5                                                         | Waits on the owner                                                                                                   |
+| 8   | The gate: contract tests; the OWASP API Security Top 10 checklist                                                          | To do                                                                                                                |
 
 ## Technical tests that gate later features
 
