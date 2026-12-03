@@ -21,5 +21,7 @@ export default [
     route("links/new", "routes/business.org.links.new.tsx"),
     route("links/:link", "routes/business.org.links.link.tsx"),
     route("team", "routes/business.org.team.tsx"),
+    route("statements", "routes/business.org.statements.tsx"),
+    route("statements/export", "routes/business.org.statements.export.tsx"),
   ]),
 ] satisfies RouteConfig;
