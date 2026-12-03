@@ -69,7 +69,7 @@ R2 cannot go live without the payment company's answers (see below). These steps
 
 ## R3 steps (on the simulator, while R2 waits)
 
-Designed in `docs/adr/0006-organisations-and-payment-links.md`. Started on 1 Dec 2026 with the owner's go-ahead. R3's gate: tenant isolation tests pass and the checkout journey is tested end to end.
+Designed in `docs/adr/0006-organisations-and-payment-links.md`. Started on 1 Dec 2026 with the owner's go-ahead. R3's gate: tenant isolation tests pass and the checkout journey is tested end to end. Passed on 3 Dec 2026, on the simulator (#136, #CHK).
 
 | #   | Step                                                                                                                    | Status                                                                                                                                                                                                                                                                |
 | --- | ----------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -80,7 +80,7 @@ Designed in `docs/adr/0006-organisations-and-payment-links.md`. Started on 1 Dec
 | 5   | Hosted checkout in the web app: the link's page, sign-in, point-by-point acceptance, payment, confirmation; the QR code | Done (#124, #125); Chapa's real test-mode answers read (#127)                                                                                                                                                                                                         |
 | 6   | Business screens: dashboard, deals, links, team                                                                         | Done: the API (#128); the dashboard, the deals table by view, a deal opened as the organisation (#130); payment links made, shared, changed and switched off (#131); the team: members by role, invitations by link, roles changed, members removed or leaving (#132) |
 | 7   | Statements and CSV export, matching the ledger, every export recorded                                                   | Done: the API, statements from the ledger and every export recorded (#133); the statements screen, its totals and the CSV files, in English and Amharic (#134)                                                                                                        |
-| 8   | The gate: tenant isolation across every organisation route; the checkout journey end to end                             | In progress: tenant isolation in SQL on every table that names a deal or an organisation, and over HTTP on every organisation route (#136); next, the checkout journey end to end                                                                                     |
+| 8   | The gate: tenant isolation across every organisation route; the checkout journey end to end                             | Done: tenant isolation in SQL on every table that names a deal or an organisation, and over HTTP on every organisation route (#136); the checkout journey end to end, from the link to the money on its way to the business (#CHK)                                    |
 
 ## Technical tests that gate later features
 
