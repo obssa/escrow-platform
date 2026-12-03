@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { data, Form, Link, type MetaArgs, useLoaderData, useOutletContext } from "react-router";
+import { data, Form, Link, type MetaArgs, useLoaderData, useOutletContext, useRevalidator } from "react-router";
 import { api } from "../lib/api.server.js";
 import { etb } from "../lib/business.js";
 import { membershipOf } from "../lib/business.server.js";
@@ -55,6 +55,12 @@ export default function Statements() {
   const lang = useLang();
   const t = useMessages().business.statements;
   const here = `/business/${org.id}/statements`;
+  // A download leaves this page as it is: shortly after one is sent, the page reads again, so its list shows it and the
+  // next download carries a key of its own (one key per download, never two downloads under one).
+  const { revalidate } = useRevalidator();
+  const downloaded = () => {
+    window.setTimeout(() => void revalidate(), 1_500);
+  };
 
   return (
     <>
@@ -139,7 +145,7 @@ export default function Statements() {
         <p className="small muted">{t.downloadNote}</p>
         <div className="row">
           {(["deals", "movements"] as const).map((kind) => (
-            <Form key={kind} method="post" action={`${here}/export`} reloadDocument>
+            <Form key={kind} method="post" action={`${here}/export`} reloadDocument onSubmit={downloaded}>
               <input type="hidden" name="kind" value={kind} />
               <input type="hidden" name="from" value={statement.from} />
               <input type="hidden" name="to" value={statement.to} />

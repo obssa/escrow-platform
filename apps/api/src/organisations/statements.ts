@@ -249,12 +249,25 @@ export function exportStatement(
         ? { kind: "deals", from: period.from, to: period.to, rows: await dealRows(tx, ctx, organisationId, period) }
         : { kind: "movements", from: period.from, to: period.to, rows: await movementRows(tx, ctx, organisationId, period) };
     if (made.rows.length > STATEMENT_LIMITS.rows) return err({ code: "STATEMENT_TOO_LARGE" });
-    await tx.query(
+    const recorded = await tx.query(
       `INSERT INTO app.organisation_exports (organisation_id, member_id, idempotency_key, kind, period_from, period_to, row_count, made_at)
        VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, ${TS(8)})
-       ON CONFLICT (organisation_id, member_id, idempotency_key) DO NOTHING`,
+       ON CONFLICT (organisation_id, member_id, idempotency_key) DO NOTHING
+       RETURNING id`,
       [organisationId, member.userId, input.idempotencyKey, made.kind, period.from, period.to, made.rows.length, ctx.now()],
     );
+    if (recorded.rows.length === 0) {
+      // The same key again: a repeat of the same request is given the file again, as it was recorded once. Any other
+      // file or period under it is refused, so every file someone takes away is on the record (ADR 0006, section 4).
+      const first = (
+        await tx.query(
+          `SELECT kind, period_from::text AS period_from, period_to::text AS period_to FROM app.organisation_exports
+            WHERE organisation_id = $1 AND member_id = $2 AND idempotency_key = $3`,
+          [organisationId, member.userId, input.idempotencyKey],
+        )
+      ).rows[0] as { kind: string; period_from: string; period_to: string };
+      if (first.kind !== made.kind || first.period_from !== period.from || first.period_to !== period.to) return err({ code: "IDEMPOTENCY_KEY_REUSED" });
+    }
     return ok(made);
   });
 }

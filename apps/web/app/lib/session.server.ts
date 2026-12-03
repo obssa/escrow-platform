@@ -91,16 +91,25 @@ export async function currentUser(request: Request): Promise<string | null> {
   return caller.kind === "test" ? caller.userId : String(session.get("label") ?? "");
 }
 
-/** The person calling, or a redirect to the sign-in page that comes back here afterwards. */
 /**
- * Where to come back to after signing in: the page with its query, so a deal opened for an organisation (`?org=`) or a
- * chosen view comes back as it was. `safeBack` checks it again when it is used.
+ * The page a request was for, as the person sees it, with its query: a deal opened for an organisation (`?org=`) or a
+ * chosen view comes back as it was after signing in. React Router asks for a page's data at "<page>.data" (the root's at
+ * "/_root.data"), with its own query parameters, during navigation in the browser: those are the router's, not the
+ * page's. A very long query is left out rather than carried along. `safeBack` checks the result again when it is used.
+ * The same as the back office's.
  */
-function backOf(request: Request): string {
-  const url = new URL(request.url);
-  return `${url.pathname}${url.search}`;
+export function pageAddress(requestUrl: string): string {
+  const url = new URL(requestUrl);
+  let path = url.pathname.endsWith(".data") ? url.pathname.slice(0, -".data".length) : url.pathname;
+  if (path === "/_root" || path === "") path = "/";
+  for (const own of ["_routes", "index"]) url.searchParams.delete(own);
+  const search = url.searchParams.toString();
+  return search === "" || search.length > 500 ? path : `${path}?${search}`;
 }
 
+const backOf = (request: Request): string => pageAddress(request.url);
+
+/** The person calling, or a redirect to the sign-in page that comes back here afterwards. */
 export async function requireUser(request: Request): Promise<Caller> {
   const caller = await currentCaller(request);
   if (caller !== null) return caller;
