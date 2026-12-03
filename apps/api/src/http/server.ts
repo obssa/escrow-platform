@@ -55,6 +55,7 @@ import {
 } from "../organisations/org-flow.js";
 import { changeLinkTerms, createLink, disableLink, listLinks, publicLink } from "../organisations/payment-links.js";
 import { type OrgPermission, orgMay } from "../organisations/roles.js";
+import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../organisations/statements.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
@@ -187,6 +188,9 @@ function answer<T extends Json>(result: Result<Answer<T>, Failure>, status = 200
 
 const param = (call: Call, name: string): string => call.params[name] as string;
 const id = (call: Call): string => param(call, "id");
+
+const statementQuery = z.object({ from: z.string().max(10), to: z.string().max(10) });
+const exportBody = z.object({ kind: z.enum(EXPORT_KINDS), from: z.string().max(10), to: z.string().max(10) });
 
 const orgDealsQuery = z.object({
   view: z.enum(Object.keys(DEAL_VIEWS) as [DealListView, ...DealListView[]]).optional(),
@@ -434,6 +438,36 @@ export const routes: readonly Route[] = [
     summary: "An organisation's dashboard, for any member: deals waiting for payment, money held, on its way and paid out.",
     access: "user",
     handle: async (call) => plain((await orgSummary(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/statement",
+    summary: "An organisation's statement for a period of days (`from`, `to`, both included): its deals and each account's totals. Owners, admins, finance.",
+    access: "user",
+    query: statementQuery,
+    handle: async (call) => plain((await statementOf(call.ctx, call.actor, id(call), call.query as z.infer<typeof statementQuery>)) as Result<Json, Failure>),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/exports",
+    summary: "An owner, admin or finance member exports a period's deals or ledger movements, every row. Each export is recorded.",
+    access: "user",
+    idempotent: true,
+    body: exportBody,
+    handle: async (call) =>
+      plain(
+        (await exportStatement(call.ctx, call.actor, id(call), {
+          idempotencyKey: call.idempotencyKey,
+          ...(call.body as z.infer<typeof exportBody>),
+        })) as Result<Json, Failure>,
+      ),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/exports",
+    summary: "The organisation's newest exports: who downloaded which period, and when. Owners, admins, finance.",
+    access: "user",
+    handle: async (call) => plain((await listExports(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
   },
   {
     method: "POST",

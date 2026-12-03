@@ -41,6 +41,15 @@ docs/02 asks for row-level security on every table that carries an `organisation
 
 An organisation's finance, admin or owner downloads a statement for a period: every deal in it with its state and amounts, and every movement of its money from the ledger (held, released, paid out, refunded, fees and VAT), with totals that match the ledger. CSV first, made on request from the read side; each export is recorded (who, when, which period), since exports are an insider risk (docs/04). Personal details of buyers in a statement are limited to what the organisation already sees in the deal.
 
+How it is built (R3 step 7):
+
+- **A period** is whole days in Addis Ababa, both included, of at most 366 days. A statement covers the deals made in it and the ledger lines posted in it.
+- **The lines shown** are those of ledger entries whose reference is a holding or payment of the organisation's own deals, on the accounts that are its money (`deal_held`, `seller_payable`, `payout_in_transit`, `refund_in_transit`, `owed_back`) and the fee and VAT charged in its deals (`fee_revenue`, `vat_payable`). The provider's balance and charges are the platform's own and are left out.
+- **Totals** are each account's debits and credits in the period, from the same lines, so the export and the totals always agree; a test checks them against the ledger's balances.
+- **Buyers are not named**: the deals export carries each deal's id, state, title, price, what the buyer pays, the organisation's fee and what it receives, and the payment link it came from.
+- **An export** (`POST /v1/orgs/{id}/exports`, with an idempotency key) returns every row as JSON and is recorded in `app.organisation_exports` (who, when, which period, which kind, how many rows), only added to and isolated by row-level security. The web app turns it into the CSV file. More than 10,000 rows is refused whole (`STATEMENT_TOO_LARGE`): the member asks for a shorter period. Owners, admins and finance members see the record (`GET /v1/orgs/{id}/exports`).
+- **Seeing the totals** (`GET /v1/orgs/{id}/statement`) is not an export and is not recorded.
+
 ## 5. Not in R3
 
 The public API and keys, webhooks, the API checkout button, commission splits (R4); organisations buying; any amount links ("buyer enters the price"); branding beyond the name; live business verification **[Counsel]**.
