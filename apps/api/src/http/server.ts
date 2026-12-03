@@ -1673,6 +1673,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   const { ctx, auth } = options;
   if (!auth.modes.includes(ctx.mode)) throw new Error(`this authenticator must not be used in ${ctx.mode} mode`);
   if (options.testRoutes !== undefined && ctx.mode !== "test") throw new Error("test routes must not be used in live mode");
+  // A route that takes an API key acts for the key's organisation: on its deals, or under its own address. Never as the
+  // key's maker on their own (review of #141).
+  for (const route of routes)
+    if (route.apiKey !== undefined && route.actsFor === undefined && !route.path.startsWith("/v1/orgs/:id/"))
+      throw new Error(`${route.method} ${route.path} takes an API key but acts for no organisation`);
 
   const refuse = (reply: unknown, error: Failure): unknown => {
     const { status, body } = problem(error);
