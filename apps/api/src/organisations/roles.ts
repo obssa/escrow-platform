@@ -17,6 +17,8 @@ export const ORG_PERMISSIONS = {
   "statements.read": ["owner", "admin", "finance"],
   /** Change where the organisation is paid. */
   "payout_account.manage": ["owner", "finance"],
+  /** Make, see and revoke its API keys (ADR 0007, section 1). */
+  "keys.manage": ["owner", "admin", "developer"],
 } as const satisfies Record<string, readonly OrgRole[]>;
 
 export type OrgPermission = keyof typeof ORG_PERMISSIONS;

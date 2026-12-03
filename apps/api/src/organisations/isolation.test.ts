@@ -70,6 +70,7 @@ const OWN_TABLES = [
   "payment_links",
   "payment_link_versions",
   "organisation_exports",
+  "api_keys",
 ];
 
 async function business(name: string) {

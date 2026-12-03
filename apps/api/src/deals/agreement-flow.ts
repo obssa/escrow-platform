@@ -86,6 +86,11 @@ export interface Actor {
   readonly session?: { readonly sessionId: string; readonly provenAt: number };
   /** True when named by the test-mode header, which exists only in test mode. */
   readonly test?: true;
+  /**
+   * The organisation's API key the request came with (ADR 0007, section 1): then `userId` is the key's maker, whose role
+   * still decides, and the organisation is the key's own.
+   */
+  readonly apiKey?: { readonly id: string; readonly organisationId: string };
 }
 
 /** Who the actor is in a deal: the organisation they act for, or themselves. */
