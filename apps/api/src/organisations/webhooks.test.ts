@@ -179,6 +179,56 @@ describe("a webhook endpoint", () => {
     expect(Number(row.until)).toBe(START + HOUR + WEBHOOK_LIMITS.previousSecretHours * HOUR);
   });
 
+  it("refuses what it cannot read, and a name that cannot be looked up", async () => {
+    const shop = await business("Strict Hooks PLC");
+    const me = { userId: shop.owner };
+    const asked = { idempotencyKey: key(), organisationId: shop.id, url: "https://hooks.example.com/s", events: ["deal.funded"] };
+    expect(failure(await addEndpoint(context(), me, { ...asked, idempotencyKey: "" }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
+    expect(failure(await addEndpoint(context(), me, { ...asked, organisationId: "nope" }))).toEqual({ code: "NOT_FOUND" });
+    const failing = context({ webhooks: { secretsKey: "w".repeat(32), resolve: () => Promise.reject(new Error("no answer")) } });
+    expect(failure(await addEndpoint(failing, me, asked))).toEqual({ code: "WEBHOOK_ADDRESS_REFUSED", reason: "NOT_FOUND" });
+    const made = value(await addEndpoint(context(), me, asked)).response.endpoint;
+
+    const target = { idempotencyKey: key(), organisationId: shop.id, endpointId: made.id };
+    for (const bad of [
+      { ...target, idempotencyKey: "" },
+      { ...target, organisationId: "nope" },
+      { ...target, endpointId: "nope" },
+    ]) {
+      expect(failure(await rotateSecret(context(), me, bad))).toMatchObject({ code: expect.stringMatching(/^(IDEMPOTENCY_KEY_INVALID|NOT_FOUND)$/) });
+      expect(failure(await disableEndpoint(context(), me, bad))).toMatchObject({ code: expect.stringMatching(/^(IDEMPOTENCY_KEY_INVALID|NOT_FOUND)$/) });
+    }
+    const unsealed = context({ webhooks: { secretsKey: null, resolve: () => Promise.resolve(["93.184.215.14"]) } });
+    expect(failure(await rotateSecret(unsealed, me, target))).toEqual({ code: "WEBHOOKS_UNAVAILABLE" });
+    expect(failure(await rotateSecret(context(), { userId: person() }, { ...target, idempotencyKey: key() }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await disableEndpoint(context(), { userId: person() }, { ...target, idempotencyKey: key() }))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await disableEndpoint(context(), me, { ...target, idempotencyKey: key(), endpointId: "0193a8f0-0000-7000-8000-0000000000aa" }))).toEqual({
+      code: "NOT_FOUND",
+    });
+    // Switched off twice: the same, once.
+    value(await disableEndpoint(context(), me, { ...target, idempotencyKey: key() }));
+    expect(value(await disableEndpoint(context(), me, { ...target, idempotencyKey: key() })).response.disabledReason).toBe("by_member");
+
+    for (const after of ["x", ""]) expect(failure(await listEndpoints(context(), me, shop.id, { after }))).toEqual({ code: "INVALID_REQUEST" });
+    expect(failure(await listEndpoints(context(), me, "nope"))).toEqual({ code: "NOT_FOUND" });
+    expect(failure(await listEndpoints(context(), { userId: person() }, shop.id))).toEqual({ code: "NOT_FOUND" });
+    expect(() => openSecret("w".repeat(32), made.id, "plain")).toThrow(/not a sealed/);
+  });
+
+  it("comes fifty at a time", async () => {
+    const shop = await business("Paged Hooks PLC");
+    const me = { userId: shop.owner };
+    for (let n = 0; n < 3; n += 1)
+      value(
+        await addEndpoint(context(), me, { idempotencyKey: key(), organisationId: shop.id, url: `https://hooks.example.com/${n}`, events: ["deal.funded"] }),
+      );
+    const page = value(await listEndpoints(context(), me, shop.id));
+    expect([page.endpoints.length, page.next]).toEqual([3, null]);
+    const last = page.endpoints.at(-1);
+    const after = value(await listEndpoints(context(), me, shop.id, { after: `${last?.madeAt}.${last?.id}` }));
+    expect(after.endpoints).toEqual([]);
+  });
+
   it("is the organisation's alone", async () => {
     const a = await business("Hooks A PLC");
     const b = await business("Hooks B PLC");
