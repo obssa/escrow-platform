@@ -5,6 +5,7 @@ import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { transactFor } from "../platform/db.js";
 import { type Answer, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { isPublicAddress, webhookUrlProblem } from "../platform/public-address.js";
+import type { WebhookSend } from "../platform/webhook-transport.js";
 import { type Member, memberMay, memberScope, type OrgContext, type OrgError } from "./org-flow.js";
 import { LINKS_PAGE, PAGE_CURSOR } from "./payment-links.js";
 
@@ -38,6 +39,8 @@ export interface WebhookSettings {
   readonly secretsKey: string | null;
   /** The addresses a name leads to now (DNS); in tests, a table. */
   resolve(host: string): Promise<readonly string[]>;
+  /** Sends one webhook (platform/webhook-transport.ts); in tests, a recorder. */
+  readonly send: WebhookSend;
 }
 
 export type WebhookContext = OrgContext & { readonly webhooks: WebhookSettings };

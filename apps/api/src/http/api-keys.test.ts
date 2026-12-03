@@ -226,6 +226,9 @@ describe("an API key over HTTP", () => {
         "GET /v1/orgs/:id/webhooks webhooks.manage",
         "POST /v1/orgs/:id/webhooks/:endpointId/rotate-secret webhooks.manage",
         "POST /v1/orgs/:id/webhooks/:endpointId/disable webhooks.manage",
+        "GET /v1/orgs/:id/webhooks/:endpointId/deliveries webhooks.manage",
+        "GET /v1/orgs/:id/webhook-deliveries/:deliveryId webhooks.manage",
+        "POST /v1/orgs/:id/webhook-deliveries/:deliveryId/resend webhooks.manage",
       ].sort(),
     );
     // Never what only a person may do: pay, accept as the buyer, answer a request to cancel or an offer, or change the

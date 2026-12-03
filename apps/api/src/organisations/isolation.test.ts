@@ -72,6 +72,8 @@ const OWN_TABLES = [
   "organisation_exports",
   "api_keys",
   "webhook_endpoints",
+  "webhook_deliveries",
+  "webhook_attempts",
 ];
 
 async function business(name: string) {

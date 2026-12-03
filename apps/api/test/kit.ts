@@ -8,6 +8,7 @@ import { settlePayment, startPayment } from "../src/deals/funding-flow.js";
 import type { ReleaseContext } from "../src/deals/release-flow.js";
 import type { Terms } from "../src/deals/terms.js";
 import type { WebhookContext } from "../src/organisations/webhooks.js";
+import type { WebhookAnswer, WebhookRequest } from "../src/platform/webhook-transport.js";
 
 /** Everything the service is given, as the tests give it. */
 export type KitContext = ReleaseContext & AccountContext & Pick<WebhookContext, "webhooks">;
@@ -49,6 +50,11 @@ export function createKit(db: () => TestDatabase) {
   const destinations = new Map<string, Destination>();
   /** Where a webhook's name leads, when a test says so. */
   const names = new Map<string, readonly string[]>();
+  /** The webhooks sent, and how the receiver answers (200 unless a test says otherwise). */
+  const hooks: { sent: WebhookRequest[]; answer: (request: WebhookRequest) => WebhookAnswer } = {
+    sent: [],
+    answer: () => ({ status: 200, excerpt: "ok", retryAfterMs: null }),
+  };
   const sim = new Simulator({ secret: "kit-secret", now: () => clock.now });
   const sms = new SimulatedSms();
 
@@ -71,7 +77,14 @@ export function createKit(db: () => TestDatabase) {
     sms,
     secrets: { handoverCode: "h".repeat(32), accounts: "a".repeat(64), payoutFingerprint: "f".repeat(32) },
     // Names lead where the test says; any other to a public address (93.184.215.14, a documentation-free example).
-    webhooks: { secretsKey: "w".repeat(32), resolve: (host: string) => Promise.resolve(names.get(host) ?? ["93.184.215.14"]) },
+    webhooks: {
+      secretsKey: "w".repeat(32),
+      resolve: (host: string) => Promise.resolve(names.get(host) ?? ["93.184.215.14"]),
+      send: (request: WebhookRequest) => {
+        hooks.sent.push(request);
+        return Promise.resolve(hooks.answer(request));
+      },
+    },
     passkeys: { origin: "http://localhost:5173", rpID: "localhost", rpName: "Escrow" },
     staffPasskeys: { origin: "http://localhost:5174", rpID: "localhost", rpName: "Escrow" },
     ...change,
@@ -127,5 +140,5 @@ export function createKit(db: () => TestDatabase) {
       },
     }) as PaymentProvider;
 
-  return { clock, sim, sms, levels, destinations, names, person, key, context, proposed, agree, agreed, active, providerLike };
+  return { clock, sim, sms, levels, destinations, names, hooks, person, key, context, proposed, agree, agreed, active, providerLike };
 }

@@ -82,6 +82,9 @@ const ORG_ROUTES: Readonly<Record<string, { readonly body?: unknown; readonly qu
   "GET /v1/orgs/:id/webhooks": {},
   "POST /v1/orgs/:id/webhooks/:endpointId/rotate-secret": {},
   "POST /v1/orgs/:id/webhooks/:endpointId/disable": {},
+  "GET /v1/orgs/:id/webhooks/:endpointId/deliveries": {},
+  "GET /v1/orgs/:id/webhook-deliveries/:deliveryId": {},
+  "POST /v1/orgs/:id/webhook-deliveries/:deliveryId/resend": {},
 };
 
 /** A body each deal route a member may use for an organisation takes. Making a deal is not about another's: left out. */

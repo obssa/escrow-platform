@@ -103,7 +103,7 @@ describe("a webhook endpoint", () => {
     expect(
       failure(
         await addEndpoint(
-          context({ webhooks: { secretsKey: null, resolve: () => Promise.resolve(["93.184.215.14"]) } }),
+          context({ webhooks: { ...context().webhooks, secretsKey: null, resolve: () => Promise.resolve(["93.184.215.14"]) } }),
           { userId: shop.owner },
           {
             idempotencyKey: key(),
@@ -185,7 +185,7 @@ describe("a webhook endpoint", () => {
     const asked = { idempotencyKey: key(), organisationId: shop.id, url: "https://hooks.example.com/s", events: ["deal.funded"] };
     expect(failure(await addEndpoint(context(), me, { ...asked, idempotencyKey: "" }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
     expect(failure(await addEndpoint(context(), me, { ...asked, organisationId: "nope" }))).toEqual({ code: "NOT_FOUND" });
-    const failing = context({ webhooks: { secretsKey: "w".repeat(32), resolve: () => Promise.reject(new Error("no answer")) } });
+    const failing = context({ webhooks: { ...context().webhooks, secretsKey: "w".repeat(32), resolve: () => Promise.reject(new Error("no answer")) } });
     expect(failure(await addEndpoint(failing, me, asked))).toEqual({ code: "WEBHOOK_ADDRESS_REFUSED", reason: "NOT_FOUND" });
     const made = value(await addEndpoint(context(), me, asked)).response.endpoint;
 
@@ -198,7 +198,7 @@ describe("a webhook endpoint", () => {
       expect(failure(await rotateSecret(context(), me, bad))).toMatchObject({ code: expect.stringMatching(/^(IDEMPOTENCY_KEY_INVALID|NOT_FOUND)$/) });
       expect(failure(await disableEndpoint(context(), me, bad))).toMatchObject({ code: expect.stringMatching(/^(IDEMPOTENCY_KEY_INVALID|NOT_FOUND)$/) });
     }
-    const unsealed = context({ webhooks: { secretsKey: null, resolve: () => Promise.resolve(["93.184.215.14"]) } });
+    const unsealed = context({ webhooks: { ...context().webhooks, secretsKey: null, resolve: () => Promise.resolve(["93.184.215.14"]) } });
     expect(failure(await rotateSecret(unsealed, me, target))).toEqual({ code: "WEBHOOKS_UNAVAILABLE" });
     expect(failure(await rotateSecret(context(), { userId: person() }, { ...target, idempotencyKey: key() }))).toEqual({ code: "NOT_FOUND" });
     expect(failure(await disableEndpoint(context(), { userId: person() }, { ...target, idempotencyKey: key() }))).toEqual({ code: "NOT_FOUND" });
