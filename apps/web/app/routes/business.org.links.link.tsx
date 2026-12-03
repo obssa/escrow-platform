@@ -15,7 +15,7 @@ import {
 } from "react-router";
 import { api } from "../lib/api.server.js";
 import { etb, mayAct } from "../lib/business.js";
-import { linksOf, membershipOf, stepUp, termsProblemLines } from "../lib/business.server.js";
+import { linkOf, membershipOf, stepUp, termsProblemLines } from "../lib/business.server.js";
 import { webConfig } from "../lib/config.server.js";
 import { birr, bothCalendars, problemMessage } from "../lib/format.js";
 import { metaMessages, useLang, useMessages } from "../lib/lang.js";
@@ -42,8 +42,8 @@ async function theLink(request: Request, params: { org?: string; link?: string }
   const caller = await requireUser(request);
   const org = await membershipOf(request, caller, params.org ?? "");
   const id = params.link ?? "";
-  const link = LINK_ID.test(id) ? (await linksOf(request, caller, org.id, langOf(request))).find((each) => each.id === id) : undefined;
-  if (link === undefined) throw data("Not found", { status: 404 });
+  if (!LINK_ID.test(id)) throw data("Not found", { status: 404 });
+  const link = await linkOf(request, caller, org.id, id, langOf(request));
   return { caller, org, link };
 }
 

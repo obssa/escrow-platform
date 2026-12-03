@@ -5,6 +5,7 @@ import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { transactFor } from "../platform/db.js";
 import { type Answer, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { type Member, memberMay, type OrgContext, type OrgError } from "./org-flow.js";
+import { LINKS_PAGE, PAGE_CURSOR } from "./payment-links.js";
 import { type OrgPermission, type OrgRole, orgMay } from "./roles.js";
 
 /**
@@ -127,17 +128,30 @@ export async function makeKey(
   return ok({ response: { key: done.value.replayed ? null : value, view: done.value.response }, replayed: done.value.replayed });
 }
 
-/** The organisation's keys, newest first, revoked ones too: for those who may manage them. */
-export async function listKeys(ctx: OrgContext, member: Member, organisationId: string): Promise<Result<{ readonly keys: readonly KeyView[] }, OrgError>> {
+export type KeyPage = { readonly keys: readonly KeyView[]; readonly next: string | null };
+
+/** The organisation's keys, newest first, revoked ones too, fifty at a time: for those who may manage them. */
+export async function listKeys(
+  ctx: OrgContext,
+  member: Member,
+  organisationId: string,
+  input: { readonly after?: string | undefined } = {},
+): Promise<Result<KeyPage, OrgError>> {
   if (!UUID.test(organisationId)) return err({ code: "NOT_FOUND" });
-  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<{ readonly keys: readonly KeyView[] }, OrgError>> => {
+  const cursor = input.after === undefined ? null : PAGE_CURSOR.exec(input.after);
+  if (input.after !== undefined && cursor === null) return err({ code: "INVALID_REQUEST" });
+  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<KeyPage, OrgError>> => {
     const may = await memberMay(tx, ctx, organisationId, member, "keys.manage", "shared");
     if (!may.ok) return may;
-    const found = await tx.query(`SELECT ${KEY_COLUMNS} FROM app.api_keys WHERE organisation_id = $1 AND mode = $2 ORDER BY made_at DESC, id DESC`, [
-      organisationId,
-      ctx.mode,
-    ]);
-    return ok({ keys: (found.rows as KeyRow[]).map(viewOf) });
+    const found = await tx.query(
+      `SELECT ${KEY_COLUMNS} FROM app.api_keys
+        WHERE organisation_id = $1 AND mode = $2 AND ($3::bigint IS NULL OR (made_at, id) < (${TS(3)}, $4::uuid))
+        ORDER BY made_at DESC, id DESC LIMIT ${LINKS_PAGE + 1}`,
+      [organisationId, ctx.mode, cursor?.[1] ?? null, cursor?.[2] ?? null],
+    );
+    const keys = (found.rows as KeyRow[]).slice(0, LINKS_PAGE).map(viewOf);
+    const last = keys.at(-1);
+    return ok({ keys, next: found.rows.length > LINKS_PAGE && last !== undefined ? `${last.madeAt}.${last.id}` : null });
   });
 }
 

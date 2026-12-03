@@ -24,6 +24,13 @@ const CODE_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 export const LINK_CODE = /^[2-9a-hjkmnp-z]{10}$/;
 export const LINK_LIMITS = { maxDeals: 100_000 } as const;
 
+/** Links and keys come fifty at a time, newest first; a page's `next` is where the following one starts. */
+export const LINKS_PAGE = 50;
+/** A page's place: the last row's time, in milliseconds, and its id. */
+export const PAGE_CURSOR = /^(\d{1,15})\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+export type LinkPage = { readonly links: readonly LinkView[]; readonly next: string | null };
+
 export type LinkError =
   | OrgError
   | { readonly code: "INVALID_TERMS"; readonly problems: readonly string[]; readonly checks: readonly Omit<TermsCheck, "text">[] }
@@ -280,17 +287,39 @@ export async function linksOn(tx: Queryable, ctx: LinkContext, organisationId: s
 }
 
 /** An organisation's links, newest first, for any member. */
-export async function listLinks(ctx: LinkContext, member: Member, organisationId: string): Promise<Result<{ readonly links: readonly LinkView[] }, LinkError>> {
+export async function listLinks(
+  ctx: LinkContext,
+  member: Member,
+  organisationId: string,
+  input: { readonly after?: string | undefined } = {},
+): Promise<Result<LinkPage, LinkError>> {
   if (!UUID.test(organisationId)) return err({ code: "NOT_FOUND" });
-  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<{ readonly links: readonly LinkView[] }, LinkError>> => {
+  const cursor = input.after === undefined ? null : PAGE_CURSOR.exec(input.after);
+  if (input.after !== undefined && cursor === null) return err({ code: "INVALID_REQUEST" });
+  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<LinkPage, LinkError>> => {
     const may = await memberMay(tx, ctx, organisationId, member, "org.read", "shared");
     if (!may.ok) return may;
     const found = await tx.query(
       `SELECT ${LINK_COLUMNS} FROM app.payment_links l JOIN app.payment_link_versions v ON v.link_id = l.id AND v.version = l.version
-        WHERE l.organisation_id = $1 ORDER BY l.created_at DESC, l.id DESC`,
-      [organisationId],
+        WHERE l.organisation_id = $1 AND ($2::bigint IS NULL OR (l.created_at, l.id) < (${TS(2)}, $3::uuid))
+        ORDER BY l.created_at DESC, l.id DESC
+        LIMIT ${LINKS_PAGE + 1}`,
+      [organisationId, cursor?.[1] ?? null, cursor?.[2] ?? null],
     );
-    return ok({ links: (found.rows as LinkRow[]).map((row) => linkView(ctx, row)) });
+    const links = (found.rows as LinkRow[]).slice(0, LINKS_PAGE).map((row) => linkView(ctx, row));
+    const last = links.at(-1);
+    return ok({ links, next: found.rows.length > LINKS_PAGE && last !== undefined ? `${last.createdAt}.${last.id}` : null });
+  });
+}
+
+/** One of the organisation's links, by its id, for any member. */
+export async function getLink(ctx: LinkContext, member: Member, organisationId: string, linkId: string): Promise<Result<LinkView, LinkError>> {
+  if (!UUID.test(organisationId) || !UUID.test(linkId)) return err({ code: "NOT_FOUND" });
+  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<LinkView, LinkError>> => {
+    const may = await memberMay(tx, ctx, organisationId, member, "org.read", "shared");
+    if (!may.ok) return may;
+    const link = await loadLink(tx, organisationId, linkId, false);
+    return link === null ? err({ code: "NOT_FOUND" }) : ok(linkView(ctx, link));
   });
 }
 

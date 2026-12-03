@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { linksOf, membershipOf, stepUp, termsProblemLines } from "./business.server.js";
+import { linkOf, linksOf, membershipOf, stepUp, termsProblemLines } from "./business.server.js";
 import { problemMessage } from "./format.js";
 import { categoryOf, endOfDay, LINK_ID, linkLimitsOf, linkState, linkTermsOf, type OrgLink, priceText } from "./link-form.js";
 import { MESSAGES } from "./messages.js";
@@ -183,9 +183,19 @@ describe("the business screens' server side", () => {
   });
 
   it("reads the links, and passes a refusal on", async () => {
-    answers = [json({ links: [link()] })];
-    expect(await linksOf(request, OWNER, ORG, "en")).toEqual([link()]);
+    answers = [json({ links: [link()], next: null })];
+    expect(await linksOf(request, OWNER, ORG, "en")).toEqual({ links: [link()], next: null });
     expect(seen.at(-1)?.url).toMatch(new RegExp(`/v1/orgs/${ORG}/links$`));
+    // A later page: the place the API gave, passed on as it was.
+    answers = [json({ links: [], next: null })];
+    await linksOf(request, OWNER, ORG, "en", "1796000000000.0193a8f0-0000-7000-8000-0000000000aa");
+    expect(seen.at(-1)?.url).toContain(`/v1/orgs/${ORG}/links?after=1796000000000.0193a8f0-0000-7000-8000-0000000000aa`);
+    // One link by its id; not there, a page "not found".
+    answers = [json(link())];
+    expect(await linkOf(request, OWNER, ORG, link().id, "en")).toEqual(link());
+    expect(seen.at(-1)?.url).toMatch(new RegExp(`/v1/orgs/${ORG}/links/${link().id}$`));
+    answers = [json({ code: "NOT_FOUND", title: "x" }, 404)];
+    expect(await status(linkOf(request, OWNER, ORG, link().id, "en"))).toBe(404);
     answers = [json({ code: "FORBIDDEN", title: "x" }, 403)];
     expect(await status(linksOf(request, OWNER, ORG, "en"))).toBe(404);
     answers = [json({ code: "NOT_FOUND", title: "x" }, 404)];

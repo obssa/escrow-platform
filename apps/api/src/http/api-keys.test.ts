@@ -164,6 +164,7 @@ describe("an API key over HTTP", () => {
         "POST /v1/deals/:id/deliver deals.write",
         "POST /v1/deals/:id/handover deals.write",
         "GET /v1/orgs/:id/links links.read",
+        "GET /v1/orgs/:id/links/:linkId links.read",
         "POST /v1/orgs/:id/links links.write",
         "POST /v1/orgs/:id/links/:linkId/terms links.write",
         "POST /v1/orgs/:id/links/:linkId/disable links.write",

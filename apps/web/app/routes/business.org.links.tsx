@@ -18,11 +18,15 @@ export async function loader({ request, params }: { request: Request; params: { 
   const caller = await requireUser(request);
   const id = params.org ?? "";
   if (!ORG_ID.test(id)) throw data("Not found", { status: 404 });
-  return { links: await linksOf(request, caller, id, langOf(request)), now: Date.now() };
+  const asked = new URL(request.url).searchParams.get("after");
+  // Only a page's place as the API gives it; anything else starts from the newest.
+  const after = asked !== null && /^\d{1,15}\.[0-9a-f-]{36}$/.test(asked) ? asked : null;
+  const page = await linksOf(request, caller, id, langOf(request), after);
+  return { links: page.links, next: page.next, after, now: Date.now() };
 }
 
 export default function Links() {
-  const { links, now } = useLoaderData<typeof loader>();
+  const { links, next, after, now } = useLoaderData<typeof loader>();
   const { org } = useOutletContext<OrgOutlet>();
   const t = useMessages().business.links;
   return (
@@ -60,6 +64,14 @@ export default function Links() {
           })}
         </ul>
       )}
+      <div className="row-between">
+        {after !== null ? <Link to={`/business/${org.id}/links`}>{t.newest}</Link> : <span />}
+        {next !== null ? (
+          <Link to={`/business/${org.id}/links?${new URLSearchParams({ after: next }).toString()}`} rel="next">
+            {t.older}
+          </Link>
+        ) : null}
+      </div>
     </>
   );
 }
