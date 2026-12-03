@@ -171,10 +171,13 @@ export type Export =
   | { readonly kind: "deals"; readonly from: string; readonly to: string; readonly rows: readonly StatementDeal[] }
   | { readonly kind: "movements"; readonly from: string; readonly to: string; readonly rows: readonly Movement[] };
 
+// The seller's charge (its share of the fee, with VAT) is the price less what it receives: the stored quote keeps only
+// the price, fee, VAT, what the buyer pays and what the seller receives.
 async function dealRows(tx: Queryable, ctx: OrgContext, organisationId: string, period: Period): Promise<StatementDeal[]> {
   const found = await tx.query(
     `SELECT d.id, ${MS("d.created_at")} AS created_at, d.state, t.document -> 'item' ->> 'title' AS title, d.price::text AS price,
-            t.quote -> 'buyerPays' ->> 'amount' AS buyer_pays, t.quote -> 'seller' -> 'total' ->> 'amount' AS seller_fee,
+            t.quote -> 'buyerPays' ->> 'amount' AS buyer_pays,
+            ((t.quote -> 'price' ->> 'amount')::bigint - (t.quote -> 'sellerReceives' ->> 'amount')::bigint)::text AS seller_fee,
             t.quote -> 'sellerReceives' ->> 'amount' AS seller_receives, d.payment_link_id
        FROM app.deals d JOIN app.deal_terms t ON t.deal_id = d.id AND t.version = d.terms_version
       WHERE d.organisation_id = $1 AND d.mode = $2 AND d.created_at >= ${TS(3)} AND d.created_at < ${TS(4)}
