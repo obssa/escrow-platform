@@ -1,0 +1,117 @@
+import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import type { FastifyInstance } from "fastify";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createKit } from "../../test/kit.js";
+import { allMigrations } from "../platform/migrations.js";
+import { testAuthenticator } from "./auth.js";
+import { buildServer, openApi, type Route, routes } from "./server.js";
+
+/**
+ * The R4 gate's contract (docs/adr/0007-developer-platform.md, section 7): what the API says of itself, in its OpenAPI
+ * document, is what it does with an organisation's API key. Every route that takes a key names its scope there and
+ * answers as the document says: a key that is not one, 401; one without the scope, 403; both as RFC 9457 problems of
+ * the documented shape. Every other route for people refuses a key outright. A route added without its place in the
+ * document fails here.
+ */
+
+let db: TestDatabase;
+let app: FastifyInstance;
+const kit = createKit(() => db);
+const { context, person } = kit;
+
+beforeAll(async () => {
+  db = await freshDatabase({ migrations: allMigrations() });
+  app = buildServer({ ctx: context(), auth: testAuthenticator() });
+});
+
+afterAll(async () => {
+  await app.close();
+  await db.close();
+});
+
+type Operation = { readonly "x-api-key-scope"?: string; readonly security?: readonly Record<string, readonly string[]>[]; readonly requestBody?: unknown };
+const document = openApi() as {
+  readonly paths: Readonly<Record<string, Readonly<Record<string, Operation>>>>;
+  readonly components: { readonly schemas: { readonly Problem: { readonly required: readonly string[] } }; readonly securitySchemes: Record<string, unknown> };
+};
+const operationOf = (route: Route) => document.paths[route.path.replace(/:([A-Za-z]+)/g, "{$1}")]?.[route.method.toLowerCase()];
+
+const SOME_ID = "0193a8f0-0000-7000-8000-0000000000aa";
+
+async function call(route: Route, org: string, authorization: string) {
+  const url = route.path
+    .replace(":id", route.path.startsWith("/v1/orgs/") ? org : SOME_ID)
+    .replace(/:([A-Za-z]+)/g, (_, name: string) => (name === "point" ? "price" : name === "code" ? "abcdefghij" : SOME_ID));
+  const response = await app.inject({ method: route.method, url, headers: { authorization, "idempotency-key": crypto.randomUUID() } });
+  return { status: response.statusCode, type: String(response.headers["content-type"] ?? ""), body: response.body === "" ? null : JSON.parse(response.body) };
+}
+
+/** A refusal as the document's Problem says: its required fields, of their types, the status repeated, a code. */
+function expectProblem(name: string, answer: Awaited<ReturnType<typeof call>>, status: number, code: string) {
+  expect([name, answer.status, answer.body?.code]).toEqual([name, status, code]);
+  expect(answer.type, name).toContain("application/problem+json");
+  for (const field of document.components.schemas.Problem.required) expect(answer.body?.[field], `${name}: ${field}`).toBeDefined();
+  expect([typeof answer.body.type, typeof answer.body.title, answer.body.status]).toEqual(["string", "string", status]);
+}
+
+async function organisationWithKey(scopes: readonly string[]) {
+  const owner = person();
+  const made = await app.inject({
+    method: "POST",
+    url: "/v1/orgs",
+    headers: { "x-test-user": owner, "idempotency-key": crypto.randomUUID() },
+    payload: { name: `Contract ${owner}` },
+  });
+  const org = JSON.parse(made.body).id as string;
+  const key = await app.inject({
+    method: "POST",
+    url: `/v1/orgs/${org}/keys`,
+    headers: { "x-test-user": owner, "idempotency-key": crypto.randomUUID() },
+    payload: { name: "Contract", scopes },
+  });
+  return { org, key: JSON.parse(key.body).key as string };
+}
+
+describe("the API's contract with an organisation's key", () => {
+  const keyRoutes = routes.filter((route) => route.apiKey !== undefined);
+
+  it("is in the document: each route that takes a key names its scope and the key's scheme; each body its schema", () => {
+    expect(document.components.securitySchemes).toHaveProperty("apiKey");
+    expect(keyRoutes.length).toBeGreaterThan(20);
+    for (const route of routes) {
+      const operation = operationOf(route);
+      const name = `${route.method} ${route.path}`;
+      expect(operation, name).toBeDefined();
+      expect(operation?.["x-api-key-scope"], name).toBe(route.apiKey);
+      expect(operation?.security, name).toEqual(route.apiKey === undefined ? undefined : [{ apiKey: [route.apiKey] }]);
+      expect(operation?.requestBody !== undefined, name).toBe(route.body !== undefined);
+    }
+  });
+
+  it("refuses a key that is not one, and one without the route's scope, as the document says", async () => {
+    const reading = await organisationWithKey(["deals.read"]);
+    const hooks = await organisationWithKey(["webhooks.manage"]);
+    for (const route of keyRoutes) {
+      const name = `${route.method} ${route.path}`;
+      expectProblem(`${name} (no such key)`, await call(route, reading.org, `Bearer esk_test_${"A".repeat(43)}`), 401, "UNAUTHENTICATED");
+      const lacking = route.apiKey === "deals.read" ? hooks : reading;
+      expectProblem(`${name} (without its scope)`, await call(route, lacking.org, `Bearer ${lacking.key}`), 403, "FORBIDDEN");
+    }
+  });
+
+  it("lets a key with the scope reach each route: whatever it answers then, it is not a refusal of the key", async () => {
+    const all = await organisationWithKey(["deals.read", "deals.write", "links.read", "links.write", "statements.read", "webhooks.manage"]);
+    for (const route of keyRoutes) {
+      const answer = await call(route, all.org, `Bearer ${all.key}`);
+      // Past the key: a 2xx, or the route's own answer about what it was sent (not there, a body it cannot read).
+      expect([`${route.method} ${route.path}`, answer.body?.code]).not.toEqual([`${route.method} ${route.path}`, "UNAUTHENTICATED"]);
+      expect(["FORBIDDEN", "NOT_FOR_API_KEYS"]).not.toContain(answer.body?.code);
+    }
+  });
+
+  it("refuses a key on every other route for people, outright", async () => {
+    const all = await organisationWithKey(["deals.read"]);
+    for (const route of routes.filter((each) => each.apiKey === undefined && each.access === "user"))
+      expectProblem(`${route.method} ${route.path}`, await call(route, all.org, `Bearer ${all.key}`), 403, "NOT_FOR_API_KEYS");
+  });
+});

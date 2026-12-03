@@ -1731,6 +1731,11 @@ export function openApi(): Json {
       },
     };
     if (route.permission !== undefined) operation["x-staff-permission"] = route.permission;
+    // A route an organisation's API key may use, and the scope the key needs (ADR 0007, section 2).
+    if (route.apiKey !== undefined) {
+      operation["x-api-key-scope"] = route.apiKey;
+      operation["security"] = [{ apiKey: [route.apiKey] }];
+    }
     if (route.stepUp !== undefined) operation["x-step-up"] = route.stepUp === true ? "always" : "when it moves money";
     if (route.body !== undefined) {
       const { $schema: _dialect, ...schema } = z.toJSONSchema(route.body) as Record<string, Json>;
@@ -1746,7 +1751,17 @@ export function openApi(): Json {
       description: "Amounts are whole santim sent as strings. Errors are RFC 9457 problem details with a stable `code`.",
     },
     paths,
-    components: { schemas: { Problem: PROBLEM_SCHEMA } },
+    components: {
+      schemas: { Problem: PROBLEM_SCHEMA },
+      securitySchemes: {
+        apiKey: {
+          type: "http",
+          scheme: "bearer",
+          description:
+            "An organisation's API key (`esk_test_…`), on the routes marked with a scope (`x-api-key-scope`). It acts for its organisation as the member who made it may, within its scopes.",
+        },
+      },
+    },
   };
 }
 
