@@ -44,11 +44,11 @@ test("an owner makes and revokes an API key, and adds, rotates and switches off 
   expect((await read()).status()).toBe(401);
 
   // A webhook address, its secret shown once; a form that cannot be sent is said so.
-  await page.getByLabel("Address").fill("http://example.com/escrow-hooks");
+  await page.locator("input[name=url]").fill("http://example.com/escrow-hooks");
   await page.locator("[data-event='refund.paid']").check();
   await page.getByRole("button", { name: "Add the address" }).click();
   await expect(page.getByRole("alert")).toContainText("That address cannot receive webhooks");
-  await page.getByLabel("Address").fill("https://example.com/escrow-hooks");
+  await page.locator("input[name=url]").fill("https://example.com/escrow-hooks");
   await page.locator("[data-event='refund.paid']").check();
   await page.getByRole("button", { name: "Add the address" }).click();
   await expect(page.locator("[data-secret-made] h3")).toHaveText("Signing secret for https://example.com/escrow-hooks");
