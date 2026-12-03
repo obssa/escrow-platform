@@ -60,6 +60,8 @@ test("an owner makes and revokes an API key, and adds, rotates and switches off 
   // A new secret, shown once.
   await hook.getByText("Manage").click();
   await hook.getByRole("button", { name: "New secret" }).click();
+  // Read once the page shows the new one: until then it still shows the first.
+  await expect(page.locator("[data-secret-value]")).not.toHaveText(secret);
   const rotated = ((await page.locator("[data-secret-value]").textContent()) ?? "").trim();
   expect(rotated).toMatch(/^whsec_/);
   expect(rotated).not.toBe(secret);
