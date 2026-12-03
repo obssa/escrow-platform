@@ -67,6 +67,11 @@ describe("the CSV files", () => {
     expect(csvField('A "good" one, boxed')).toBe('"A ""good"" one, boxed"');
     expect(csvField("two\nlines")).toBe('"two\nlines"');
     expect(csvField("=HYPERLINK(1)")).toBe("'=HYPERLINK(1)");
+    // After spaces some importers trim, after a line break, or in full-width forms (review of #134).
+    expect(csvField("  =HYPERLINK(1)")).toBe("'  =HYPERLINK(1)");
+    expect(csvField("\n=1+1")).toBe(`"'\n=1+1"`);
+    for (const sign of ["＝", "＋", "－", "＠"]) expect(csvField(`${sign}1`)).toBe(`'${sign}1`);
+    expect(csvField("Itel A70 - 64 GB")).toBe("Itel A70 - 64 GB");
     expect(csvField("+1")).toBe("'+1");
     expect(csvField("-1")).toBe("'-1");
     expect(csvField("@SUM(A1)")).toBe("'@SUM(A1)");

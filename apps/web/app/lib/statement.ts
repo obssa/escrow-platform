@@ -126,11 +126,14 @@ export function stamp(at: number): string {
 
 /**
  * One CSV field (RFC 4180): quoted when it holds a comma, quote or line break. Text that a spreadsheet would run as a
- * formula (starting with = + - @, a tab or a carriage return) is kept as text with a leading apostrophe: an item's
- * title is written by people, and an export must never run anything when it is opened (OWASP, CSV injection).
+ * formula is kept as text with a leading apostrophe: one starting with = + - @ (or their full-width forms), also after
+ * spaces, which some importers trim, or with a tab or line break. An item's title is written by people, and an export
+ * must never run anything when it is opened (OWASP, CSV injection).
  */
+const FORMULA = /^(?:[\t\r\n]|\s*[=+\-@＝＋－＠])/;
+
 export function csvField(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  const safe = FORMULA.test(value) ? `'${value}` : value;
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 

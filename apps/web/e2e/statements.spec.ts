@@ -72,12 +72,15 @@ test("an owner sees a period's statement, downloads its files, and every downloa
   const movements = await download(page, "movements");
   expect(movements.text).toContain(`,${dealId},Paid and held,Held for your deals,,6500.00`);
 
-  // Each download is recorded: what, which period, how many rows, who.
-  await page.reload();
+  // Each download is recorded: what, which period, how many rows, who. The list shows it without reloading the page.
   await expect(page.locator("[data-exports] li")).toHaveCount(2);
   await expect(page.locator("[data-exports] li").first()).toHaveAttribute("data-export", "movements");
   await expect(page.locator("[data-exports] li").first().locator("[data-export-by]")).toHaveText(owner);
   await expect(page.locator("[data-exports] li").last()).toContainText("1 row");
+  // The same file again from the same page is a download of its own, and recorded as one.
+  await download(page, "deals");
+  await expect(page.locator("[data-exports] li")).toHaveCount(3);
+  await expect(page.locator("[data-exports] li").first()).toHaveAttribute("data-export", "deals");
 
   // A period that is not one is said so, and this month is shown.
   await page.goto(`/business/${orgId}/statements?from=2026-02-30&to=2026-03-01`);

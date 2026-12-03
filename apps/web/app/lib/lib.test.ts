@@ -342,6 +342,18 @@ describe("signing in (test mode)", () => {
     expect((thrown as Response).headers.get("set-cookie")).toMatch(/Max-Age=0|Expires=Thu, 01 Jan 1970/i);
   });
 
+  it("comes back after signing in to the page itself, never to the router's data address (review of #135)", async () => {
+    const { pageAddress } = await import("./session.server.js");
+    expect(pageAddress("http://localhost:5173/business/0193/deals.data?view=going&_routes=routes%2Fbusiness.org.deals")).toBe(
+      "/business/0193/deals?view=going",
+    );
+    expect(pageAddress("http://localhost:5173/_root.data?index")).toBe("/");
+    expect(pageAddress("http://localhost:5173/deals/1?org=0193")).toBe("/deals/1?org=0193");
+    expect(pageAddress("http://localhost:5173/deals/1.data?index&org=0193")).toBe("/deals/1?org=0193");
+    // A very long query is not carried to the sign-in page and back.
+    expect(pageAddress(`http://localhost:5173/business?x=${"a".repeat(600)}`)).toBe("/business");
+  });
+
   it("accepts only plain names and follows only same-site paths", async () => {
     const { isValidName, safeBack } = await import("./session.server.js");
     expect(isValidName("almaz_1")).toBe(true);
