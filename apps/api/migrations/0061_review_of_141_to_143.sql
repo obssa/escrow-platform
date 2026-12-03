@@ -25,3 +25,12 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   UPDATE app.api_keys SET last_used_at = least(p_at, now() + interval '5 minutes')
    WHERE id = p_id AND (last_used_at IS NULL OR last_used_at < least(p_at, now() + interval '5 minutes') - interval '1 minute')
 $$;
+
+-- A sealed table whose columns change needs a new layout (0041): the seals before keep the columns they were made with.
+INSERT INTO audit.layouts (source, version, columns)
+SELECT s.name, (SELECT max(l.version) + 1 FROM audit.layouts l WHERE l.source = s.name),
+       array_agg(c.column_name::text ORDER BY c.ordinal_position)
+  FROM audit.sources s
+  JOIN information_schema.columns c ON c.table_schema = split_part(s.name, '.', 1) AND c.table_name = split_part(s.name, '.', 2)
+ WHERE s.name IN ('app.deal_events', 'app.agreement_evidence', 'app.payment_links', 'app.payment_link_versions', 'app.organisation_exports')
+ GROUP BY s.name;
