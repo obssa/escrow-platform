@@ -57,6 +57,7 @@ import {
 import { changeLinkTerms, createLink, disableLink, getLink, listLinks, publicLink } from "../organisations/payment-links.js";
 import { type OrgPermission, orgMay } from "../organisations/roles.js";
 import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../organisations/statements.js";
+import { getDelivery, listDeliveries, resendDelivery } from "../organisations/webhook-delivery.js";
 import { addEndpoint, disableEndpoint, listEndpoints, rotateSecret, type WebhookContext } from "../organisations/webhooks.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
@@ -436,6 +437,45 @@ export const routes: readonly Route[] = [
           idempotencyKey: call.idempotencyKey,
           organisationId: id(call),
           endpointId: param(call, "endpointId"),
+        })) as Result<Answer<Json>, Failure>,
+      ),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/webhooks/:endpointId/deliveries",
+    summary: "An endpoint's deliveries, newest first, fifty at a time: what was sent, how it went, when it is tried again.",
+    access: "user",
+    apiKey: "webhooks.manage",
+    query: pageQuery,
+    handle: async (call) =>
+      plain(
+        (await listDeliveries(call.ctx, call.actor, id(call), param(call, "endpointId"), { after: (call.query as z.infer<typeof pageQuery>).after })) as Result<
+          Json,
+          Failure
+        >,
+      ),
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/webhook-deliveries/:deliveryId",
+    summary: "One delivery, with every attempt to send it: when, the answer's status and its first characters, or why none came.",
+    access: "user",
+    apiKey: "webhooks.manage",
+    handle: async (call) => plain((await getDelivery(call.ctx, call.actor, id(call), param(call, "deliveryId"))) as Result<Json, Failure>),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/webhook-deliveries/:deliveryId/resend",
+    summary: "Sends a delivery again, at once, under the same message id.",
+    access: "user",
+    apiKey: "webhooks.manage",
+    idempotent: true,
+    handle: async (call) =>
+      answer(
+        (await resendDelivery(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          deliveryId: param(call, "deliveryId"),
         })) as Result<Answer<Json>, Failure>,
       ),
   },
