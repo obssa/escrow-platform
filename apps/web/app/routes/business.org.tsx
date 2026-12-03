@@ -3,6 +3,7 @@ import { api } from "../lib/api.server.js";
 import { type Membership, ORG_ID } from "../lib/business.js";
 import { useMessages } from "../lib/lang.js";
 import { requireUser, throwIfSignedOut } from "../lib/session.server.js";
+import { mayExport } from "../lib/statement.js";
 
 /**
  * One organisation's section: its name, the reader's role, and its tabs. Someone not in it is shown "not found", as the
@@ -36,6 +37,7 @@ export default function OrgSection() {
         <NavLink to={`/business/${org.id}/deals`}>{t.tabs.deals}</NavLink>
         <NavLink to={`/business/${org.id}/links`}>{t.tabs.links}</NavLink>
         <NavLink to={`/business/${org.id}/team`}>{t.tabs.team}</NavLink>
+        {mayExport(org.role) ? <NavLink to={`/business/${org.id}/statements`}>{t.tabs.statements}</NavLink> : null}
       </nav>
       <Outlet context={{ org } satisfies OrgOutlet} />
     </main>
