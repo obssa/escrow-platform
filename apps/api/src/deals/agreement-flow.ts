@@ -39,6 +39,7 @@ import {
 } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { isOrgRole, type OrgPermission, orgMay } from "../organisations/roles.js";
+import { actingKey } from "../platform/acting-key.js";
 import { type Pool, transact, transactFor } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, type Json } from "../platform/idempotency.js";
 import { payeeHeldUntil } from "./payee-hold.js";
@@ -120,6 +121,7 @@ export function transactAs<T, E>(
     ]);
     const role = (found.rows[0] as { role: string } | undefined)?.role;
     if (!isOrgRole(role) || !orgMay(role, organisation.permission)) return err({ code: "FORBIDDEN" });
+    if (!(await actingKey(tx, actor.apiKey))) return err({ code: "FORBIDDEN" });
     return work(tx);
   });
 }

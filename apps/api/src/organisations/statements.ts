@@ -252,7 +252,7 @@ export function exportStatement(
     const recorded = await tx.query(
       `INSERT INTO app.organisation_exports (organisation_id, member_id, idempotency_key, kind, period_from, period_to, row_count, made_at)
        VALUES ($1, $2, $3, $4, $5::date, $6::date, $7, ${TS(8)})
-       ON CONFLICT (organisation_id, member_id, idempotency_key) DO NOTHING
+       ON CONFLICT (organisation_id, member_id, api_key_id, idempotency_key) DO NOTHING
        RETURNING id`,
       [organisationId, member.userId, input.idempotencyKey, made.kind, period.from, period.to, made.rows.length, ctx.now()],
     );
@@ -262,7 +262,7 @@ export function exportStatement(
       const first = (
         await tx.query(
           `SELECT kind, period_from::text AS period_from, period_to::text AS period_to FROM app.organisation_exports
-            WHERE organisation_id = $1 AND member_id = $2 AND idempotency_key = $3`,
+            WHERE organisation_id = $1 AND member_id = $2 AND api_key_id IS NOT DISTINCT FROM app.acting_key() AND idempotency_key = $3`,
           [organisationId, member.userId, input.idempotencyKey],
         )
       ).rows[0] as { kind: string; period_from: string; period_to: string };

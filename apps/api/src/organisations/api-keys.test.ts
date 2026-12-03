@@ -7,7 +7,7 @@ import { transactFor } from "../platform/db.js";
 import { allMigrations } from "../platform/migrations.js";
 import { API_KEY, keyCaller, listKeys, makeKey, mayGiveScopes, revokeKey } from "./api-keys.js";
 import { acceptInvite, createOrganisation, inviteMember, removeMember } from "./org-flow.js";
-import { LINKS_PAGE } from "./payment-links.js";
+import { LINKS_PAGE, listLinks } from "./payment-links.js";
 
 /** An organisation's API keys (R4 step 2; docs/adr/0007-developer-platform.md, section 1). */
 
@@ -155,17 +155,30 @@ describe("an organisation's API keys", () => {
     expect(await sqlStateOf(add)).toBe("42501");
   });
 
-  it("stop with their maker: one who leaves takes the key's power with them", async () => {
+  it("stop with their maker: one who leaves takes their keys with them, revoked (review of #141)", async () => {
     const shop = await business("Leaving Shop PLC");
     const developer = await join(shop.id, shop.owner, "developer");
     const made = value(
       await makeKey(context(), { userId: developer }, { idempotencyKey: key(), organisationId: shop.id, name: "Dev", scopes: ["deals.read"] }),
     ).response;
     value(await removeMember(context(), { userId: shop.owner }, { idempotencyKey: key(), organisationId: shop.id, memberId: developer }));
-    // The key is still the organisation's, listed with its maker; what it may do is checked against the maker's role,
-    // which is gone (the HTTP tests show the refusal).
-    expect(value(await listKeys(context(), { userId: shop.owner }, shop.id)).keys.map((k) => [k.id, k.madeBy])).toEqual([[made.view.id, developer]]);
-    expect(await keyCaller(context(), made.key as string)).toMatchObject({ madeBy: developer });
+    // Still listed, with its maker, and revoked; the record says by whom.
+    const listed = value(await listKeys(context(), { userId: shop.owner }, shop.id)).keys;
+    expect(listed.map((k) => [k.id, k.madeBy, k.revokedAt])).toEqual([[made.view.id, developer, START]]);
+    expect(await keyCaller(context(), made.key as string)).toBeNull();
+    const revoked = (await db.owner.query("SELECT by_id FROM app.organisation_events WHERE key_id = $1 AND event = 'key_revoked'", [made.view.id])).rows;
+    expect(revoked).toEqual([{ by_id: shop.owner }]);
+  });
+
+  it("do nothing once revoked, even in a request that came in before (review of #141)", async () => {
+    const shop = await business("Late Shop PLC");
+    const made = value(
+      await makeKey(context(), { userId: shop.owner }, { idempotencyKey: key(), organisationId: shop.id, name: "Late", scopes: ["links.read"] }),
+    ).response;
+    const asKey = { userId: shop.owner, apiKey: { id: made.view.id, organisationId: shop.id } };
+    expect(value(await listLinks(context(), asKey, shop.id)).links).toEqual([]);
+    value(await revokeKey(context(), { userId: shop.owner }, { idempotencyKey: key(), organisationId: shop.id, keyId: made.view.id }));
+    expect(failure(await listLinks(context(), asKey, shop.id))).toEqual({ code: "FORBIDDEN" });
   });
 });
 

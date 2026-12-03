@@ -5,7 +5,7 @@ import { type Context, MS, type QuoteView, quoteView, TS, UUID } from "../deals/
 import { canonicalLinkTerms, type LinkTerms, linkFingerprint, linkTermsChecks, type TermsCheck } from "../deals/terms.js";
 import { transactFor } from "../platform/db.js";
 import { type Answer, idempotent, type Json, validIdempotencyKey } from "../platform/idempotency.js";
-import { type Member, memberMay, type OrgError } from "./org-flow.js";
+import { type Member, memberMay, memberScope, type OrgError } from "./org-flow.js";
 
 /**
  * Payment links (R3 step 4; docs/adr/0006-organisations-and-payment-links.md, section 3).
@@ -184,7 +184,7 @@ export function createLink(
   }
   if (endsAt !== null && (!Number.isSafeInteger(endsAt) || endsAt <= ctx.now())) return Promise.resolve(err({ code: "INVALID_REQUEST" }));
   const id = {
-    scope: `user:${member.userId} links.create`,
+    scope: `${memberScope(member)} links.create`,
     key: input.idempotencyKey,
     request: { organisationId: input.organisationId, terms: canonicalLinkTerms(input.terms), maxDeals, endsAt },
   };
@@ -215,7 +215,7 @@ export function changeLinkTerms(
   if (!validIdempotencyKey(input.idempotencyKey)) return Promise.resolve(err({ code: "IDEMPOTENCY_KEY_INVALID" }));
   if (!UUID.test(input.organisationId)) return Promise.resolve(err({ code: "NOT_FOUND" }));
   const id = {
-    scope: `user:${member.userId} links.change`,
+    scope: `${memberScope(member)} links.change`,
     key: input.idempotencyKey,
     request: { organisationId: input.organisationId, linkId: input.linkId, terms: canonicalLinkTerms(input.terms) },
   };
@@ -248,7 +248,7 @@ export function disableLink(
   if (!validIdempotencyKey(input.idempotencyKey)) return Promise.resolve(err({ code: "IDEMPOTENCY_KEY_INVALID" }));
   if (!UUID.test(input.organisationId)) return Promise.resolve(err({ code: "NOT_FOUND" }));
   const id = {
-    scope: `user:${member.userId} links.disable`,
+    scope: `${memberScope(member)} links.disable`,
     key: input.idempotencyKey,
     request: { organisationId: input.organisationId, linkId: input.linkId },
   };

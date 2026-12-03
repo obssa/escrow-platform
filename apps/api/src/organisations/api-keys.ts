@@ -102,6 +102,8 @@ export async function makeKey(
   const name = input.name.trim();
   const scopes = [...new Set(input.scopes)];
   if (name.length === 0 || name.length > KEY_LIMITS.nameLength || scopes.length === 0 || !scopes.every(isApiScope)) return err({ code: "INVALID_REQUEST" });
+  // Live keys wait for live mode and its own review (ADR 0007, section 6), whatever else allows it.
+  if (ctx.mode !== "test") return err({ code: "INVALID_REQUEST" });
   const made = token();
   const value = `esk_${ctx.mode}_${made.value}`;
   const done = await transactFor(ctx.pool, input.organisationId, (tx) =>

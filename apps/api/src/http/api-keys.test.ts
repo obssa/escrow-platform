@@ -109,7 +109,28 @@ describe("an API key over HTTP", () => {
     const theirs = await keyFor(shop, ["deals.read"], developer);
     expect((await call("GET", `/v1/orgs/${shop.id}/deals`, withKey(theirs.presented))).status).toBe(200);
     expect((await call("POST", `/v1/orgs/${shop.id}/members/${developer}/remove`, as(shop.owner))).status).toBe(200);
-    expect((await call("GET", `/v1/orgs/${shop.id}/deals`, withKey(theirs.presented))).body.code).toBe("NOT_FOUND");
+    // Removed, their keys are revoked with them: they still hold them, and joining again must not bring them back.
+    const gone = await call("GET", `/v1/orgs/${shop.id}/deals`, withKey(theirs.presented));
+    expect([gone.status, gone.body.code]).toEqual([401, "UNAUTHENTICATED"]);
+    const again = await call("POST", `/v1/orgs/${shop.id}/invites`, as(shop.owner), { role: "developer" });
+    expect((await call("POST", "/v1/orgs/join", as(developer), { invite: again.body.invite })).status).toBe(200);
+    expect((await call("GET", `/v1/orgs/${shop.id}/deals`, withKey(theirs.presented))).status).toBe(401);
+  });
+
+  it("never reaches its maker's own deals, only the organisation's (review of #141)", async () => {
+    const shop = await business("Own Deals PLC");
+    const reader = await keyFor(shop, ["deals.read", "deals.write"]);
+    // The owner buys something for themselves, as a person.
+    const personal = await call("POST", "/v1/deals", as(shop.owner), { side: "buyer", counterpartyId: person(), terms: terms() });
+    expect(personal.status).toBe(201);
+    expect((await call("GET", `/v1/deals/${personal.body.id as string}`, as(shop.owner))).status).toBe(200);
+    for (const [method, path] of [
+      ["GET", ""],
+      ["POST", "/cancel"],
+    ] as const) {
+      const seen = await call(method, `/v1/deals/${personal.body.id as string}${path}`, withKey(reader.presented));
+      expect([path, seen.status, seen.body.code]).toEqual([path, 404, "NOT_FOUND"]);
+    }
   });
 
   it("does the organisation's work with the scopes for it: makes and agrees a deal, makes a link, exports a statement", async () => {
@@ -136,17 +157,30 @@ describe("an API key over HTTP", () => {
     expect(first.statusCode).toBe(201);
     expect(JSON.parse(repeat.body).id).toBe(JSON.parse(first.body).id);
     expect((await send({ ...asked, counterpartyId: person() }, withKey(worker.presented))).statusCode).toBe(409);
-    // The person's own key space is apart from the key's: the maker may use the same idempotency key for themselves.
-    expect((await send({ side: "buyer", counterpartyId: person(), terms: terms() }, as(shop.owner))).statusCode).toBe(201);
+    // The maker's own key space, acting for the same organisation, is apart from the key's: the same idempotency key and
+    // the same request make a new deal, not the key's again (review of #142).
+    const theirs = await send(asked, { ...as(shop.owner), "x-escrow-organisation": shop.id });
+    expect(theirs.statusCode).toBe(201);
+    expect(JSON.parse(theirs.body).id).not.toBe(JSON.parse(first.body).id);
 
     const { delivery: _delivery, ...rest } = terms();
     const link = await call("POST", `/v1/orgs/${shop.id}/links`, withKey(worker.presented), { terms: { ...rest, delivery: { method: "shipped", hours: 48 } } });
     expect(link.status, JSON.stringify(link.body)).toBe(201);
     const exported = await call("POST", `/v1/orgs/${shop.id}/exports`, withKey(worker.presented), { kind: "deals", from: "2026-01-01", to: "2026-12-31" });
     expect(exported.status, JSON.stringify(exported.body)).toBe(200);
-    // Its maker is named in the organisation's own records of what it did.
-    const recorded = (await db.owner.query("SELECT member_id FROM app.organisation_exports WHERE organisation_id = $1", [shop.id])).rows;
-    expect(recorded).toEqual([{ member_id: shop.owner }]);
+    // The records of what it did name the key, beside its maker; what the maker did themselves names no key (review of
+    // #141).
+    const one = async (sql: string, values: unknown[]) => (await db.owner.query(sql, values)).rows;
+    expect(await one("SELECT member_id, api_key_id FROM app.organisation_exports WHERE organisation_id = $1", [shop.id])).toEqual([
+      { member_id: shop.owner, api_key_id: worker.id },
+    ]);
+    expect(await one("SELECT DISTINCT api_key_id FROM app.deal_events WHERE deal_id = $1", [dealId])).toEqual([{ api_key_id: worker.id }]);
+    expect(await one("SELECT DISTINCT user_id, api_key_id FROM app.agreement_evidence WHERE deal_id = $1 AND side = 'seller'", [dealId])).toEqual([
+      { user_id: shop.owner, api_key_id: worker.id },
+    ]);
+    expect(await one("SELECT api_key_id FROM app.payment_links WHERE id = $1", [link.body.id])).toEqual([{ api_key_id: worker.id }]);
+    expect(await one("SELECT api_key_id FROM app.payment_link_versions WHERE link_id = $1", [link.body.id])).toEqual([{ api_key_id: worker.id }]);
+    expect(await one("SELECT DISTINCT api_key_id FROM app.deal_events WHERE deal_id = $1", [JSON.parse(theirs.body).id])).toEqual([{ api_key_id: null }]);
   });
 
   it("is named on the routes that take one, each with a scope, and only on routes for a person", () => {

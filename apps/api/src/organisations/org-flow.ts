@@ -3,6 +3,7 @@ import { err, type Mode, ok, type Result } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { sha256, token } from "../accounts/account-flow.js";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
+import { actingKey } from "../platform/acting-key.js";
 import { type Pool, transactFor } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { isOrgRole, mayGiveRole, type OrgPermission, type OrgRole, orgMay } from "./roles.js";
@@ -24,7 +25,12 @@ export interface OrgContext {
 /** Who acts: a person, by their party id (an account's id, or a name in test mode). */
 export interface Member {
   readonly userId: string;
+  /** The organisation's API key the request came with: then `userId` is its maker (ADR 0007, section 1). */
+  readonly apiKey?: { readonly id: string; readonly organisationId: string };
 }
+
+/** Whose idempotency keys these are: a member's own, and each of the organisation's keys its own (review of #142). */
+export const memberScope = (member: Member): string => `user:${member.userId}${member.apiKey === undefined ? "" : `#${member.apiKey.id}`}`;
 
 export const ORG_LIMITS = { inviteDays: 7, nameLength: 100 } as const;
 const DAY = 24 * 3_600_000;
@@ -118,7 +124,9 @@ export async function memberMay(
   const role = await roleIn(tx, organisationId, member.userId);
   // Someone not in it learns nothing about it.
   if (role === null) return err({ code: "NOT_FOUND" });
-  return orgMay(role, permission) ? ok(role) : err({ code: "FORBIDDEN" });
+  if (!orgMay(role, permission)) return err({ code: "FORBIDDEN" });
+  // A key revoked since the request came in does nothing (review of #141).
+  return (await actingKey(tx, member.apiKey)) ? ok(role) : err({ code: "FORBIDDEN" });
 }
 
 /** Makes an organisation, with the person who made it as its first owner. In the service's own mode. */
@@ -375,6 +383,18 @@ export async function removeMember(
           ctx.now(),
         ]);
         await event(tx, ctx, input.organisationId, "removed", member.userId, input.memberId, role);
+        // The keys they made go with them: they still hold the keys, and joining again must not bring them back.
+        const revoked = await tx.query(
+          `UPDATE app.api_keys SET revoked_by = $3, revoked_at = ${TS(4)} WHERE organisation_id = $1 AND made_by = $2 AND revoked_at IS NULL RETURNING id`,
+          [input.organisationId, input.memberId, member.userId, ctx.now()],
+        );
+        for (const row of revoked.rows as { id: string }[])
+          await tx.query(`INSERT INTO app.organisation_events (organisation_id, event, by_id, key_id, at) VALUES ($1, 'key_revoked', $2, $3, ${TS(4)})`, [
+            input.organisationId,
+            member.userId,
+            row.id,
+            ctx.now(),
+          ]);
         return ok({ removed: true as const });
       },
     ),

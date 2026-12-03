@@ -396,11 +396,8 @@ describe("an organisation's links, a page at a time (R4 step 3)", () => {
   it("come fifty at a time, newest first, each page starting where the last ended; one is read by its id", async () => {
     const shop = await business("Many Links PLC");
     const made: string[] = [];
-    for (let n = 0; n <= LINKS_PAGE; n += 1) {
-      clock.now = START + n * 1_000;
-      made.push((await link(shop.id, shop.owner)).id);
-    }
-    clock.now = START;
+    // All at the same moment: the page's place is the time and the id, so none is skipped or shown twice (review of #143).
+    for (let n = 0; n <= LINKS_PAGE; n += 1) made.push((await link(shop.id, shop.owner)).id);
     const first = value(await listLinks(context(), { userId: shop.owner }, shop.id));
     expect(first.links.map((l) => l.id)).toEqual([...made].reverse().slice(0, LINKS_PAGE));
     expect(first.next).not.toBeNull();
