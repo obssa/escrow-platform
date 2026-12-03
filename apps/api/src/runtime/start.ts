@@ -11,6 +11,7 @@ import { buildServer, type ServerContext } from "../http/server.js";
 import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { LoggableError } from "../platform/loggable.js";
 import { allMigrations } from "../platform/migrations.js";
+import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import type { Config } from "./config.js";
 import { checkLogins } from "./logins.js";
@@ -117,6 +118,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     webhooks: {
       secretsKey: config.webhookSecretsKey,
       resolve: async (host: string) => (await lookup(host, { all: true, verbatim: true })).map((found) => found.address),
+      send: httpsTransport(),
     },
     passkeys: { origin: config.passkeyOrigin, rpID: new URL(config.passkeyOrigin).hostname, rpName: "Escrow" },
     staffPasskeys: { origin: config.staffPasskeyOrigin, rpID: new URL(config.staffPasskeyOrigin).hostname, rpName: "Escrow" },
