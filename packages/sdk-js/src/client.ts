@@ -74,13 +74,20 @@ export interface EscrowOptions {
 
 type Options = { readonly idempotencyKey?: string };
 
+/** The address without the slashes at its end, however many. */
+function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === "/") end -= 1;
+  return url.slice(0, end);
+}
+
 export class Escrow {
   readonly #options: Required<Omit<EscrowOptions, "baseUrl">> & { readonly baseUrl: string };
 
   constructor(options: EscrowOptions) {
     if (!/^esk_(test|live)_[A-Za-z0-9_-]{43}$/.test(options.apiKey)) throw new Error("not an escrow API key");
     this.#options = {
-      baseUrl: (options.baseUrl ?? "http://127.0.0.1:8080").replace(/\/+$/, ""),
+      baseUrl: withoutTrailingSlashes(options.baseUrl ?? "http://127.0.0.1:8080"),
       fetch: options.fetch ?? globalThis.fetch.bind(globalThis),
       idempotencyKey: options.idempotencyKey ?? (() => globalThis.crypto.randomUUID()),
       apiKey: options.apiKey,

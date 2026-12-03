@@ -69,7 +69,8 @@ describe("the SDK against the API", () => {
     const dealId = made["id"] as string;
     expect((await shop.sdk.deals.get(dealId))["id"]).toBe(dealId);
     expect((await shop.sdk.deals.list()).deals.map((deal) => deal["id"])).toEqual([dealId]);
-    expect(await shop.sdk.deals.summary()).toMatchObject({ unpaid: { deals: 0 } });
+    // Proposed and not yet paid: it waits for payment.
+    expect(await shop.sdk.deals.summary()).toMatchObject({ unpaid: { deals: 1 } });
 
     const { delivery: _delivery, ...rest } = terms();
     const link = await shop.sdk.links.create({ terms: { ...rest, delivery: { method: "shipped", hours: 48 } } as never });
