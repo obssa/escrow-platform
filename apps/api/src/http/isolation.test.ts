@@ -34,10 +34,15 @@ interface Sent {
   readonly user: string;
   readonly org?: string;
   readonly body?: unknown;
+  /** An organisation's API key, sent instead of the person. */
+  readonly apiKey?: string;
 }
 
 async function call(method: string, url: string, sent: Sent) {
-  const headers: Record<string, string> = { "x-test-user": sent.user, "idempotency-key": key() };
+  const headers: Record<string, string> = {
+    ...(sent.apiKey === undefined ? { "x-test-user": sent.user } : { authorization: `Bearer ${sent.apiKey}` }),
+    "idempotency-key": key(),
+  };
   if (sent.org !== undefined) headers["x-escrow-organisation"] = sent.org;
   if (sent.body !== undefined) headers["content-type"] = "application/json";
   const response = await app.inject({
@@ -166,6 +171,36 @@ describe("one organisation against another, on every route", () => {
     const asNobody = await call("GET", `/v1/deals/${deal.body.id as string}`, { user: a.owner, org: SOME_ID });
     expect([asB.status, asB.body?.code]).toEqual([403, "FORBIDDEN"]);
     expect(asNobody).toEqual(asB);
+
+    // A's API key, with every scope, on every route that takes a key: B's organisation and B's things are not there.
+    const aKey = await call("POST", `/v1/orgs/${a.id}/keys`, {
+      user: a.owner,
+      body: { name: "A's shop", scopes: ["deals.read", "deals.write", "links.read", "links.write", "statements.read", "webhooks.manage"] },
+    });
+    expect(aKey.status).toBe(201);
+    const presented = aKey.body.key as string;
+    const keyRoutes = routes.filter((route) => route.apiKey !== undefined && named(route) !== "POST /v1/deals").map(named);
+    expect(keyRoutes.length).toBeGreaterThan(10);
+    for (const name of keyRoutes) {
+      const [method, path] = name.split(" ") as [string, string];
+      const sample = ORG_ROUTES[name] ?? DEAL_ROUTES[name];
+      expect(sample, name).toBeDefined();
+      const body = sample?.body === undefined ? {} : { body: sample.body };
+      const query = sample !== undefined && "query" in sample ? (sample.query as string | undefined) : undefined;
+      const target = path.startsWith("/v1/orgs/:id")
+        ? url(path, b.id, query)
+        : path
+            .replace(":id", deal.body.id as string)
+            .replace(":point", KEY_POINTS[0] as string)
+            .replace(":requestId", SOME_ID)
+            .replace(":offerId", SOME_ID);
+      const crossed = await call(method, target, { user: "", apiKey: presented, ...body });
+      expect([`${name} (A's key)`, crossed.status, crossed.body?.code]).toEqual([`${name} (A's key)`, 404, "NOT_FOUND"]);
+      if (path.startsWith("/v1/orgs/:id") && /:(linkId|inviteId|memberId|keyId)/.test(path)) {
+        const through = await call(method, url(path, a.id, query), { user: "", apiKey: presented, ...body });
+        expect([`${name} (A's key, B's thing)`, through.status, through.body?.code]).toEqual([`${name} (A's key, B's thing)`, 404, "NOT_FOUND"]);
+      }
+    }
 
     // Nothing of B's changed.
     expect(await snapshot(b.id)).toEqual(before);

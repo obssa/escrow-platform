@@ -97,7 +97,8 @@ export interface Actor {
 export const partyOf = (actor: Actor): string => actor.organisation?.id ?? actor.userId;
 
 /** Whose idempotency keys these are: the person's own, apart from the ones they use for each organisation. */
-export const scopeOf = (actor: Actor): string => (actor.organisation === undefined ? actor.userId : `${actor.userId}@${actor.organisation.id}`);
+export const scopeOf = (actor: Actor): string =>
+  `${actor.organisation === undefined ? actor.userId : `${actor.userId}@${actor.organisation.id}`}${actor.apiKey === undefined ? "" : `#${actor.apiKey.id}`}`;
 
 /**
  * Runs a party's action in one transaction. For an organisation, the transaction acts for it (row-level security shows
