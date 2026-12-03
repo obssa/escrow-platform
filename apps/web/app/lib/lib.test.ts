@@ -348,6 +348,9 @@ describe("signing in (test mode)", () => {
       "/business/0193/deals?view=going",
     );
     expect(pageAddress("http://localhost:5173/_root.data?index")).toBe("/");
+    // How this version of the router asks for a path ending in "/", the home page among them (review of #137).
+    expect(pageAddress("http://localhost:5173/_.data?_routes=root%2Croutes%2Fhome")).toBe("/");
+    expect(pageAddress("http://localhost:5173/business/_.data?_routes=routes%2Fbusiness")).toBe("/business/");
     expect(pageAddress("http://localhost:5173/deals/1?org=0193")).toBe("/deals/1?org=0193");
     expect(pageAddress("http://localhost:5173/deals/1.data?index&org=0193")).toBe("/deals/1?org=0193");
     // A very long query is not carried to the sign-in page and back.

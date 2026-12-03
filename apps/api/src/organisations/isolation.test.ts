@@ -1,10 +1,11 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { KEY_POINTS, ok } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { freshDatabase, sqlStateOf, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createKit, HOUR, START, terms, value } from "../../test/kit.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal } from "../deals/agreement-flow.js";
-import { askToCancel } from "../deals/cancel-agreement-flow.js";
+import { answerCancelRequest, askToCancel } from "../deals/cancel-agreement-flow.js";
 import { openDispute } from "../deals/dispute-flow.js";
 import { makeOffer } from "../deals/dispute-offer-flow.js";
 import { settlePayment, startPayment } from "../deals/funding-flow.js";
@@ -51,6 +52,15 @@ const THROUGH_DEALS: Readonly<Record<string, string>> = {
   dispute_appeals: "(SELECT x.deal_id FROM app.disputes x WHERE x.id = t.dispute_id)",
   transfer_attempts:
     "(CASE t.kind WHEN 'payout' THEN (SELECT p.deal_id FROM app.payouts p WHERE p.id = t.owner_id) ELSE (SELECT r.deal_id FROM app.refunds r WHERE r.id = t.owner_id) END)",
+};
+/** The table each policy goes through, when not the deal itself. */
+const PARENTS: Readonly<Record<string, readonly string[]>> = {
+  payout_events: ["payouts"],
+  refund_events: ["refunds"],
+  dispute_events: ["disputes"],
+  dispute_offers: ["disputes"],
+  dispute_appeals: ["disputes"],
+  transfer_attempts: ["payouts", "refunds"],
 };
 const OWN_TABLES = [
   "organisations",
@@ -105,8 +115,11 @@ async function trail(seller: Actor): Promise<string[]> {
   expect(await sendPayout(context(), payout.id)).toBe("submitted");
   clock.now = START;
 
+  // Asked to cancel, and agreed by the seller: the buyer's money goes back as a refund.
   const cancelling = await paid(seller);
-  value(await askToCancel(context(), { userId: cancelling.buyer }, { idempotencyKey: key(), dealId: cancelling.id }));
+  const asked = value(await askToCancel(context(), { userId: cancelling.buyer }, { idempotencyKey: key(), dealId: cancelling.id })).response;
+  const requestId = asked.cancelRequest?.id as string;
+  value(await answerCancelRequest(context(), seller, { idempotencyKey: key(), dealId: cancelling.id, requestId, agree: true }));
 
   const disputed = await paid(seller);
   value(await markDelivered(context(), seller, { idempotencyKey: key(), dealId: disputed.id }));
@@ -144,6 +157,59 @@ describe("every table that holds an organisation's rows, or hangs off a deal", (
     expect(tables.map((t) => t.relname).sort()).toEqual([...Object.keys(THROUGH_DEALS), ...OWN_TABLES.filter((t) => t !== "organisations"), "deals"].sort());
     for (const table of tables)
       expect({ table: table.relname, on: table.relrowsecurity, policy: table.policies > 0 }).toEqual({ table: table.relname, on: true, policy: true });
+
+    // A table that reaches one of these by a foreign key, whatever its column is called, is one of them too.
+    const kept = [...Object.keys(THROUGH_DEALS), ...OWN_TABLES, "deals"];
+    const referring = (
+      await db.owner.query(
+        `SELECT DISTINCT src.relname FROM pg_constraint k
+           JOIN pg_class src ON src.oid = k.conrelid JOIN pg_class dst ON dst.oid = k.confrelid
+           JOIN pg_namespace n ON n.oid = src.relnamespace JOIN pg_namespace m ON m.oid = dst.relnamespace
+          WHERE k.contype = 'f' AND n.nspname = 'app' AND m.nspname = 'app' AND dst.relname = ANY($1)`,
+        [kept],
+      )
+    ).rows.map((row) => (row as { relname: string }).relname);
+    expect(referring.filter((table) => !kept.includes(table))).toEqual([]);
+
+    // Each policy under a deal is the same rule, for reading and for writing: everything for a person's own requests
+    // and system work, otherwise only through its parent. A loosened one (`true`, or no parent) fails here even while
+    // its table is empty in the tests below.
+    const policies = (
+      await db.owner.query(
+        `SELECT c.relname, p.polcmd, pg_get_expr(p.polqual, p.polrelid) AS seen, pg_get_expr(p.polwithcheck, p.polrelid) AS written
+           FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'app' AND c.relname = ANY($1)`,
+        [Object.keys(THROUGH_DEALS)],
+      )
+    ).rows as { relname: string; polcmd: string; seen: string | null; written: string | null }[];
+    expect(policies.map((p) => p.relname).sort()).toEqual(Object.keys(THROUGH_DEALS).sort());
+    for (const policy of policies) {
+      const parents = PARENTS[policy.relname] ?? ["deals"];
+      expect({ table: policy.relname, all: policy.polcmd, same: policy.seen === policy.written }).toEqual({ table: policy.relname, all: "*", same: true });
+      for (const part of ["tenant() IS NULL", "'*'::text", "EXISTS"]) expect(policy.seen, `${policy.relname}: ${part}`).toContain(part);
+      // The parent by name, schema-qualified or not ("FROM app.deals d").
+      for (const parent of parents) expect(policy.seen, `${policy.relname}: ${parent}`).toMatch(new RegExp(`FROM (app\\.)?${parent} `));
+    }
+  });
+
+  it("reads the ledger, which has no policies of its own, only in the statements, through the organisation's deals", () => {
+    // The ledger's lines name holdings and payments, not organisations: organisation code reaches them only through its
+    // deals' holdings and payments (ADR 0006, sections 2 and 4). Any other module of it reading the ledger is a choice
+    // to make on purpose, with policies for the ledger, so it fails here first.
+    const folder = new URL(".", import.meta.url);
+    const readers = readdirSync(folder)
+      .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+      .filter((file) => /\bledger\.(entries|postings|balances|accounts)\b/.test(readFileSync(new URL(file, folder), "utf8")));
+    expect(readers).toEqual(["statements.ts"]);
+    const statements = readFileSync(new URL("statements.ts", folder), "utf8");
+    // There, the lines are found only from the references of the organisation's own deals' holdings and payments.
+    for (const part of [
+      "FROM app.deals d JOIN app.holdings h ON h.deal_id = d.id",
+      "FROM app.deals d JOIN app.payments p ON p.deal_id = d.id",
+      `FROM (${"$"}{REFERENCES}) r`,
+    ])
+      expect(statements).toContain(part);
+    expect(statements.match(/ledger\.entries/g)).toHaveLength(1);
   });
 
   it("shows a transaction acting for one organisation only its own rows, in every table; a person's own and system work see all", async () => {
@@ -177,10 +243,11 @@ describe("every table that holds an organisation's rows, or hangs off a deal", (
       expect(await count("*", table, ofB), table).toBe(own);
       expect(await count(null, table, ofA), table).toBe(own);
     }
-    // The trail reached all of these: each was really tried with rows in it. Refunds, their events, appeals and
-    // handover codes come from flows this trail does not take; their policies are the same as the others'.
-    expect(filled.sort()).toEqual(
-      [
+    // The trail reached all of these: each was really tried with rows in it. Appeals and handover codes come from flows
+    // it does not take: the first test checks their policies are the same as the others'.
+    expect(filled).toEqual(
+      expect.arrayContaining([
+        "refunds",
         "deal_terms",
         "agreement_evidence",
         "deal_events",
@@ -194,7 +261,7 @@ describe("every table that holds an organisation's rows, or hangs off a deal", (
         "disputes",
         "dispute_events",
         "dispute_offers",
-      ].sort(),
+      ]),
     );
 
     // An organisation's own tables: acting for B, nothing of A's.
