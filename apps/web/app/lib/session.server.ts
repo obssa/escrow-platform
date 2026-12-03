@@ -100,7 +100,11 @@ export async function currentUser(request: Request): Promise<string | null> {
  */
 export function pageAddress(requestUrl: string): string {
   const url = new URL(requestUrl);
-  let path = url.pathname.endsWith(".data") ? url.pathname.slice(0, -".data".length) : url.pathname;
+  // "/_.data" is a path ending in "/" (the home page among them), as the router itself reads it back; "/_root.data" was
+  // an older version's name for the home page.
+  let path = url.pathname;
+  if (path.endsWith("/_.data")) path = path.slice(0, -"_.data".length);
+  else if (path.endsWith(".data")) path = path.slice(0, -".data".length);
   if (path === "/_root" || path === "") path = "/";
   for (const own of ["_routes", "index"]) url.searchParams.delete(own);
   const search = url.searchParams.toString();

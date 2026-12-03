@@ -10,7 +10,9 @@ import { buildServer, routes } from "./server.js";
 /**
  * The R3 gate over HTTP (ADR 0006, section 2): every organisation route, and every deal route a member may use for an
  * organisation, is tried by a member of one organisation against another's. None succeeds, none changes anything, and
- * each answers as if the other did not exist: 404, never 403. A route added later without a case here fails this test.
+ * each answers as if the other did not exist: 404. A route added later without a case here fails this test. This tests
+ * the service's own checks (membership, the party to a deal); `organisations/isolation.test.ts` tests the database's
+ * row-level security beneath them, which holds even where a check is missed.
  */
 
 let db: TestDatabase;
@@ -152,6 +154,13 @@ describe("one organisation against another, on every route", () => {
       const crossed = await call(method, target, { user: a.owner, org: a.id, ...(sample.body === undefined ? {} : { body: sample.body }) });
       expect([name, crossed.status, crossed.body?.code]).toEqual([name, 404, "NOT_FOUND"]);
     }
+
+    // Naming B in the header, as if acting for it: refused before anything is read. It is the same answer for any
+    // organisation the person is not in, real or not, so it says nothing about B (ADR 0006, section 1).
+    const asB = await call("GET", `/v1/deals/${deal.body.id as string}`, { user: a.owner, org: b.id });
+    const asNobody = await call("GET", `/v1/deals/${deal.body.id as string}`, { user: a.owner, org: SOME_ID });
+    expect([asB.status, asB.body?.code]).toEqual([403, "FORBIDDEN"]);
+    expect(asNobody).toEqual(asB);
 
     // Nothing of B's changed.
     expect(await snapshot(b.id)).toEqual(before);

@@ -128,7 +128,7 @@ test("the whole journey: a link bought and paid, delivered by the business from 
   // Its statement shows the money held and released for it.
   await business.getByRole("link", { name: "Statements", exact: true }).click();
   await expect(business.locator("[data-count=deals]")).toHaveText("1 deal made");
-  await expect(business.locator("[data-total=seller_payable] [data-credit]")).not.toHaveText("ETB 0.00");
+  await expect(business.locator("[data-total=seller_payable] [data-credit]")).toHaveText("ETB 15,000.00");
 });
 
 test("buying through a link works with JavaScript off, and a sold-out link says so", async ({ browser, request }) => {
