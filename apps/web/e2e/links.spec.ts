@@ -71,7 +71,7 @@ test("an owner makes a payment link, changes it, and switches it off", async ({ 
   await expect(page.locator("[data-link-state]")).toHaveText("Switched off");
   await expect(page.getByText("Change the terms")).toHaveCount(0);
   await page.getByRole("link", { name: "Back to payment links" }).click();
-  await expect(page.locator(`[data-link=${code}] [data-link-state]`)).toHaveText("Switched off");
+  await expect(page.locator(`[data-link="${code}"] [data-link-state]`)).toHaveText("Switched off");
   await page.goto(`/l/${code}`);
   await expect(page.locator("[data-unavailable=disabled]")).toBeVisible();
 
