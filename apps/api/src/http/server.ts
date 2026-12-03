@@ -42,6 +42,7 @@ import {
   resolvePayoutHoldAsMade,
   switchPayouts,
 } from "../deals/release-flow.js";
+import { type ApiScope, KEY_LIMITS, keyCaller, listKeys, makeKey, revokeKey } from "../organisations/api-keys.js";
 import { DEAL_VIEWS, type DealListView, listOrgDeals, orgSummary } from "../organisations/org-deal-list.js";
 import {
   acceptInvite,
@@ -162,6 +163,11 @@ export interface Route {
    */
   readonly actsFor?: OrgPermission;
   /**
+   * A route an organisation's API key may use, and the scope the key needs (ADR 0007, sections 1 and 2). Any other
+   * route refuses a key. The key's maker's role is still checked as for the person.
+   */
+  readonly apiKey?: ApiScope;
+  /**
    * A staff action that moves money or changes the team: the staff member must have confirmed with their passkey in the
    * last five minutes (security review, 1 Dec 2026). The test-mode header, which exists only in test mode, is not asked.
    */
@@ -191,6 +197,7 @@ const id = (call: Call): string => param(call, "id");
 
 const statementQuery = z.object({ from: z.string().max(10), to: z.string().max(10) });
 const exportBody = z.object({ kind: z.enum(EXPORT_KINDS), from: z.string().max(10), to: z.string().max(10) });
+const keyBody = z.object({ name: z.string().min(1).max(KEY_LIMITS.nameLength), scopes: z.array(z.string().max(30)).min(1).max(6) }).strict();
 
 const orgDealsQuery = z.object({
   view: z.enum(Object.keys(DEAL_VIEWS) as [DealListView, ...DealListView[]]).optional(),
@@ -236,6 +243,7 @@ export const routes: readonly Route[] = [
     summary: "A deal as the caller sees it: the terms, the money breakdown and where each side stands.",
     access: "user",
     actsFor: "org.read",
+    apiKey: "deals.read",
     handle: async (call) => plain(await getDeal(call.ctx, call.actor, id(call))),
   },
   {
@@ -352,6 +360,41 @@ export const routes: readonly Route[] = [
   },
   {
     method: "POST",
+    path: "/v1/orgs/:id/keys",
+    summary: "An owner, admin or developer makes an API key for the organisation, with scopes their role allows. The key is shown once.",
+    access: "user",
+    idempotent: true,
+    stepUp: true,
+    body: keyBody,
+    handle: async (call) => {
+      const body = call.body as z.infer<typeof keyBody>;
+      return answer(await makeKey(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, organisationId: id(call), ...body }), 201);
+    },
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/keys",
+    summary: "The organisation's API keys, newest first, revoked ones too; never the keys themselves. Owners, admins, developers.",
+    access: "user",
+    handle: async (call) => plain((await listKeys(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/keys/:keyId/revoke",
+    summary: "An owner, admin or developer revokes an API key, at once.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) =>
+      answer(
+        (await revokeKey(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          keyId: param(call, "keyId"),
+        })) as Result<Answer<Json>, Failure>,
+      ),
+  },
+  {
+    method: "POST",
     path: "/v1/orgs/join",
     summary: "Join an organisation with an invitation, signed in as yourself.",
     access: "user",
@@ -424,6 +467,7 @@ export const routes: readonly Route[] = [
     path: "/v1/orgs/:id/deals",
     summary: "An organisation's deals, newest first, fifty at a time, for any member. `view` narrows them; `after` is the previous page's `next`.",
     access: "user",
+    apiKey: "deals.read",
     query: orgDealsQuery,
     handle: async (call) => {
       const query = call.query as z.infer<typeof orgDealsQuery>;
@@ -437,6 +481,7 @@ export const routes: readonly Route[] = [
     path: "/v1/orgs/:id/summary",
     summary: "An organisation's dashboard, for any member: deals waiting for payment, money held, on its way and paid out.",
     access: "user",
+    apiKey: "deals.read",
     handle: async (call) => plain((await orgSummary(call.ctx, call.actor, id(call))) as Result<Json, Failure>),
   },
   {
@@ -1395,6 +1440,30 @@ function sessionOf(call: Call): SessionInfo {
 }
 const NO_STAFF: Staff = { staffId: "", role: "support" };
 
+/**
+ * A request that came with an organisation's API key (ADR 0007, sections 1 and 2): only on a route that takes one,
+ * with the scope it needs, for the key's own organisation, and while its maker still may. It acts as its maker for
+ * the organisation; an organisation in the header must be the key's own. Limited per key.
+ */
+async function keyActor(route: Route, ctx: ServerContext, request: FastifyRequest, headers: RequestHeaders, presented: string): Promise<Actor> {
+  if (route.access !== "user" || route.apiKey === undefined) throw new Refusal("NOT_FOR_API_KEYS");
+  const key = await keyCaller(ctx, presented);
+  if (key === null) throw new Refusal("UNAUTHENTICATED");
+  if (!withinLimit("api_key", key.keyId, KEY_LIMITS.perMinute, 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
+  if (!key.scopes.includes(route.apiKey)) throw new Refusal("FORBIDDEN");
+  const named = headers["x-escrow-organisation"];
+  if (named !== undefined && named !== key.organisationId) throw new Refusal("FORBIDDEN");
+  // An organisation's own route: only the key's organisation, and to any other it is not there.
+  const params = request.params as Readonly<Record<string, string>>;
+  if (route.path.startsWith("/v1/orgs/:id") && params["id"] !== key.organisationId) throw new Refusal("NOT_FOUND");
+  const maker = { userId: key.madeBy, apiKey: { id: key.keyId, organisationId: key.organisationId } };
+  if (route.actsFor === undefined) return maker;
+  // Checked here, and again inside the transaction, as for a person (deals/agreement-flow.ts, transactAs).
+  const membership = (await organisationsOf(ctx, maker)).find((each) => each.id === key.organisationId);
+  if (membership === undefined || !orgMay(membership.role, route.actsFor)) throw new Refusal("FORBIDDEN");
+  return { ...maker, organisation: { id: key.organisationId, permission: route.actsFor } };
+}
+
 async function callFor(
   route: Route,
   ctx: ServerContext,
@@ -1407,13 +1476,15 @@ async function callFor(
   backOfficeOnly(route, ctx.mode, clients, headers, report);
   let actor = NOBODY;
   let staff = NO_STAFF;
-  if (route.access === "user") {
+  const presented = /^Bearer (esk_\S+)$/.exec(headers["authorization"] ?? "")?.[1];
+  if (presented !== undefined) actor = await keyActor(route, ctx, request, headers, presented);
+  else if (route.access === "user") {
     const found = await auth.user(headers);
     if (found === null) throw new Refusal("UNAUTHENTICATED");
     actor = found;
   }
   const organisation = headers["x-escrow-organisation"];
-  if (organisation !== undefined) {
+  if (organisation !== undefined && actor.apiKey === undefined) {
     if (route.access !== "user" || route.actsFor === undefined) throw new Refusal("NOT_FOR_ORGANISATIONS");
     // Checked here, and again inside the transaction (deals/agreement-flow.ts, transactAs).
     const membership = (await organisationsOf(ctx, actor)).find((each) => each.id === organisation);
@@ -1437,6 +1508,8 @@ async function callFor(
   if (
     stepUpNeeded &&
     !(actor.test === true && ctx.mode === "test") &&
+    // A key was made with step-up and is a secret of its own: it is not asked again (ADR 0007, section 1).
+    actor.apiKey === undefined &&
     (actor.session === undefined || !steppedUp(ctx, { accountId: actor.userId, ...actor.session }))
   )
     throw new Refusal("STEP_UP_NEEDED");

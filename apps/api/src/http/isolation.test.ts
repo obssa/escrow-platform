@@ -69,6 +69,9 @@ const ORG_ROUTES: Readonly<Record<string, { readonly body?: unknown; readonly qu
   "GET /v1/orgs/:id/exports": {},
   "POST /v1/orgs/:id/links/:linkId/terms": { body: { terms: LINK_TERMS } },
   "POST /v1/orgs/:id/links/:linkId/disable": {},
+  "POST /v1/orgs/:id/keys": { body: { name: "Shop", scopes: ["deals.read"] } },
+  "GET /v1/orgs/:id/keys": {},
+  "POST /v1/orgs/:id/keys/:keyId/revoke": {},
 };
 
 /** A body each deal route a member may use for an organisation takes. Making a deal is not about another's: left out. */
@@ -125,11 +128,13 @@ describe("one organisation against another, on every route", () => {
     const deal = await call("POST", "/v1/deals", { user: b.owner, org: b.id, body: { side: "seller", counterpartyId: person(), terms: terms() } });
     expect(deal.status).toBe(201);
     expect((await call("POST", `/v1/orgs/${b.id}/exports`, { user: b.owner, body: ORG_ROUTES["POST /v1/orgs/:id/exports"]?.body })).status).toBe(200);
+    const madeKey = await call("POST", `/v1/orgs/${b.id}/keys`, { user: b.owner, body: { name: "B's shop", scopes: ["deals.read"] } });
+    expect(madeKey.status).toBe(201);
     const before = await snapshot(b.id);
 
-    const ids = { linkId: link.body.id as string, inviteId: invite.id, memberId: member };
+    const ids = { linkId: link.body.id as string, inviteId: invite.id, memberId: member, keyId: madeKey.body.view.id as string };
     const url = (path: string, org: string, query = "") =>
-      `${path.replace(":id", org).replace(":linkId", ids.linkId).replace(":inviteId", ids.inviteId).replace(":memberId", ids.memberId)}${query}`;
+      `${path.replace(":id", org).replace(":linkId", ids.linkId).replace(":inviteId", ids.inviteId).replace(":memberId", ids.memberId).replace(":keyId", ids.keyId)}${query}`;
 
     for (const [name, sample] of Object.entries(ORG_ROUTES)) {
       const [method, path] = name.split(" ") as [string, string];
@@ -137,7 +142,7 @@ describe("one organisation against another, on every route", () => {
       const onB = await call(method, url(path, b.id, sample.query), { user: a.owner, ...(sample.body === undefined ? {} : { body: sample.body }) });
       expect([name, onB.status, onB.body?.code]).toEqual([name, 404, "NOT_FOUND"]);
       // A's owner, on A, naming B's link, invitation or member: not A's, so not there either.
-      if (/:(linkId|inviteId|memberId)/.test(path)) {
+      if (/:(linkId|inviteId|memberId|keyId)/.test(path)) {
         const crossed = await call(method, url(path, a.id, sample.query), { user: a.owner, ...(sample.body === undefined ? {} : { body: sample.body }) });
         expect([`${name} (B's, through A)`, crossed.status, crossed.body?.code]).toEqual([`${name} (B's, through A)`, 404, "NOT_FOUND"]);
       }
@@ -175,6 +180,7 @@ async function snapshot(organisationId: string) {
     invites: await read("SELECT id, role, used_at, revoked_at FROM app.organisation_invites WHERE organisation_id = $1 ORDER BY id"),
     links: await read("SELECT id, version, disabled_at FROM app.payment_links WHERE organisation_id = $1 ORDER BY id"),
     exports: await read("SELECT id FROM app.organisation_exports WHERE organisation_id = $1 ORDER BY id"),
+    keys: await read("SELECT id, revoked_at FROM app.api_keys WHERE organisation_id = $1 ORDER BY id"),
     deals: await read("SELECT id, state, terms_version, updated_at FROM app.deals WHERE organisation_id = $1 ORDER BY id"),
     events: await read("SELECT count(*)::int AS n FROM app.deal_events e JOIN app.deals d ON d.id = e.deal_id WHERE d.organisation_id = $1"),
     disputes: await read("SELECT count(*)::int AS n FROM app.disputes x JOIN app.deals d ON d.id = x.deal_id WHERE d.organisation_id = $1"),

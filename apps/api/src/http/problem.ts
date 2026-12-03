@@ -52,6 +52,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   REQUEST_NOT_FOUND: [404, "No such request to cancel on this deal"],
   UNSUPPORTED_MEDIA_TYPE: [415, "Send the request body as application/json"],
   PAYLOAD_TOO_LARGE: [413, "The request body is too large"],
+  NOT_FOR_API_KEYS: [403, "This route does not take an API key"],
   STATEMENT_TOO_LARGE: [422, "That period has too many rows for one export: choose a shorter one"],
 
   // The request is well formed but cannot be carried out as things stand
