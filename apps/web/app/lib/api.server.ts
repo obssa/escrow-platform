@@ -27,6 +27,8 @@ export interface Problem {
   readonly until?: number;
   /** The buyer's own unpaid deal from a payment link, when they try to buy from it again. */
   readonly dealId?: string;
+  /** Why, for a refusal that says (a webhook address: NOT_HTTPS, NOT_PUBLIC, ...). */
+  readonly reason?: string;
 }
 
 export type ApiResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly problem: Problem };

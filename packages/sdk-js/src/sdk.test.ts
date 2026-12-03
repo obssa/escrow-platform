@@ -12,7 +12,8 @@ function recorder(answers: { status: number; body: unknown }[] = []) {
   const fetch = (async (url: string, init: RequestInit) => {
     calls.push({ url, init });
     const answer = answers.shift() ?? { status: 200, body: { ok: true } };
-    return new Response(answer.body === null ? "" : JSON.stringify(answer.body), { status: answer.status });
+    const text = answer.body === null ? "" : typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body);
+    return new Response(text, { status: answer.status });
   }) as unknown as typeof globalThis.fetch;
   let n = 0;
   const client = new Escrow({
@@ -77,7 +78,7 @@ describe("the client", () => {
       ["statements.exports", () => client.statements.exports()],
       ["webhooks.list", () => client.webhooks.list()],
       ["webhooks.add", () => client.webhooks.add({ url: "https://hooks.example.com", events: ["deal.funded"] })],
-      ["webhooks.rotateSecret", () => client.webhooks.rotateSecret(ids.endpoint)],
+      ["webhooks.get", () => client.webhooks.get(ids.endpoint)],
       ["webhooks.disable", () => client.webhooks.disable(ids.endpoint)],
       ["webhooks.deliveries", () => client.webhooks.deliveries(ids.endpoint)],
       ["webhooks.delivery", () => client.webhooks.delivery(ids.delivery)],
@@ -109,6 +110,43 @@ describe("the client", () => {
     expect(refused).toMatchObject({ status: 403, code: "FORBIDDEN", message: "FORBIDDEN: Not allowed", details: { title: "Not allowed" } });
     expect(await client.deals.get("d").catch((error: EscrowError) => [error.code, error.message])).toEqual(["UNEXPECTED", "UNEXPECTED"]);
     expect(await client.deals.get("d")).toBeNull();
+  });
+
+  it("gives an answer that is not the API's as an EscrowError, and sends once more under the same key when nothing answered", async () => {
+    const { client } = recorder([
+      { status: 502, body: "<html>Bad gateway</html>" as unknown },
+      { status: 200, body: "not json" as unknown },
+    ]);
+    const gateway = await client.deals.get("d").catch((error: unknown) => error);
+    expect(gateway).toMatchObject({ name: "EscrowError", status: 502, code: "UNEXPECTED" });
+    const unreadable = await client.deals.get("d").catch((error: unknown) => error);
+    expect(unreadable).toMatchObject({ status: 502, code: "UNEXPECTED" });
+
+    // The first try never reaches the API; the second, under the same idempotency key, does.
+    const seen: { key: string | undefined }[] = [];
+    let tries = 0;
+    const flaky = (async (_url: string, init: RequestInit) => {
+      tries += 1;
+      seen.push({ key: (init.headers as Record<string, string>)["idempotency-key"] });
+      if (tries === 1) throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ id: "deal-1" }), { status: 201 });
+    }) as unknown as typeof globalThis.fetch;
+    const retrying = new Escrow({ apiKey: KEY, organisationId: ORG, fetch: flaky });
+    expect(await retrying.deals.create({ counterpartyId: "b", terms: {} })).toEqual({ id: "deal-1" });
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.key).toBe(seen[1]?.key);
+    // Twice nothing: the caller is told.
+    const down = new Escrow({ apiKey: KEY, organisationId: ORG, fetch: (() => Promise.reject(new TypeError("fetch failed"))) as unknown as typeof fetch });
+    await expect(down.deals.get("d")).rejects.toThrow("fetch failed");
+  });
+
+  it("never lets an id be a dot segment, which would be read as another route", async () => {
+    const { client, calls } = recorder();
+    for (const id of ["", ".", ".."]) await expect(client.links.get(id)).rejects.toThrow(/is not an id/);
+    await expect(client.deals.handover("..", "123456")).rejects.toThrow(/is not an id/);
+    expect(calls).toHaveLength(0);
+    await client.links.get("a/b");
+    expect(calls[0]?.url).toBe(`https://api.example.com/v1/orgs/${ORG}/links/a%2Fb`);
   });
 
   it("takes only an escrow API key, and says which part of an address is missing", async () => {

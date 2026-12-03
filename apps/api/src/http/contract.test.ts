@@ -76,14 +76,20 @@ describe("the API's contract with an organisation's key", () => {
   const keyRoutes = routes.filter((route) => route.apiKey !== undefined);
 
   it("is in the document: each route that takes a key names its scope and the key's scheme; each body its schema", () => {
-    expect(document.components.securitySchemes).toHaveProperty("apiKey");
+    expect(Object.keys(document.components.securitySchemes).sort()).toEqual(["apiKey", "session", "staffSession"]);
     expect(keyRoutes.length).toBeGreaterThan(20);
     for (const route of routes) {
       const operation = operationOf(route);
       const name = `${route.method} ${route.path}`;
       expect(operation, name).toBeDefined();
       expect(operation?.["x-api-key-scope"], name).toBe(route.apiKey);
-      expect(operation?.security, name).toEqual(route.apiKey === undefined ? undefined : [{ apiKey: [route.apiKey] }]);
+      const security =
+        route.access === "user"
+          ? [{ session: [] }, ...(route.apiKey === undefined ? [] : [{ apiKey: [route.apiKey] }])]
+          : route.access === "staff"
+            ? [{ staffSession: [] }]
+            : [];
+      expect(operation?.security, name).toEqual(security);
       expect(operation?.requestBody !== undefined, name).toBe(route.body !== undefined);
     }
   });
@@ -103,15 +109,18 @@ describe("the API's contract with an organisation's key", () => {
     const all = await organisationWithKey(["deals.read", "deals.write", "links.read", "links.write", "statements.read", "webhooks.manage"]);
     for (const route of keyRoutes) {
       const answer = await call(route, all.org, `Bearer ${all.key}`);
-      // Past the key: a 2xx, or the route's own answer about what it was sent (not there, a body it cannot read).
-      expect([`${route.method} ${route.path}`, answer.body?.code]).not.toEqual([`${route.method} ${route.path}`, "UNAUTHENTICATED"]);
-      expect(["FORBIDDEN", "NOT_FOR_API_KEYS"]).not.toContain(answer.body?.code);
+      const name = `${route.method} ${route.path}`;
+      // Past the key: never 401 or 403, whatever the route then says of what it was sent (not there, a body it cannot
+      // read); and the organisation's own lists, which need nothing more, answer 200.
+      expect([name, answer.status === 401 || answer.status === 403], JSON.stringify(answer.body)).toEqual([name, false]);
+      if (route.method === "GET" && !/:(endpointId|deliveryId|linkId)/.test(route.path) && route.query === undefined && route.path.startsWith("/v1/orgs/:id"))
+        expect([name, answer.status]).toEqual([name, 200]);
     }
   });
 
-  it("refuses a key on every other route for people, outright", async () => {
+  it("refuses a key on every other route, for people, staff, providers or anyone, outright", async () => {
     const all = await organisationWithKey(["deals.read"]);
-    for (const route of routes.filter((each) => each.apiKey === undefined && each.access === "user"))
+    for (const route of routes.filter((each) => each.apiKey === undefined))
       expectProblem(`${route.method} ${route.path}`, await call(route, all.org, `Bearer ${all.key}`), 403, "NOT_FOR_API_KEYS");
   });
 });

@@ -224,6 +224,22 @@ export async function addEndpoint(
 export type EndpointPage = { readonly endpoints: readonly EndpointView[]; readonly next: string | null };
 
 /** The organisation's endpoints, newest first, those switched off too, fifty at a time; never their secrets. */
+/** One of the organisation's endpoints, by its id; never its secret. */
+export async function getEndpoint(ctx: OrgContext, member: Member, organisationId: string, endpointId: string): Promise<Result<EndpointView, OrgError>> {
+  if (!UUID.test(organisationId) || !UUID.test(endpointId)) return err({ code: "NOT_FOUND" });
+  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<EndpointView, OrgError>> => {
+    const may = await memberMay(tx, ctx, organisationId, member, "keys.manage", "shared");
+    if (!may.ok) return may;
+    const found = await tx.query(`SELECT ${ENDPOINT_COLUMNS} FROM app.webhook_endpoints WHERE id = $1 AND organisation_id = $2 AND mode = $3`, [
+      endpointId,
+      organisationId,
+      ctx.mode,
+    ]);
+    const row = found.rows[0] as EndpointRow | undefined;
+    return row === undefined ? err({ code: "NOT_FOUND" }) : ok(viewOf(row));
+  });
+}
+
 export async function listEndpoints(
   ctx: OrgContext,
   member: Member,

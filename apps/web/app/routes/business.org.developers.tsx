@@ -2,7 +2,18 @@ import { randomUUID } from "node:crypto";
 import { data, Form, Link, type MetaArgs, redirect, useActionData, useLoaderData, useNavigation, useOutletContext, useSearchParams } from "react-router";
 import { api } from "../lib/api.server.js";
 import { membershipOf, stepUp } from "../lib/business.server.js";
-import { API_SCOPES, type ApiKey, chosen, ENTITY_ID, type Endpoint, keyLabel, mayManageKeys, scopesGivable, WEBHOOK_EVENTS } from "../lib/developers.js";
+import {
+  API_SCOPES,
+  type ApiKey,
+  chosen,
+  ENTITY_ID,
+  type Endpoint,
+  keyLabel,
+  mayManageKeys,
+  PAGE_AFTER,
+  scopesGivable,
+  WEBHOOK_EVENTS,
+} from "../lib/developers.js";
 import { problemMessage, whenText } from "../lib/format.js";
 import { metaMessages, useLang, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
@@ -32,9 +43,20 @@ async function settingsOf(request: Request, orgId: string) {
 export async function loader({ request, params }: { request: Request; params: { org?: string } }) {
   const { caller, org } = await settingsOf(request, params.org ?? "");
   const lang = langOf(request);
+  // Each list a page at a time, older ones on request: a key or address past the first fifty can still be revoked.
+  const asked = new URL(request.url).searchParams;
+  const place = (name: string) => {
+    const value = asked.get(name);
+    return value !== null && PAGE_AFTER.test(value) ? value : null;
+  };
+  const keysAfter = place("keysAfter");
+  const hooksAfter = place("hooksAfter");
+  const after = (value: string | null) => (value === null ? "" : `?${new URLSearchParams({ after: value }).toString()}`);
   const [keys, endpoints] = await Promise.all([
-    api<{ readonly keys: readonly ApiKey[] }>("GET", `/v1/orgs/${org.id}/keys`, { user: caller }),
-    api<{ readonly endpoints: readonly Endpoint[] }>("GET", `/v1/orgs/${org.id}/webhooks`, { user: caller }),
+    api<{ readonly keys: readonly ApiKey[]; readonly next: string | null }>("GET", `/v1/orgs/${org.id}/keys${after(keysAfter)}`, { user: caller }),
+    api<{ readonly endpoints: readonly Endpoint[]; readonly next: string | null }>("GET", `/v1/orgs/${org.id}/webhooks${after(hooksAfter)}`, {
+      user: caller,
+    }),
   ]);
   for (const answer of [keys, endpoints]) {
     if (!answer.ok) {
@@ -44,7 +66,11 @@ export async function loader({ request, params }: { request: Request; params: { 
   }
   return {
     keys: keys.ok ? keys.value.keys : [],
+    keysNext: keys.ok ? keys.value.next : null,
+    keysAfter,
     endpoints: endpoints.ok ? endpoints.value.endpoints : [],
+    hooksNext: endpoints.ok ? endpoints.value.next : null,
+    hooksAfter,
     givable: scopesGivable(org.role),
     key: randomUUID(),
     usesPin: caller.kind === "account",
@@ -67,9 +93,11 @@ export async function action({ request, params }: { request: Request; params: { 
   const intent = get("intent");
   const idempotencyKey = get("idempotencyKey");
   const here = `/business/${org.id}/developers`;
-  const refusal = async (problem: { readonly status: number; readonly code: string }) => {
+  const refusal = async (problem: { readonly status: number; readonly code: string; readonly reason?: string }) => {
     await throwIfSignedOut(request, problem);
-    return { error: problemMessage(problem.code, lang) };
+    // Why an address was refused, when the API says.
+    const why = problem.code === "WEBHOOK_ADDRESS_REFUSED" && problem.reason !== undefined ? t.addressReason[problem.reason] : undefined;
+    return { error: why === undefined ? problemMessage(problem.code, lang) : `${problemMessage(problem.code, lang)} ${why}` };
   };
 
   if (intent === "revokeKey" || intent === "disableHook") {
@@ -117,7 +145,7 @@ export async function action({ request, params }: { request: Request; params: { 
 const DONE = ["revoked", "disabled"] as const;
 
 export default function Developers() {
-  const { keys, endpoints, givable, key, usesPin } = useLoaderData<typeof loader>();
+  const { keys, keysNext, keysAfter, endpoints, hooksNext, hooksAfter, givable, key, usesPin } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const { org } = useOutletContext<OrgOutlet>();
   const busy = useNavigation().state !== "idle";
@@ -194,6 +222,14 @@ export default function Developers() {
             ))}
           </ul>
         )}
+        <div className="row-between">
+          {keysAfter !== null ? <Link to={here}>{t.newest}</Link> : <span />}
+          {keysNext !== null ? (
+            <Link to={`${here}?${new URLSearchParams({ keysAfter: keysNext }).toString()}`} rel="next">
+              {t.olderKeys}
+            </Link>
+          ) : null}
+        </div>
         <Form method="post" className="after-action" aria-labelledby="make-key-heading">
           <h4 id="make-key-heading">{t.makeKeyHeading}</h4>
           <input type="hidden" name="intent" value="makeKey" />
@@ -279,6 +315,14 @@ export default function Developers() {
             ))}
           </ul>
         )}
+        <div className="row-between">
+          {hooksAfter !== null ? <Link to={here}>{t.newest}</Link> : <span />}
+          {hooksNext !== null ? (
+            <Link to={`${here}?${new URLSearchParams({ hooksAfter: hooksNext }).toString()}`} rel="next">
+              {t.olderHooks}
+            </Link>
+          ) : null}
+        </div>
         <Form method="post" className="after-action" aria-labelledby="add-hook-heading">
           <h4 id="add-hook-heading">{t.addHookHeading}</h4>
           <input type="hidden" name="intent" value="addHook" />
