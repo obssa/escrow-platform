@@ -454,6 +454,11 @@ fieldset {
   padding: 0;
 }
 
+/* A fieldset that only groups, to switch its forms off together: no box of its own. */
+fieldset.plain {
+  display: contents;
+}
+
 legend {
   font-weight: 650;
   margin-bottom: var(--space-2);

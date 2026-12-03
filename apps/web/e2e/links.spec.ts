@@ -44,8 +44,14 @@ test("an owner makes a payment link, changes it, and switches it off", async ({ 
   await expect(page.locator("[data-qr]")).toBeVisible();
   await expect(page.getByRole("heading", { name: "The terms, version 1" })).toBeVisible();
 
-  // A new version, for deals made from now on; the same terms again change nothing.
+  // A change the form cannot read is said so, and the fold stays open with what was written.
   await page.getByText("Change the terms").click();
+  await page.getByLabel("Price in birr").fill("nine thousand");
+  await page.getByRole("button", { name: "Save the new version" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByLabel("Price in birr")).toHaveValue("nine thousand");
+
+  // A new version, for deals made from now on; the same terms again change nothing.
   await page.getByLabel("Price in birr").fill("9,000");
   await page.getByRole("button", { name: "Save the new version" }).click();
   await expect(page.locator("[data-done]")).toHaveText("Saved. New deals from this link use the new version.");

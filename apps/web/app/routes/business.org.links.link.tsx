@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { useRef } from "react";
 import {
   data,
   Form,
@@ -105,8 +106,12 @@ export default function PaymentLink() {
   const { org } = useOutletContext<OrgOutlet>();
   const busy = useNavigation().state !== "idle";
   const [params] = useSearchParams();
-  // Each redirect after an action is a new place: the folds start closed again, so the result shows.
-  const place = useLocation().key;
+  // Each redirect after an action is a new place: the folds start closed again, so the result shows. An answer with
+  // problems is a new place too, but it is not done: the fold stays as it was, open with what the person wrote.
+  const location = useLocation();
+  const kept = useRef(location.key);
+  if (!(result?.errors && result.errors.length > 0)) kept.current = location.key;
+  const place = kept.current;
   const lang = useLang();
   const all = useMessages();
   const t = all.business.links;

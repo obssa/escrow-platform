@@ -43,7 +43,10 @@ describe("the business screens' helpers", () => {
       const t = MESSAGES[lang].business;
       for (const view of DEAL_VIEWS) expect(t.deals.views[view]).toBeTruthy();
       for (const role of ["owner", "admin", "finance", "developer", "viewer"]) expect(t.role[role]).toBeTruthy();
-      expect(t.dealCount(1)).not.toBe(t.dealCount(2));
+      // The number itself is in the words, in every language.
+      for (const n of [1, 2, 37]) expect(t.dealCount(n)).toContain(String(n));
     }
+    // English says one deal, not one deals.
+    expect([MESSAGES.en.business.dealCount(1), MESSAGES.en.business.dealCount(2)]).toEqual(["1 deal", "2 deals"]);
   });
 });

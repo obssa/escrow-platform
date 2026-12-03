@@ -2,6 +2,7 @@ import { err, ok, type Result } from "@escrow/domain";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { transactFor } from "../platform/db.js";
 import { type Member, memberMay, type OrgContext, type OrgError } from "./org-flow.js";
+import { type LinkContext, linksOn } from "./payment-links.js";
 
 /**
  * An organisation's deals and its dashboard (R3 step 6; docs/adr/0006-organisations-and-payment-links.md). For any
@@ -103,7 +104,10 @@ export type Tally = { readonly deals: number; readonly amount: string };
 export type OrgSummary = {
   /** Deals not paid yet, and their price. */
   readonly unpaid: Tally;
-  /** Money held for the organisation's paid deals: what it receives once each is released. */
+  /**
+   * Money held for the organisation's paid deals, not released yet: what it receives once each is. A released deal's
+   * holding waits for its payout to arrive, and is counted with the payouts on their way, never here as well.
+   */
   readonly held: Tally;
   /** Released to the organisation and on its way: payouts not yet confirmed by the provider. */
   readonly payingOut: Tally;
@@ -118,7 +122,7 @@ const DAY = 24 * 3_600_000;
 const tally = (row: { deals: string | number; amount: string | null }): Tally => ({ deals: Number(row.deals), amount: row.amount ?? "0" });
 
 /** The organisation's dashboard: what is waiting, held, on its way and paid, from its own deals only. */
-export async function orgSummary(ctx: OrgContext, member: Member, organisationId: string): Promise<Result<OrgSummary, OrgError>> {
+export async function orgSummary(ctx: LinkContext, member: Member, organisationId: string): Promise<Result<OrgSummary, OrgError>> {
   if (!UUID.test(organisationId)) return err({ code: "NOT_FOUND" });
   return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<OrgSummary, OrgError>> => {
     const may = await memberMay(tx, ctx, organisationId, member, "org.read", "shared");
@@ -136,7 +140,7 @@ export async function orgSummary(ctx: OrgContext, member: Member, organisationId
       await tx.query(
         `SELECT count(DISTINCT d.id) AS deals, sum(h.seller_receives)::text AS amount
            FROM app.holdings h JOIN app.deals d ON d.id = h.deal_id
-          WHERE d.organisation_id = $1 AND d.mode = $2 AND h.state IN ('FUNDED', 'FROZEN', 'RELEASE_PENDING')`,
+          WHERE d.organisation_id = $1 AND d.mode = $2 AND h.state IN ('FUNDED', 'FROZEN')`,
         [organisationId, ctx.mode],
       )
     ).rows[0] as { deals: string; amount: string | null };
@@ -151,15 +155,14 @@ export async function orgSummary(ctx: OrgContext, member: Member, organisationId
         [organisationId, ctx.mode, ctx.now() - 30 * DAY],
       )
     ).rows[0] as { going_deals: string; going_amount: string | null; paid_deals: string; paid_amount: string | null };
-    const links = (await tx.query("SELECT count(*) AS on FROM app.payment_links WHERE organisation_id = $1 AND disabled_at IS NULL", [organisationId]))
-      .rows[0] as { on: string };
+    const on = await linksOn(tx, ctx, organisationId);
     return ok({
       unpaid: tally({ deals: deals.unpaid_deals, amount: deals.unpaid_amount }),
       held: tally(held),
       payingOut: tally({ deals: payouts.going_deals, amount: payouts.going_amount }),
       paidOut30Days: tally({ deals: payouts.paid_deals, amount: payouts.paid_amount }),
       disputed: Number(deals.disputed),
-      linksOn: Number(links.on),
+      linksOn: on,
     });
   });
 }
