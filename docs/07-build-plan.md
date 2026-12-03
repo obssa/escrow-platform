@@ -88,7 +88,7 @@ Designed in `docs/adr/0007-developer-platform.md`. R4's gate: contract tests pas
 
 | #   | Step                                                                                                                       | Status             |
 | --- | -------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| 1   | The plan: ADR 0007                                                                                                         | Done (#ADR)        |
+| 1   | The plan: ADR 0007                                                                                                         | Done (#140)        |
 | 2   | API keys: made with step-up, shown once, stored hashed, scoped, revoked; a key as a third way in; limits per key           | To do              |
 | 3   | The public API for keys: which routes take one and with which scope; pagination on every list; the isolation test for keys | To do              |
 | 4   | Webhook endpoints and deliveries: Standard Webhooks signing, retries, the delivery log and resend, the address checks      | To do              |
