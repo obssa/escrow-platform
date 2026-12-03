@@ -20,7 +20,10 @@ const TERMS = {
 };
 
 /** A business, made through the API by its owner, with one payment link. Returns the link's code. */
-async function businessLink(request: APIRequestContext, options: { maxDeals?: number } = {}): Promise<{ code: string; owner: string; orgName: string }> {
+async function businessLink(
+  request: APIRequestContext,
+  options: { maxDeals?: number } = {},
+): Promise<{ code: string; owner: string; orgName: string; orgId: string }> {
   const owner = name("owner");
   const orgName = `Shop ${owner}`;
   const json = { "x-test-user": owner, "content-type": "application/json" };
@@ -32,7 +35,7 @@ async function businessLink(request: APIRequestContext, options: { maxDeals?: nu
     data: { terms: TERMS, ...options },
   });
   expect(link.status()).toBe(201);
-  return { code: (await link.json()).code as string, owner, orgName };
+  return { code: (await link.json()).code as string, owner, orgName, orgId };
 }
 
 async function tickEveryPoint(page: Page): Promise<void> {
@@ -80,6 +83,52 @@ test("a buyer reads a payment link, signs in, confirms each point, buys and pays
   await visitor.getByRole("button", { name: /^Pay ETB 15,/ }).click();
   await visitor.getByRole("button", { name: "Pay now (test)" }).click();
   await expect(chip(visitor)).toHaveText("Money held", { timeout: 20_000 });
+});
+
+test("the whole journey: a link bought and paid, delivered by the business from its screens, accepted, and the money on its way to it", async ({
+  browser,
+  request,
+}) => {
+  const { code, owner, orgName, orgId } = await businessLink(request);
+
+  // The buyer buys through the link and pays.
+  const buyer = await personIn(browser, name("buyer"));
+  await buyer.goto(`/l/${code}`);
+  await tickEveryPoint(buyer);
+  await buyer.getByRole("button", { name: BUY }).click();
+  await expect(buyer).toHaveURL(/\/deals\/[0-9a-f-]{36}$/);
+  const dealId = new URL(buyer.url()).pathname.split("/")[2] as string;
+  await buyer.getByRole("button", { name: /^Pay ETB 15,/ }).click();
+  await buyer.getByRole("button", { name: "Pay now (test)" }).click();
+  await expect(chip(buyer)).toHaveText("Money held", { timeout: 20_000 });
+
+  // The business sees the money held for it, opens the deal from its own deals, and delivers it in its name.
+  const business = await personIn(browser, owner);
+  await business.goto(`/business/${orgId}`);
+  await expect(business.locator("[data-stat=held]")).toContainText("1 deal");
+  await business.getByRole("link", { name: "Deals", exact: true }).click();
+  await business.locator(`[data-deal="${dealId}"] a`).first().click();
+  await expect(business).toHaveURL(new RegExp(`/deals/${dealId}\\?org=${orgId}$`));
+  await expect(business.locator("[data-acting-for]")).toContainText(orgName);
+  await business.getByRole("button", { name: "I have delivered it" }).click();
+  await expect(chip(business)).toHaveText("Buyer is checking");
+
+  // The buyer finds it as agreed and releases the money.
+  await buyer.reload();
+  await buyer.getByRole("button", { name: "Everything is as agreed: release the money" }).click();
+  await expect(chip(buyer)).toHaveText(/Money released|Completed/);
+
+  // The business's dashboard: nothing held any more, the deal's money on its way to it (a new business's first payout
+  // waits a day), and never counted twice.
+  await expect(async () => {
+    await business.goto(`/business/${orgId}`);
+    await expect(business.locator("[data-stat=held]")).toContainText("0 deals", { timeout: 1_000 });
+    await expect(business.locator("[data-stat=payingOut]")).toContainText("1 deal", { timeout: 1_000 });
+  }).toPass({ timeout: 30_000 });
+  // Its statement shows the money held and released for it.
+  await business.getByRole("link", { name: "Statements", exact: true }).click();
+  await expect(business.locator("[data-count=deals]")).toHaveText("1 deal made");
+  await expect(business.locator("[data-total=seller_payable] [data-credit]")).not.toHaveText("ETB 0.00");
 });
 
 test("buying through a link works with JavaScript off, and a sold-out link says so", async ({ browser, request }) => {
