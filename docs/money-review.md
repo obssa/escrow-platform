@@ -142,7 +142,7 @@ Not fixed here: a worker past its lease (see the table below), and a real party 
 
 ## Sixty-fourth independent review, 3 Dec 2026: #136 to #138 (the R3 gate, the sixty-third's fixes)
 
-Run by a review agent given the code, not my reasoning. Docker did not answer on this machine, so it read the code and the installed router's source; CI had run the database tests and the browser tests. No isolation leak, and no code path the new policies break: limits, the payee hold and the books check run as definer or with no organisation set. Fixed in #REV:
+Run by a review agent given the code, not my reasoning. Docker did not answer on this machine, so it read the code and the installed router's source; CI had run the database tests and the browser tests. No isolation leak, and no code path the new policies break: limits, the payee hold and the books check run as definer or with no organisation set. Fixed in #139:
 
 | Severity      | Finding                                                                                                                         | Fix                                                                                                                                                                                                      |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
