@@ -39,6 +39,8 @@ const schema = z.object({
   PAYOUT_FINGERPRINT_SECRET: z.string().min(32, "must be at least 32 characters"),
   /** Seals webhook endpoints' signing secrets in the database (ADR 0007, section 3). Without it, none can be registered. */
   WEBHOOK_SECRETS_KEY: z.string().min(32, "must be at least 32 characters").optional(),
+  /** Set to the old WEBHOOK_SECRETS_KEY while rotating it: secrets sealed with it still open, and are sealed again. */
+  WEBHOOK_SECRETS_KEY_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
   /** Set to the old PAYOUT_FINGERPRINT_SECRET while rotating it: a payout first sent under it can still be sent again. */
   PAYOUT_FINGERPRINT_SECRET_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
   /** Set to the old ACCOUNTS_SECRET while rotating it: PINs made with it are accepted and made again with the new one. */
@@ -113,6 +115,7 @@ export interface Config {
   readonly payoutFingerprintSecret: string;
   readonly payoutFingerprintSecretPrevious: string | null;
   readonly webhookSecretsKey: string | null;
+  readonly webhookSecretsKeyPrevious: string | null;
   readonly trustProxy: readonly string[];
   readonly apiClientSecret: string | null;
   readonly staffClientSecret: string | null;
@@ -149,6 +152,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     ["STAFF_CLIENT_SECRET", value.STAFF_CLIENT_SECRET],
     ["CHAPA_WEBHOOK_SECRET", value.CHAPA_WEBHOOK_SECRET],
     ["WEBHOOK_SECRETS_KEY", value.WEBHOOK_SECRETS_KEY],
+    ["WEBHOOK_SECRETS_KEY_PREVIOUS", value.WEBHOOK_SECRETS_KEY_PREVIOUS],
   ] as const;
   keys.forEach(([name, key], index) => {
     const same = keys.slice(0, index).find(([, earlier]) => earlier !== undefined && earlier === key);
@@ -176,6 +180,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     payoutFingerprintSecret: value.PAYOUT_FINGERPRINT_SECRET,
     payoutFingerprintSecretPrevious: value.PAYOUT_FINGERPRINT_SECRET_PREVIOUS ?? null,
     webhookSecretsKey: value.WEBHOOK_SECRETS_KEY ?? null,
+    webhookSecretsKeyPrevious: value.WEBHOOK_SECRETS_KEY_PREVIOUS ?? null,
     trustProxy: value.TRUST_PROXY === undefined ? [] : value.TRUST_PROXY.split(","),
     apiClientSecret: value.API_CLIENT_SECRET ?? null,
     staffClientSecret: value.STAFF_CLIENT_SECRET ?? null,

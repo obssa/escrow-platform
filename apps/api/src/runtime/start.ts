@@ -117,6 +117,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     },
     webhooks: {
       secretsKey: config.webhookSecretsKey,
+      previousSecretsKey: config.webhookSecretsKeyPrevious,
       resolve: async (host: string) => (await lookup(host, { all: true, verbatim: true })).map((found) => found.address),
       send: httpsTransport(),
     },

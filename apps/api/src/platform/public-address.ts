@@ -28,7 +28,7 @@ for (const [network, prefix] of [
 ] as const)
   NOT_PUBLIC_V4.addSubnet(network, prefix, "ipv4");
 for (const [network, prefix] of [
-  ["::", 128], // unspecified
+  ["::", 96], // unspecified, this machine, and IPv4-compatible addresses (::a.b.c.d), which some systems still route
   ["::1", 128], // this machine
   ["::ffff:0:0", 96], // IPv4-mapped: judged by the IPv4 address inside when written as one, refused otherwise
   ["64:ff9b::", 96], // IPv4/IPv6 translation
@@ -39,6 +39,9 @@ for (const [network, prefix] of [
   ["2002::", 16], // 6to4
   ["fc00::", 7], // unique local
   ["fe80::", 10], // link-local
+  ["fec0::", 10], // site-local, once private
+  ["3fff::", 20], // documentation
+  ["5f00::", 16], // segment routing
   ["ff00::", 8], // multicast
 ] as const)
   NOT_PUBLIC_V6.addSubnet(network, prefix, "ipv6");
