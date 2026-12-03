@@ -23,5 +23,8 @@ export default [
     route("team", "routes/business.org.team.tsx"),
     route("statements", "routes/business.org.statements.tsx"),
     route("statements/export", "routes/business.org.statements.export.tsx"),
+    route("developers", "routes/business.org.developers.tsx"),
+    route("developers/webhooks/:endpoint", "routes/business.org.developers.webhook.tsx"),
+    route("developers/deliveries/:delivery", "routes/business.org.developers.delivery.tsx"),
   ]),
 ] satisfies RouteConfig;

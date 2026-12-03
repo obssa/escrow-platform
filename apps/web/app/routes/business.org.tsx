@@ -1,6 +1,7 @@
 import { data, NavLink, Outlet, useLoaderData } from "react-router";
 import { api } from "../lib/api.server.js";
 import { type Membership, ORG_ID } from "../lib/business.js";
+import { mayManageKeys } from "../lib/developers.js";
 import { useMessages } from "../lib/lang.js";
 import { requireUser, throwIfSignedOut } from "../lib/session.server.js";
 import { mayExport } from "../lib/statement.js";
@@ -38,6 +39,7 @@ export default function OrgSection() {
         <NavLink to={`/business/${org.id}/links`}>{t.tabs.links}</NavLink>
         <NavLink to={`/business/${org.id}/team`}>{t.tabs.team}</NavLink>
         {mayExport(org.role) ? <NavLink to={`/business/${org.id}/statements`}>{t.tabs.statements}</NavLink> : null}
+        {mayManageKeys(org.role) ? <NavLink to={`/business/${org.id}/developers`}>{t.tabs.developers}</NavLink> : null}
       </nav>
       <Outlet context={{ org } satisfies OrgOutlet} />
     </main>
