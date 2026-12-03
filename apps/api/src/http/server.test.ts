@@ -765,6 +765,8 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
   const STEP_UP_ROUTES = [
     // Who belongs to an organisation, and in which role, decides who may act on its money.
     ["/v1/orgs/:id/invites", { role: "viewer" }],
+    // An API key acts for the organisation without anyone at a screen (ADR 0007).
+    ["/v1/orgs/:id/keys", { name: "Shop", scopes: ["deals.read"] }],
     ["/v1/orgs/:id/members/:memberId/role", { role: "viewer" }],
     ["/v1/orgs/:id/members/:memberId/remove", undefined],
     // A payment link's terms are the organisation's acceptance, for every deal made from it.
