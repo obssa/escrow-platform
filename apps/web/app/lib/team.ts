@@ -68,5 +68,6 @@ export function joinAddress(publicUrl: string, invite: string): string {
 }
 
 /** A member id as the API knows them: a test-mode name or an account's id. Anything else is never sent on. */
-export const MEMBER_ID = /^[A-Za-z0-9_.-]{1,100}$/;
+// Never dots alone: "." or ".." in an address would name another path.
+export const MEMBER_ID = /^(?!\.+$)[A-Za-z0-9_.-]{1,100}$/;
 export const INVITE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

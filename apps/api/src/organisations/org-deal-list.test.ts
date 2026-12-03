@@ -1,10 +1,12 @@
 import { KEY_POINTS } from "@escrow/domain";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createKit, failure, terms, value } from "../../test/kit.js";
+import { createKit, failure, HOUR, START, terms, value } from "../../test/kit.js";
+import type { Actor } from "../deals/agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { settlePayment, startPayment } from "../deals/funding-flow.js";
 import { buyFromLink } from "../deals/link-deal-flow.js";
+import { acceptDelivery, markDelivered, sendPayout } from "../deals/release-flow.js";
 import type { LinkTerms } from "../deals/terms.js";
 import { allMigrations } from "../platform/migrations.js";
 import { listOrgDeals, ORG_DEALS_PAGE, orgSummary } from "./org-deal-list.js";
@@ -15,7 +17,7 @@ import { createLink, publicLink } from "./payment-links.js";
 
 let db: TestDatabase;
 const kit = createKit(() => db);
-const { context, key, person, levels, destinations, sim } = kit;
+const { clock, context, key, person, levels, destinations, sim } = kit;
 
 beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
@@ -93,6 +95,49 @@ describe("an organisation's deals", () => {
     // The other organisation sees only its own one deal.
     expect(value(await orgSummary(context(), { userId: other.owner }, other.id))).toMatchObject({ unpaid: { deals: 1 }, held: { deals: 0, amount: "0" } });
     expect(value(await listOrgDeals(context(), { userId: other.owner }, other.id, { view: "all" })).deals).toHaveLength(1);
+  });
+
+  it("counts a released deal's money once, on its way and not still held; and only the links that take deals", async () => {
+    const shop = await business("Release Shop PLC");
+    const kept = await buy(shop.code);
+    const sold = await buy(shop.code);
+    for (const each of [kept, sold]) {
+      const payment = value(await startPayment(context(), { userId: each.buyer }, each.deal.id));
+      sim.customerPays(payment.paymentId);
+      expect(await settlePayment(context(), payment.paymentId)).toBe("funded");
+      sim.takeDueCallbacks();
+    }
+    const seller: Actor = { userId: shop.owner, organisation: { id: shop.id, permission: "deals.act" } };
+    value(await markDelivered(context(), seller, { idempotencyKey: key(), dealId: sold.deal.id }));
+    value(await acceptDelivery(context(), { userId: sold.buyer }, { idempotencyKey: key(), dealId: sold.deal.id }));
+
+    // Released, its payout waiting: on its way, and no longer held.
+    expect(value(await orgSummary(context(), { userId: shop.owner }, shop.id))).toMatchObject({
+      held: { deals: 1, amount: kept.sellerReceives },
+      payingOut: { deals: 1, amount: sold.sellerReceives },
+      paidOut30Days: { deals: 0, amount: "0" },
+    });
+    // Sent to the provider, after the wait that follows an organisation's making: still on its way, still not held.
+    const payout = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [sold.deal.id])).rows[0] as { id: string };
+    clock.now = START + 25 * HOUR;
+    expect(await sendPayout(context(), payout.id)).toBe("submitted");
+    clock.now = START;
+    expect(value(await orgSummary(context(), { userId: shop.owner }, shop.id))).toMatchObject({
+      held: { deals: 1, amount: kept.sellerReceives },
+      payingOut: { deals: 1, amount: sold.sellerReceives },
+    });
+
+    // A link that is full, and one past its end, do not take deals: only the first is on.
+    const { delivery: _delivery, ...rest } = terms();
+    const linkTerms: LinkTerms = { ...rest, delivery: { method: "shipped", hours: 72 } };
+    const full = value(
+      await createLink(context(), { userId: shop.owner }, { idempotencyKey: key(), organisationId: shop.id, terms: linkTerms, maxDeals: 1 }),
+    ).response;
+    await buy(full.code);
+    value(await createLink(context(), { userId: shop.owner }, { idempotencyKey: key(), organisationId: shop.id, terms: linkTerms, endsAt: START + HOUR }));
+    clock.now = START + 2 * HOUR;
+    expect(value(await orgSummary(context(), { userId: shop.owner }, shop.id)).linksOn).toBe(1);
+    clock.now = START;
   });
 
   it("goes a page at a time", async () => {

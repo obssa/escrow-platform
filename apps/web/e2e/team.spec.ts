@@ -92,3 +92,37 @@ test("an owner invites a member, changes their role, and the member leaves", asy
   const outsider = await personIn(browser, name("outsider"));
   expect((await outsider.goto(`/business/${orgId}/team`))?.status()).toBe(404);
 });
+
+test("someone not signed in opens an invitation, signs in, and the invitation is still there", async ({ browser }) => {
+  const owner = name("inviter");
+  const page = await personIn(browser, owner);
+  await page.goto("/business");
+  await page.getByLabel("Its name").fill(`Welcome ${owner}`);
+  await page.getByRole("button", { name: "Make it" }).click();
+  await expect(page).toHaveURL(/\/business\/[0-9a-f-]{36}$/);
+  const orgId = new URL(page.url()).pathname.split("/")[2] as string;
+  await page.getByRole("link", { name: "Team", exact: true }).click();
+  await page.getByLabel("Their role").selectOption("viewer");
+  await page.getByRole("button", { name: "Make the invitation" }).click();
+  await expect(page.locator("[data-invite-made] h3")).toHaveText("Invitation made: Viewer");
+  const address = new URL(((await page.locator("[data-invite-address]").textContent()) ?? "").trim());
+
+  // Not signed in: the page asks them to, and takes the invitation off the address bar.
+  const newcomer = name("newcomer");
+  const theirs = await (await browser.newContext()).newPage();
+  await theirs.goto(address.pathname + address.hash);
+  await expect(theirs.locator("[data-sign-in-first]")).toBeVisible();
+  await expect(theirs).toHaveURL(/\/business\/join$/);
+  await theirs.getByRole("link", { name: "Sign in to join" }).click();
+  await expect(theirs).toHaveURL(/\/sign-in\?back=/);
+  expect(new URL(theirs.url()).hash).toBe("");
+  await theirs.getByLabel("Your name").fill(newcomer);
+  await theirs.getByRole("button", { name: "Sign in", exact: true }).click();
+
+  // Back on the join page, signed in, with the invitation in the form.
+  await expect(theirs).toHaveURL(/\/business\/join$/);
+  await expect(theirs.getByLabel("Invitation")).toHaveValue(address.hash.slice(1));
+  await theirs.getByRole("button", { name: "Join" }).click();
+  await expect(theirs).toHaveURL(new RegExp(`/business/${orgId}$`));
+  await expect(theirs.getByText("Your role: Viewer")).toBeVisible();
+});
