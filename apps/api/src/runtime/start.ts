@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import { migrate } from "@escrow/ledger";
 import pg from "pg";
@@ -112,6 +113,10 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       ...(config.accountsSecretPrevious === null ? {} : { accountsPrevious: config.accountsSecretPrevious }),
       payoutFingerprint: config.payoutFingerprintSecret,
       ...(config.payoutFingerprintSecretPrevious === null ? {} : { payoutFingerprintPrevious: config.payoutFingerprintSecretPrevious }),
+    },
+    webhooks: {
+      secretsKey: config.webhookSecretsKey,
+      resolve: async (host: string) => (await lookup(host, { all: true, verbatim: true })).map((found) => found.address),
     },
     passkeys: { origin: config.passkeyOrigin, rpID: new URL(config.passkeyOrigin).hostname, rpName: "Escrow" },
     staffPasskeys: { origin: config.staffPasskeyOrigin, rpID: new URL(config.staffPasskeyOrigin).hostname, rpName: "Escrow" },

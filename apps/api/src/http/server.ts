@@ -57,6 +57,7 @@ import {
 import { changeLinkTerms, createLink, disableLink, getLink, listLinks, publicLink } from "../organisations/payment-links.js";
 import { type OrgPermission, orgMay } from "../organisations/roles.js";
 import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../organisations/statements.js";
+import { addEndpoint, disableEndpoint, listEndpoints, rotateSecret, type WebhookContext } from "../organisations/webhooks.js";
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
@@ -115,7 +116,7 @@ type Access =
   | "provider";
 
 /** Everything a request may need: the deal and money code's context, and the accounts'. */
-export type ServerContext = ReleaseContext & AccountContext;
+export type ServerContext = ReleaseContext & AccountContext & Pick<WebhookContext, "webhooks">;
 
 export interface Call {
   readonly ctx: ServerContext;
@@ -199,6 +200,7 @@ const statementQuery = z.object({ from: z.string().max(10), to: z.string().max(1
 const exportBody = z.object({ kind: z.enum(EXPORT_KINDS), from: z.string().max(10), to: z.string().max(10) });
 /** A list's page: `after` is the previous page's `next`. */
 const pageQuery = z.object({ after: z.string().max(60).optional() });
+const webhookBody = z.object({ url: z.string().min(1).max(500), events: z.array(z.string().max(40)).min(1).max(10) }).strict();
 const keyBody = z.object({ name: z.string().min(1).max(KEY_LIMITS.nameLength), scopes: z.array(z.string().max(30)).min(1).max(6) }).strict();
 
 const orgDealsQuery = z.object({
@@ -376,6 +378,66 @@ export const routes: readonly Route[] = [
       const body = call.body as z.infer<typeof keyBody>;
       return answer(await makeKey(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, organisationId: id(call), ...body }), 201);
     },
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/webhooks",
+    summary: "Registers an https address to be told of the organisation's deals, with the events it wants. Its signing secret is shown once.",
+    access: "user",
+    apiKey: "webhooks.manage",
+    idempotent: true,
+    stepUp: true,
+    body: webhookBody,
+    handle: async (call) => {
+      const body = call.body as z.infer<typeof webhookBody>;
+      return answer(
+        (await addEndpoint(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey, organisationId: id(call), ...body })) as Result<Answer<Json>, Failure>,
+        201,
+      );
+    },
+  },
+  {
+    method: "GET",
+    path: "/v1/orgs/:id/webhooks",
+    summary: "The organisation's webhook endpoints, newest first, fifty at a time; never their secrets.",
+    access: "user",
+    apiKey: "webhooks.manage",
+    query: pageQuery,
+    handle: async (call) =>
+      plain((await listEndpoints(call.ctx, call.actor, id(call), { after: (call.query as z.infer<typeof pageQuery>).after })) as Result<Json, Failure>),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/webhooks/:endpointId/rotate-secret",
+    summary: "A new signing secret for an endpoint, shown once; the one before keeps signing beside it for a day.",
+    access: "user",
+    apiKey: "webhooks.manage",
+    idempotent: true,
+    stepUp: true,
+    handle: async (call) =>
+      answer(
+        (await rotateSecret(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          endpointId: param(call, "endpointId"),
+        })) as Result<Answer<Json>, Failure>,
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/orgs/:id/webhooks/:endpointId/disable",
+    summary: "Switches a webhook endpoint off, for good.",
+    access: "user",
+    apiKey: "webhooks.manage",
+    idempotent: true,
+    handle: async (call) =>
+      answer(
+        (await disableEndpoint(call.ctx, call.actor, {
+          idempotencyKey: call.idempotencyKey,
+          organisationId: id(call),
+          endpointId: param(call, "endpointId"),
+        })) as Result<Answer<Json>, Failure>,
+      ),
   },
   {
     method: "GET",

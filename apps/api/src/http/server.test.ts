@@ -767,6 +767,9 @@ describe("review of #65 and #66: the PIN before every money action, and limits b
     ["/v1/orgs/:id/invites", { role: "viewer" }],
     // An API key acts for the organisation without anyone at a screen (ADR 0007).
     ["/v1/orgs/:id/keys", { name: "Shop", scopes: ["deals.read"] }],
+    // A webhook's address is told of the organisation's deals.
+    ["/v1/orgs/:id/webhooks", { url: "https://hooks.example.com/escrow", events: ["deal.funded"] }],
+    ["/v1/orgs/:id/webhooks/:endpointId/rotate-secret", undefined],
     ["/v1/orgs/:id/members/:memberId/role", { role: "viewer" }],
     ["/v1/orgs/:id/members/:memberId/remove", undefined],
     // A payment link's terms are the organisation's acceptance, for every deal made from it.

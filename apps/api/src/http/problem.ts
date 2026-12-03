@@ -53,6 +53,9 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   UNSUPPORTED_MEDIA_TYPE: [415, "Send the request body as application/json"],
   PAYLOAD_TOO_LARGE: [413, "The request body is too large"],
   NOT_FOR_API_KEYS: [403, "This route does not take an API key"],
+  WEBHOOKS_UNAVAILABLE: [503, "Webhooks are not set up on this service yet"],
+  WEBHOOK_ADDRESS_REFUSED: [422, "That address cannot receive webhooks: it must be https, by name, and reach the public internet"],
+  WEBHOOK_LIMIT: [422, "The organisation has as many webhook endpoints as it may: switch one off first"],
   STATEMENT_TOO_LARGE: [422, "That period has too many rows for one export: choose a shorter one"],
 
   // The request is well formed but cannot be carried out as things stand
