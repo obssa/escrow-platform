@@ -1,0 +1,21 @@
+{
+  "name": "@escrow/sdk",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A typed client for the escrow API with an organisation's API key, and webhook verification (Standard Webhooks). Not published until the owner says so.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

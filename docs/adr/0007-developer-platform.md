@@ -39,7 +39,7 @@ Following Standard Webhooks 1.0.0 (claims register S4):
 
 ## 4. The SDK
 
-`packages/sdk-js`: a typed client generated from the OpenAPI document, pinned to `/v1`, with an idempotency key made for every POST, and `verifyWebhook(secret, headers, rawBody)` that checks the signature and a five-minute timestamp window (the spec leaves the window to the receiver). No dependencies beyond the platform's `fetch` and `crypto`. Published to npm only with the owner's go-ahead **[Owner]**.
+`packages/sdk-js`: a typed client, written by hand with one method per route that takes a key (its table checked against the API's routes by the API's own tests, so they cannot drift apart; a generator would be one more dependency), pinned to `/v1`, with an idempotency key made for every POST, and `verifyWebhook(secret, headers, rawBody)` that checks the signature and a five-minute timestamp window (the spec leaves the window to the receiver). No dependencies beyond the platform's `fetch` and `crypto`. Published to npm only with the owner's go-ahead **[Owner]**.
 
 ## 5. Commission splits
 
