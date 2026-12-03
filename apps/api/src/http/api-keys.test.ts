@@ -77,9 +77,10 @@ describe("an API key over HTTP", () => {
       ["GET", "/v1/orgs"],
       ["GET", `/v1/orgs/${shop.id}/keys`],
       ["POST", `/v1/orgs/${shop.id}/keys`],
-      ["GET", `/v1/orgs/${shop.id}/statement?from=2026-01-01&to=2026-12-31`],
-      ["POST", `/v1/deals/${dealId}/cancel`],
-      ["POST", "/v1/deals"],
+      ["POST", `/v1/orgs/${shop.id}/invites`],
+      ["POST", `/v1/deals/${dealId}/payments`],
+      ["POST", `/v1/deals/${dealId}/accept-delivery`],
+      ["POST", `/v1/deals/${dealId}/cancel-requests`],
     ] as const) {
       const refused = await call(method, url, withKey(reader.presented), method === "POST" ? { name: "x", scopes: ["deals.read"] } : undefined);
       expect([url, refused.status, refused.body.code]).toEqual([url, 403, "NOT_FOR_API_KEYS"]);
@@ -111,11 +112,69 @@ describe("an API key over HTTP", () => {
     expect((await call("GET", `/v1/orgs/${shop.id}/deals`, withKey(theirs.presented))).body.code).toBe("NOT_FOUND");
   });
 
+  it("does the organisation's work with the scopes for it: makes and agrees a deal, makes a link, exports a statement", async () => {
+    const shop = await business("Working Key PLC");
+    const worker = await keyFor(shop, ["deals.read", "deals.write", "links.write", "statements.read"]);
+    const buyer = person();
+    const made = await call("POST", "/v1/deals", withKey(worker.presented), { side: "seller", counterpartyId: buyer, terms: terms() });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const dealId = made.body.id as string;
+    // The organisation is the seller; the key's maker is who acted for it.
+    const party = (await db.owner.query("SELECT seller_id, organisation_id FROM app.deals WHERE id = $1", [dealId])).rows[0];
+    expect(party).toEqual({ seller_id: shop.id, organisation_id: shop.id });
+    // The same request again, with the same idempotency key: the same deal, nothing new. Another under that key: refused.
+    const send = (body: unknown, headers: Record<string, string>) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/deals",
+        headers: { ...headers, "idempotency-key": "same-key-twice", "content-type": "application/json" },
+        payload: JSON.stringify(body),
+      });
+    const asked = { side: "seller", counterpartyId: person(), terms: terms() };
+    const first = await send(asked, withKey(worker.presented));
+    const repeat = await send(asked, withKey(worker.presented));
+    expect(first.statusCode).toBe(201);
+    expect(JSON.parse(repeat.body).id).toBe(JSON.parse(first.body).id);
+    expect((await send({ ...asked, counterpartyId: person() }, withKey(worker.presented))).statusCode).toBe(409);
+    // The person's own key space is apart from the key's: the maker may use the same idempotency key for themselves.
+    expect((await send({ side: "buyer", counterpartyId: person(), terms: terms() }, as(shop.owner))).statusCode).toBe(201);
+
+    const { delivery: _delivery, ...rest } = terms();
+    const link = await call("POST", `/v1/orgs/${shop.id}/links`, withKey(worker.presented), { terms: { ...rest, delivery: { method: "shipped", hours: 48 } } });
+    expect(link.status, JSON.stringify(link.body)).toBe(201);
+    const exported = await call("POST", `/v1/orgs/${shop.id}/exports`, withKey(worker.presented), { kind: "deals", from: "2026-01-01", to: "2026-12-31" });
+    expect(exported.status, JSON.stringify(exported.body)).toBe(200);
+    // Its maker is named in the organisation's own records of what it did.
+    const recorded = (await db.owner.query("SELECT member_id FROM app.organisation_exports WHERE organisation_id = $1", [shop.id])).rows;
+    expect(recorded).toEqual([{ member_id: shop.owner }]);
+  });
+
   it("is named on the routes that take one, each with a scope, and only on routes for a person", () => {
     const taking = routes.filter((route) => route.apiKey !== undefined);
     expect(taking.map((route) => `${route.method} ${route.path} ${route.apiKey}`).sort()).toEqual(
-      ["GET /v1/deals/:id deals.read", "GET /v1/orgs/:id/deals deals.read", "GET /v1/orgs/:id/summary deals.read"].sort(),
+      [
+        "GET /v1/deals/:id deals.read",
+        "GET /v1/orgs/:id/deals deals.read",
+        "GET /v1/orgs/:id/summary deals.read",
+        "POST /v1/deals deals.write",
+        "POST /v1/deals/:id/key-points/:point/confirm deals.write",
+        "POST /v1/deals/:id/accept deals.write",
+        "POST /v1/deals/:id/terms deals.write",
+        "POST /v1/deals/:id/cancel deals.write",
+        "POST /v1/deals/:id/deliver deals.write",
+        "POST /v1/deals/:id/handover deals.write",
+        "GET /v1/orgs/:id/links links.read",
+        "POST /v1/orgs/:id/links links.write",
+        "POST /v1/orgs/:id/links/:linkId/terms links.write",
+        "POST /v1/orgs/:id/links/:linkId/disable links.write",
+        "GET /v1/orgs/:id/statement statements.read",
+        "POST /v1/orgs/:id/exports statements.read",
+        "GET /v1/orgs/:id/exports statements.read",
+      ].sort(),
     );
+    // Never what only a person may do: pay, accept as the buyer, answer a request to cancel or an offer, or change the
+    // organisation's members, keys or payout account.
+    for (const route of taking) expect(route.stepUp === undefined || route.path.startsWith("/v1/orgs/:id/links"), route.path).toBe(true);
     for (const route of taking) expect(route.access).toBe("user");
   });
 });
