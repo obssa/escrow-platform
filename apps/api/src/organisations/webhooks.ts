@@ -35,8 +35,10 @@ const HOUR = 3_600_000;
 
 /** What the service needs for webhooks: the key that seals their secrets, and how to find where a name leads. */
 export interface WebhookSettings {
-  /** WEBHOOK_SECRETS_KEY: without it, no endpoint can be registered. */
+  /** WEBHOOK_SECRETS_KEY: without it, no endpoint can be registered and nothing is sent. */
   readonly secretsKey: string | null;
+  /** WEBHOOK_SECRETS_KEY_PREVIOUS, while it is rotated: secrets sealed under it still open, and are sealed again. */
+  readonly previousSecretsKey?: string | null;
   /** The addresses a name leads to now (DNS); in tests, a table. */
   resolve(host: string): Promise<readonly string[]>;
   /** Sends one webhook (platform/webhook-transport.ts); in tests, a recorder. */
@@ -77,6 +79,18 @@ export function openSecret(secretsKey: string, endpointId: string, sealed: strin
   decipher.setAAD(Buffer.from(endpointId));
   decipher.setAuthTag(raw.subarray(raw.length - 16));
   return Buffer.concat([decipher.update(raw.subarray(12, raw.length - 16)), decipher.final()]).toString("utf8");
+}
+
+/** A sealed secret opened with the first of `keys` that opens it; `stale` when that was not the first. Null if none does. */
+export function openSealed(keys: readonly string[], endpointId: string, sealed: string): { readonly secret: string; readonly stale: boolean } | null {
+  for (const [n, key] of keys.entries()) {
+    try {
+      return { secret: openSecret(key, endpointId, sealed), stale: n > 0 };
+    } catch {
+      // Not this key: the next one.
+    }
+  }
+  return null;
 }
 
 /** A new signing secret, as Standard Webhooks writes it: `whsec_` and 32 random bytes in base64. */
@@ -173,6 +187,8 @@ export async function addEndpoint(
   if (events.length === 0 || !events.every(isWebhookEvent)) return err({ code: "INVALID_REQUEST" });
   const secretsKey = ctx.webhooks.secretsKey;
   if (secretsKey === null) return err({ code: "WEBHOOKS_UNAVAILABLE" });
+  const allowed = await transactFor(ctx.pool, input.organisationId, (tx) => memberMay(tx, ctx, input.organisationId, member, "keys.manage", "shared"));
+  if (!allowed.ok) return allowed;
   const problem = await addressProblem(ctx.webhooks, input.url);
   if (problem !== null) return err({ code: "WEBHOOK_ADDRESS_REFUSED", reason: problem });
   const secret = newWebhookSecret();
@@ -258,7 +274,7 @@ export async function rotateSecret(
         const may = await memberMay(tx, ctx, input.organisationId, member, "keys.manage", "shared");
         if (!may.ok) return may;
         const found = await tx.query(
-          "SELECT secret_sealed FROM app.webhook_endpoints WHERE id = $1 AND organisation_id = $2 AND mode = $3 AND disabled_at IS NULL FOR UPDATE",
+          "SELECT secret_sealed FROM app.webhook_endpoints WHERE id = $1 AND organisation_id = $2 AND mode = $3 AND disabled_at IS NULL FOR NO KEY UPDATE",
           [input.endpointId, input.organisationId, ctx.mode],
         );
         const current = found.rows[0] as { secret_sealed: string } | undefined;
@@ -304,7 +320,7 @@ export async function disableEndpoint(
       async (): Promise<Result<EndpointView, OrgError>> => {
         const may = await memberMay(tx, ctx, input.organisationId, member, "keys.manage", "shared");
         if (!may.ok) return may;
-        const found = await tx.query("SELECT disabled_at FROM app.webhook_endpoints WHERE id = $1 AND organisation_id = $2 AND mode = $3 FOR UPDATE", [
+        const found = await tx.query("SELECT disabled_at FROM app.webhook_endpoints WHERE id = $1 AND organisation_id = $2 AND mode = $3 FOR NO KEY UPDATE", [
           input.endpointId,
           input.organisationId,
           ctx.mode,
