@@ -1,0 +1,64 @@
+# ADR 0007: The developer platform: API keys, the public API, webhooks, the SDK and commission splits (R4)
+
+Date: 3 Dec 2026 · Status: accepted for test mode; the items marked **[Owner]** or **[Counsel]** need the owner before live mode
+
+R4 lets a business's own software use escrow: a shop or marketplace makes deals, follows them and is told what happens without a person at a screen (docs/01, surface 4; docs/02, section 8). It is built on the simulated provider, in test mode only, like R3. Live keys cannot be made until live mode exists, which waits for the provider's answers and the owner (R2).
+
+## 1. API keys
+
+| Part      | Design                                                                                                                                                                                                                                                                                                                                  |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Whose     | An organisation's, never a person's. A key acts for its organisation as a member would, with the scopes it was given, and is named in every record it leaves (`esk_test_…a1b2`, with who made it).                                                                                                                                      |
+| Who makes | Owners, admins and developers (the developer role exists for this, ADR 0006), with step-up (docs/04). The key is shown once.                                                                                                                                                                                                            |
+| Its form  | `esk_test_` and 32 random bytes in base64url: a recognisable prefix so a leaked key can be found by secret scanners (docs/04). `esk_live_` is refused until live mode exists.                                                                                                                                                           |
+| Stored    | Only its SHA-256 (the key is random and long, so a fast hash is enough; no password hashing), its last four characters, its scopes, who made it and when, when it was last used, and when it was revoked. Never the key.                                                                                                                |
+| Scopes    | `deals.read`, `deals.write` (make, deliver, cancel), `links.read`, `links.write`, `statements.read`, `webhooks.manage`. Each route that takes a key names its scope; the member permissions of ADR 0006 still apply on top (a key never does more than its maker's role allowed when it was made, and loses what the role later loses). |
+| Revoked   | At once, by owners, admins and developers; a revoked key answers 401 like an unknown one. Keys of a removed member stay, as the organisation's, and are listed with their maker.                                                                                                                                                        |
+| Limits    | Per key, per minute, as for addresses (docs/02, section 9), with `RateLimit` headers. **[Verify]** the current IETF rate-limit header draft before building.                                                                                                                                                                            |
+| Never     | A key cannot sign in, change members, roles, payout accounts or keys, accept terms as a buyer, or pay. Those stay with people.                                                                                                                                                                                                          |
+
+## 2. The public API
+
+- The same routes the web app uses, under `/v1`, with `Authorization: Bearer esk_test_…` as a third way in beside the session and the test header. No private shortcut, no second copy (docs/02, section 8).
+- A route takes a key only when it says so (`apiKey: <scope>`), as a route takes acting for an organisation (`actsFor`). The HTTP isolation test (R3 gate) is extended: every key route, tried with another organisation's key, answers 404.
+- Idempotency keys on every POST (already), RFC 9457 problems (already), cursor pagination on every list (organisation deals have it; links, keys, endpoints and deliveries get it).
+- OpenAPI 3.1 is generated from the Zod contracts (already, `GET /v1/openapi.json`); the key routes and scopes are marked in it.
+
+## 3. Webhooks out
+
+Following Standard Webhooks 1.0.0 (claims register S4):
+
+| Part      | Design                                                                                                                                                                                                                                                                                                                        |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Endpoints | An organisation registers https addresses (`webhook_endpoints`), each with the event types it wants and its own secret (`whsec_` and 32 random bytes, shown once, stored encrypted with a key from the environment, rotatable with both secrets signing for a day).                                                           |
+| Events    | From what the deal already records: `deal.agreed`, `deal.funded`, `deal.delivered`, `deal.released`, `deal.cancelled`, `deal.disputed`, `deal.dispute_decided`, `payout.sent`, `payout.paid`, `refund.paid`. Thin payloads: `type`, `timestamp`, and `data` with the ids and state; the receiver reads the rest with its key. |
+| Sending   | Through the outbox, by the worker: headers `webhook-id` (the same on every retry, so the receiver can drop repeats), `webhook-timestamp`, `webhook-signature: v1,<base64 HMAC-SHA256 of id.timestamp.body>`. The body is sent byte for byte as signed.                                                                        |
+| Retries   | The spec's example schedule: at once, 5 s, 5 min, 30 min, 2 h, 5 h, 10 h, 14 h, 20 h, 24 h, with jitter. Any 2xx is success; a redirect is a failure (never followed); 410 switches the endpoint off; 429, 502 and 504 slow it down. A 15-second timeout.                                                                     |
+| Log       | Every attempt kept (status, time taken, never the response body beyond 1 KB), shown to the organisation, with a resend.                                                                                                                                                                                                       |
+| Safety    | Only https on port 443, to a name that resolves only to public addresses, checked at registration and again on every send (no private, loopback, link-local or metadata addresses; docs/04, OWASP API7:2023). A webhook never carries personal data beyond what the organisation's own deal holds.                            |
+
+## 4. The SDK
+
+`packages/sdk-js`: a typed client generated from the OpenAPI document, pinned to `/v1`, with an idempotency key made for every POST, and `verifyWebhook(secret, headers, rawBody)` that checks the signature and a five-minute timestamp window (the spec leaves the window to the receiver). No dependencies beyond the platform's `fetch` and `crypto`. Published to npm only with the owner's go-ahead **[Owner]**.
+
+## 5. Commission splits
+
+A broker or marketplace takes an agreed share at release (docs/01). As designed:
+
+- The commission is a term of the deal, shown in the terms and the plain-words summary, confirmed by both sides like the price, and fixed with them (docs/08). It names who receives it (an organisation) and its amount, in santim; the seller's payout is the rest.
+- It is paid only on release, from the seller's side, split by the ledger with largest remainder (docs/03); a refund to the buyer carries no commission.
+- The receiving organisation is paid as any payee, with its own payout wait.
+
+Open before it is built, for the owner: **[Owner]** whether commission is offered at launch at all; any cap; whether our fee is charged on the commission; **[Counsel]** whether taking commission through escrow needs a licence of its own, and the VAT on it. Until answered, commission is built last in R4 and stays off behind a rule.
+
+## 6. Test mode
+
+Everything in R4 exists in test mode only: test keys, test deals on the simulator, webhooks fired by the simulated provider's events. A test key can never reach a live deal: the mode is part of the key and checked with the organisation's.
+
+## 7. The gate
+
+R4's gate (docs/07): contract tests (every response the API sends matches the OpenAPI document; the SDK, run against the real API in CI, makes and follows a deal and verifies a webhook) and the API security checklist (OWASP API Security Top 10, 2023, item by item, recorded in `docs/money-review.md` with what answers each).
+
+## 8. Not in R4
+
+OAuth client credentials for larger partners (later, docs/04); live keys; an API checkout session beyond the payment link; Telegram (R5).
