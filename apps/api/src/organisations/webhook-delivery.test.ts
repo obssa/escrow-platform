@@ -308,6 +308,10 @@ describe("webhooks sent, after the sixty-sixth review", () => {
   it("sends nothing without the key that opens the secrets, opens them with the key before, and fails what no key opens", async () => {
     const shop = await business("Keys Rotated PLC");
     const hook = await endpoint(shop, ["deal.agreed"]);
+    // Its own secret rotated too: both it and the one before are sealed under the old key.
+    const rotated = value(
+      await rotateSecret(context(), { userId: shop.owner }, { idempotencyKey: key(), organisationId: shop.id, endpointId: hook.endpoint.id }),
+    ).response;
     await paid(shop.as);
     const settings = context().webhooks;
     // Without a key: nothing sent, nothing failed; the delivery waits.
@@ -322,7 +326,11 @@ describe("webhooks sent, after the sixty-sixth review", () => {
     const sealed = (await db.owner.query("SELECT secret_sealed FROM app.webhook_endpoints WHERE id = $1", [hook.endpoint.id])).rows[0] as {
       secret_sealed: string;
     };
-    expect(openSecret(newKey, hook.endpoint.id, sealed.secret_sealed)).toBe(hook.secret);
+    const resealed = (await db.owner.query("SELECT previous_sealed FROM app.webhook_endpoints WHERE id = $1", [hook.endpoint.id])).rows[0] as {
+      previous_sealed: string;
+    };
+    expect(openSecret(newKey, hook.endpoint.id, sealed.secret_sealed)).toBe(rotated.secret);
+    expect(openSecret(newKey, hook.endpoint.id, resealed.previous_sealed)).toBe(hook.secret);
     // A key nobody sealed with: the next delivery fails, said why.
     await paid(shop.as);
     expect(await deliverWebhooks(context({ webhooks: { ...settings, secretsKey: "u".repeat(40) } }), 50)).toEqual({ sent: 1, delivered: 0, failed: 1 });

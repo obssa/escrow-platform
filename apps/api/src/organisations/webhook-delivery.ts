@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { err, ok, type Result } from "@escrow/domain";
+import { err, ok, type Result, unwrap } from "@escrow/domain";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { transactFor } from "../platform/db.js";
 import { type Answer, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
@@ -72,7 +72,7 @@ export async function deliverWebhooks(ctx: WebhookContext, limit: number, onErro
       ).rows as Due[],
     ),
   );
-  const queue = due.ok ? [...due.value] : [];
+  const queue = [...unwrap(due)];
   const lane = async () => {
     for (let delivery = queue.shift(); delivery !== undefined; delivery = queue.shift()) {
       try {
@@ -100,7 +100,7 @@ async function deliverOne(ctx: WebhookContext, delivery: Due): Promise<"delivere
       ).rows[0] as Endpoint | undefined,
     ),
   );
-  const found = endpoint.ok ? endpoint.value : undefined;
+  const found = unwrap(endpoint);
   if (found === undefined || found.disabled_at !== null) {
     await settle(ctx, delivery, { state: "failed", error: "ENDPOINT_OFF" }, null);
     return "failed";
@@ -221,7 +221,7 @@ export async function forgetOldExcerpts(ctx: WebhookContext, limit: number): Pro
       ).rows.length,
     ),
   );
-  return forgotten.ok ? forgotten.value : 0;
+  return unwrap(forgotten);
 }
 
 /* ---- What the organisation sees, and sending again ---- */
