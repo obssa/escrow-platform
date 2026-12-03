@@ -1268,5 +1268,22 @@ describe("payment links over HTTP (R3 step 4)", () => {
       { name: "view", in: "query", required: false, schema: { type: "string" } },
       { name: "after", in: "query", required: false, schema: { type: "string" } },
     ]);
+
+    // Its statement and exports (R3 step 7): both days required and real; an export needs a key and is listed.
+    const period = "from=2026-01-01&to=2026-12-31";
+    const statement = await call("GET", `/v1/orgs/${org}/statement?${period}`, { user: owner });
+    expect([statement.status, statement.body.deals, statement.body.totals.length]).toEqual([200, 1, 7]);
+    for (const query of ["from=2026-01-01", "from=2026-02-30&to=2026-03-01", "from=2026-03-01&to=2026-02-01", "from=2025-01-01&to=2026-12-31"])
+      expect((await call("GET", `/v1/orgs/${org}/statement?${query}`, { user: owner })).body.code).toBe("INVALID_REQUEST");
+    const exportBody = { kind: "deals", from: "2026-01-01", to: "2026-12-31" };
+    expect((await call("POST", `/v1/orgs/${org}/exports`, { user: owner, body: exportBody })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+    const exported = await call("POST", `/v1/orgs/${org}/exports`, { user: owner, key: key(), body: exportBody });
+    expect([exported.status, exported.body.kind, exported.body.rows.length]).toEqual([200, "deals", 1]);
+    expect((await call("POST", `/v1/orgs/${org}/exports`, { user: owner, key: key(), body: { ...exportBody, kind: "people" } })).body.code).toBe(
+      "INVALID_REQUEST",
+    );
+    const history = await call("GET", `/v1/orgs/${org}/exports`, { user: owner });
+    expect(history.body.map((x: { kind: string; by: string }) => [x.kind, x.by])).toEqual([["deals", owner]]);
+    expect((await call("GET", `/v1/orgs/${org}/exports`, { user: buyer })).body.code).toBe("NOT_FOUND");
   });
 });
