@@ -1,0 +1,234 @@
+import { KEY_POINTS, ok } from "@escrow/domain";
+import type { Queryable } from "@escrow/ledger";
+import { freshDatabase, sqlStateOf, type TestDatabase } from "@escrow/ledger/testing";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createKit, HOUR, START, terms, value } from "../../test/kit.js";
+import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal } from "../deals/agreement-flow.js";
+import { askToCancel } from "../deals/cancel-agreement-flow.js";
+import { openDispute } from "../deals/dispute-flow.js";
+import { makeOffer } from "../deals/dispute-offer-flow.js";
+import { settlePayment, startPayment } from "../deals/funding-flow.js";
+import { acceptDelivery, markDelivered, sendPayout } from "../deals/release-flow.js";
+import { transact, transactFor } from "../platform/db.js";
+import { allMigrations } from "../platform/migrations.js";
+import { createOrganisation } from "./org-flow.js";
+
+/**
+ * The R3 gate in SQL (ADR 0006, section 2): every table that holds an organisation's rows, or hangs off a deal, keeps
+ * them apart with row-level security. Acting for one organisation, a query that goes straight to any of them sees and
+ * changes only that organisation's rows; a person's own requests and system work see them all, as before.
+ */
+
+let db: TestDatabase;
+const kit = createKit(() => db);
+const { clock, context, key, person, levels, destinations, sim } = kit;
+
+beforeAll(async () => {
+  db = await freshDatabase({ migrations: allMigrations() });
+});
+
+afterAll(async () => {
+  await db.close();
+});
+
+/** Each table kept apart, and how one of its rows reaches its deal (or, for an organisation's own table, its organisation). */
+const THROUGH_DEALS: Readonly<Record<string, string>> = {
+  deal_terms: "deal_id",
+  agreement_evidence: "deal_id",
+  deal_events: "deal_id",
+  decisions: "deal_id",
+  holdings: "deal_id",
+  payments: "deal_id",
+  payouts: "deal_id",
+  refunds: "deal_id",
+  handover_codes: "deal_id",
+  cancel_requests: "deal_id",
+  disputes: "deal_id",
+  payout_events: "(SELECT p.deal_id FROM app.payouts p WHERE p.id = t.payout_id)",
+  refund_events: "(SELECT r.deal_id FROM app.refunds r WHERE r.id = t.refund_id)",
+  dispute_events: "(SELECT x.deal_id FROM app.disputes x WHERE x.id = t.dispute_id)",
+  dispute_offers: "(SELECT x.deal_id FROM app.disputes x WHERE x.id = t.dispute_id)",
+  dispute_appeals: "(SELECT x.deal_id FROM app.disputes x WHERE x.id = t.dispute_id)",
+  transfer_attempts:
+    "(CASE t.kind WHEN 'payout' THEN (SELECT p.deal_id FROM app.payouts p WHERE p.id = t.owner_id) ELSE (SELECT r.deal_id FROM app.refunds r WHERE r.id = t.owner_id) END)",
+};
+const OWN_TABLES = [
+  "organisations",
+  "organisation_members",
+  "organisation_invites",
+  "organisation_events",
+  "payment_links",
+  "payment_link_versions",
+  "organisation_exports",
+];
+
+async function business(name: string) {
+  const owner = person();
+  const { id } = value(await createOrganisation(context(), { userId: owner }, { idempotencyKey: key(), name })).response;
+  levels.set(id, "L2");
+  destinations.set(id, { kind: "bank", institution: "cbe", accountNumber: "20001", accountName: name });
+  return { owner, id };
+}
+
+const acting = (userId: string, id: string): Actor => ({ userId, organisation: { id, permission: "deals.act" } });
+
+async function agreeAs(actor: Actor, dealId: string) {
+  const version = value(await getDeal(context(), actor, dealId)).terms.version;
+  for (const point of KEY_POINTS) value(await confirmKeyPoint(context(), actor, { idempotencyKey: key(), dealId, point, version }));
+  value(await acceptTerms(context(), actor, { idempotencyKey: key(), dealId, version }));
+}
+
+/** A deal sold by `seller` (an organisation's member acting for it, or a person), agreed and paid. */
+async function paid(seller: Actor) {
+  const buyer = person();
+  const deal = value(await proposeDeal(context(), seller, { idempotencyKey: key(), side: "seller", counterpartyId: buyer, terms: terms() })).response;
+  await agreeAs({ userId: buyer }, deal.id);
+  const payment = value(await startPayment(context(), { userId: buyer }, deal.id));
+  sim.customerPays(payment.paymentId);
+  expect(await settlePayment(context(), payment.paymentId)).toBe("funded");
+  sim.takeDueCallbacks();
+  return { id: deal.id, buyer };
+}
+
+/**
+ * What a seller's deals leave behind: one released and paid out (terms, evidence, events, decisions, a payment, a
+ * holding, a payout with its events and references), one with a request to cancel, and one with a dispute and an
+ * offer in it.
+ */
+async function trail(seller: Actor): Promise<string[]> {
+  const released = await paid(seller);
+  value(await markDelivered(context(), seller, { idempotencyKey: key(), dealId: released.id }));
+  value(await acceptDelivery(context(), { userId: released.buyer }, { idempotencyKey: key(), dealId: released.id }));
+  const payout = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [released.id])).rows[0] as { id: string };
+  // After the wait that follows an organisation's making.
+  clock.now = START + 25 * HOUR;
+  expect(await sendPayout(context(), payout.id)).toBe("submitted");
+  clock.now = START;
+
+  const cancelling = await paid(seller);
+  value(await askToCancel(context(), { userId: cancelling.buyer }, { idempotencyKey: key(), dealId: cancelling.id }));
+
+  const disputed = await paid(seller);
+  value(await markDelivered(context(), seller, { idempotencyKey: key(), dealId: disputed.id }));
+  value(
+    await openDispute(
+      context(),
+      { userId: disputed.buyer },
+      { idempotencyKey: key(), dealId: disputed.id, reason: "NOT_AS_DESCRIBED", subject: { point: 1 }, statement: "The screen is cracked." },
+    ),
+  );
+  value(await makeOffer(context(), seller, { idempotencyKey: key(), dealId: disputed.id, kind: "REFUND" }));
+  return [released.id, cancelling.id, disputed.id];
+}
+
+/** Runs `work` as a person's own request (null), as system work ('*'), or acting for an organisation. */
+function as<T>(tenant: string | null, work: (tx: Queryable) => Promise<T>): Promise<T> {
+  const run = async (tx: Queryable) => ok(await work(tx));
+  return (tenant === null ? transact(db.app, run) : transactFor(db.app, tenant, run)).then(value);
+}
+
+describe("every table that holds an organisation's rows, or hangs off a deal", () => {
+  it("has row-level security switched on, with a policy, and nothing that names a deal or an organisation is left out", async () => {
+    const tables = (
+      await db.owner.query(
+        `SELECT c.relname, c.relrowsecurity, (SELECT count(*)::int FROM pg_policy p WHERE p.polrelid = c.oid) AS policies
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'app' AND c.relkind = 'r'
+            AND (c.relname = 'transfer_attempts' OR EXISTS (
+              SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND NOT a.attisdropped
+                 AND a.attname IN ('deal_id', 'organisation_id', 'payout_id', 'refund_id', 'dispute_id')))
+          ORDER BY c.relname`,
+      )
+    ).rows as { relname: string; relrowsecurity: boolean; policies: number }[];
+    // Every one is in this test's lists, so each is also tried across organisations below.
+    expect(tables.map((t) => t.relname).sort()).toEqual([...Object.keys(THROUGH_DEALS), ...OWN_TABLES.filter((t) => t !== "organisations"), "deals"].sort());
+    for (const table of tables)
+      expect({ table: table.relname, on: table.relrowsecurity, policy: table.policies > 0 }).toEqual({ table: table.relname, on: true, policy: true });
+  });
+
+  it("shows a transaction acting for one organisation only its own rows, in every table; a person's own and system work see all", async () => {
+    const a = await business("Apart A PLC");
+    const b = await business("Apart B PLC");
+    const ofA = await trail(acting(a.owner, a.id));
+    const ofB = await trail(acting(b.owner, b.id));
+    // A deal of nobody's organisation, paid: a person's own.
+    const personal = [(await paid({ userId: person() })).id];
+
+    const count = (tenant: string | null, table: string, deals: readonly string[]) =>
+      as(tenant, async (tx) =>
+        Number(
+          ((await tx.query(`SELECT count(*)::int AS n FROM app.${table} t WHERE ${THROUGH_DEALS[table]} = ANY($1::uuid[])`, [deals])).rows[0] as { n: number })
+            .n,
+        ),
+      );
+    const total = (tenant: string | null, table: string) =>
+      as(tenant, async (tx) => Number(((await tx.query(`SELECT count(*)::int AS n FROM app.${table}`)).rows[0] as { n: number }).n));
+
+    const filled: string[] = [];
+    for (const table of Object.keys(THROUGH_DEALS)) {
+      const own = await count("*", table, ofA);
+      if (own > 0) filled.push(table);
+      // Acting for A: all of A's rows, and nothing else at all, however the query is written.
+      expect(await count(a.id, table, ofA), table).toBe(own);
+      expect(await total(a.id, table), table).toBe(own);
+      expect(await count(a.id, table, [...ofB, ...personal]), table).toBe(0);
+      // A person's own request and system work see every row, as before the gate.
+      expect(await total(null, table), table).toBe(await total("*", table));
+      expect(await count("*", table, ofB), table).toBe(own);
+      expect(await count(null, table, ofA), table).toBe(own);
+    }
+    // The trail reached all of these: each was really tried with rows in it. Refunds, their events, appeals and
+    // handover codes come from flows this trail does not take; their policies are the same as the others'.
+    expect(filled.sort()).toEqual(
+      [
+        "deal_terms",
+        "agreement_evidence",
+        "deal_events",
+        "decisions",
+        "holdings",
+        "payments",
+        "payouts",
+        "payout_events",
+        "transfer_attempts",
+        "cancel_requests",
+        "disputes",
+        "dispute_events",
+        "dispute_offers",
+      ].sort(),
+    );
+
+    // An organisation's own tables: acting for B, nothing of A's.
+    for (const table of OWN_TABLES) {
+      const column = table === "organisations" ? "id" : "organisation_id";
+      const seen = await as(b.id, async (tx) =>
+        ((await tx.query(`SELECT DISTINCT ${column}::text AS org FROM app.${table}`)).rows as { org: string }[]).map((r) => r.org),
+      );
+      expect(
+        seen.every((org) => org === b.id),
+        table,
+      ).toBe(true);
+    }
+  });
+
+  it("lets a transaction acting for one organisation change or add nothing of another's", async () => {
+    const a = await business("Apart C PLC");
+    const b = await business("Apart D PLC");
+    const ofB = await trail(acting(b.owner, b.id));
+    // Changing: B's rows are not there to change.
+    for (const table of ["payouts", "holdings", "payments", "disputes", "cancel_requests"]) {
+      const there = await as("*", async (tx) => (await tx.query(`SELECT 1 FROM app.${table} WHERE deal_id = ANY($1::uuid[])`, [ofB])).rows.length);
+      expect(there, table).toBeGreaterThan(0);
+      const changed = await as(
+        a.id,
+        async (tx) => (await tx.query(`UPDATE app.${table} SET deal_id = deal_id WHERE deal_id = ANY($1::uuid[]) RETURNING 1`, [ofB])).rows.length,
+      );
+      expect(changed, table).toBe(0);
+    }
+    // Adding: a row on B's deal is refused, as one on a deal of nobody's organisation is.
+    const event = "INSERT INTO app.deal_events (deal_id, event, from_state, to_state, actor, actor_id, at) VALUES ($1, 'x', 'A', 'B', 'system', '', now())";
+    const tried = (tenant: string, dealId: string) => sqlStateOf(transactFor(db.app, tenant, async (tx) => ok(await tx.query(event, [dealId]))));
+    expect(await tried(a.id, ofB[0] as string)).toBe("42501");
+    const mine = (await paid({ userId: person() })).id;
+    expect(await tried(a.id, mine)).toBe("42501");
+  });
+});
