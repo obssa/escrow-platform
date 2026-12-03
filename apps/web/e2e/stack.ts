@@ -68,7 +68,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     HANDOVER_CODE_SECRET: "k".repeat(32),
     ACCOUNTS_SECRET: "c".repeat(32),
     PAYOUT_FINGERPRINT_SECRET: "f".repeat(32),
-    WEBHOOK_SECRETS_KEY: "w".repeat(32),
+    WEBHOOK_SECRETS_KEY: "e2e-webhook-secrets-key-0123456789abcdef",
     API_CLIENT_SECRET: "w".repeat(32),
     MIGRATION_DATABASE_URL: owner,
     PORT: String(API_PORT),
