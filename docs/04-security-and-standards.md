@@ -163,24 +163,24 @@ The system provides the tools; the policies behind them are **[Counsel]**.
 
 ## 10. Standards we design to
 
-| Standard                                              | Use                                                                  | Tag         |
-| ----------------------------------------------------- | -------------------------------------------------------------------- | ----------- |
-| OWASP ASVS 5.0.0 (released 30 May 2025)               | Level 2 everywhere; Level 3 for sign-in, money paths and back-office | [Confirmed] |
-| OWASP API Security Top 10 (2023)                      | Checklist for every endpoint                                         | [Verify]    |
-| ISO/IEC 27001:2022                                    | Shape of the security programme; certification later                 | [Verify]    |
-| ISO/IEC 27701:2025 (now a standalone standard)        | Privacy management                                                   | [Confirmed] |
-| NIST Cybersecurity Framework 2.0                      | Overall programme structure                                          | [Verify]    |
-| NIST SP 800-63-4                                      | Strength of identity checks and sign-in methods                      | [Verify]    |
-| PCI DSS v4.0.1                                        | Stay out of scope by using provider-hosted payment pages             | [Verify]    |
-| FAPI 2.0 security profile                             | Partner API for larger integrators                                   | [Verify]    |
-| FATF Recommendations                                  | Risk-based customer checks, record keeping                           | [Verify]    |
-| ISO 22301                                             | Continuity and recovery planning                                     | [Verify]    |
-| ISO 10002                                             | Complaint handling                                                   | [Verify]    |
-| UNCITRAL Technical Notes on Online Dispute Resolution | Dispute process design                                               | [Verify]    |
-| NIST SSDF (SP 800-218) and SLSA                       | Build pipeline integrity                                             | [Verify]    |
-| WCAG 2.2 level AA                                     | Accessibility of every screen                                        | [Verify]    |
-| RFC 9457                                              | API error format                                                     | [Verify]    |
-| Standard Webhooks                                     | Webhook signing format                                               | [Verify]    |
+| Standard                                              | Use                                                                  | Tag                                     |
+| ----------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------- |
+| OWASP ASVS 5.0.0 (released 30 May 2025)               | Level 2 everywhere; Level 3 for sign-in, money paths and back-office | [Confirmed]                             |
+| OWASP API Security Top 10 (2023)                      | Checklist for every endpoint                                         | [Verify]                                |
+| ISO/IEC 27001:2022                                    | Shape of the security programme; certification later                 | [Verify]                                |
+| ISO/IEC 27701:2025 (now a standalone standard)        | Privacy management                                                   | [Confirmed]                             |
+| NIST Cybersecurity Framework 2.0                      | Overall programme structure                                          | [Verify]                                |
+| NIST SP 800-63-4                                      | Strength of identity checks and sign-in methods                      | [Verify]                                |
+| PCI DSS v4.0.1                                        | Stay out of scope by using provider-hosted payment pages             | [Verify]                                |
+| FAPI 2.0 security profile                             | Partner API for larger integrators                                   | [Verify]                                |
+| FATF Recommendations                                  | Risk-based customer checks, record keeping                           | [Verify]                                |
+| ISO 22301                                             | Continuity and recovery planning                                     | [Verify]                                |
+| ISO 10002                                             | Complaint handling                                                   | [Verify]                                |
+| UNCITRAL Technical Notes on Online Dispute Resolution | Dispute process design                                               | [Verify]                                |
+| NIST SSDF (SP 800-218) and SLSA                       | Build pipeline integrity                                             | [Verify]                                |
+| WCAG 2.2 level AA                                     | Accessibility of every screen                                        | [Verify]                                |
+| RFC 9457                                              | API error format                                                     | [Verify]                                |
+| Standard Webhooks                                     | Webhook signing format                                               | [Confirmed] (1.0.0, claims register S4) |
 
 A control list (`docs/security/controls.md`, written in R1) maps each control in this document to the standard clauses it satisfies and to the test that proves it.
 
