@@ -190,22 +190,23 @@ async function dealRows(tx: Queryable, ctx: OrgContext, organisationId: string, 
       id: string;
       created_at: string;
       state: string;
-      title: string | null;
+      // Every version of a deal's terms has a title and a stored quote: these are never null.
+      title: string;
       price: string;
-      buyer_pays: string | null;
-      seller_fee: string | null;
-      seller_receives: string | null;
+      buyer_pays: string;
+      seller_fee: string;
+      seller_receives: string;
       payment_link_id: string | null;
     }[]
   ).map((row) => ({
     id: row.id,
     createdAt: Number(row.created_at),
     state: row.state,
-    title: row.title ?? "",
+    title: row.title,
     price: row.price,
-    buyerPays: row.buyer_pays ?? "0",
-    sellerFee: row.seller_fee ?? "0",
-    sellerReceives: row.seller_receives ?? "0",
+    buyerPays: row.buyer_pays,
+    sellerFee: row.seller_fee,
+    sellerReceives: row.seller_receives,
     paymentLinkId: row.payment_link_id,
   }));
 }

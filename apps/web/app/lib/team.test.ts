@@ -39,7 +39,7 @@ describe("the team screens' helpers", () => {
   it("sends on only a member or invitation id the API could have made", () => {
     expect(MEMBER_ID.test("almaz")).toBe(true);
     expect(MEMBER_ID.test("0193a8f0-0000-7000-8000-0000000000bb")).toBe(true);
-    for (const bad of ["", "a/b", "../x", "a b", "a?b"]) expect(MEMBER_ID.test(bad), bad).toBe(false);
+    for (const bad of ["", ".", "..", "...", "a/b", "../x", "a b", "a?b"]) expect(MEMBER_ID.test(bad), bad).toBe(false);
     expect(INVITE_ID.test("0193a8f0-0000-7000-8000-0000000000bb")).toBe(true);
     expect(INVITE_ID.test("x")).toBe(false);
   });

@@ -92,10 +92,19 @@ export async function currentUser(request: Request): Promise<string | null> {
 }
 
 /** The person calling, or a redirect to the sign-in page that comes back here afterwards. */
+/**
+ * Where to come back to after signing in: the page with its query, so a deal opened for an organisation (`?org=`) or a
+ * chosen view comes back as it was. `safeBack` checks it again when it is used.
+ */
+function backOf(request: Request): string {
+  const url = new URL(request.url);
+  return `${url.pathname}${url.search}`;
+}
+
 export async function requireUser(request: Request): Promise<Caller> {
   const caller = await currentCaller(request);
   if (caller !== null) return caller;
-  const back = new URL(request.url).pathname;
+  const back = backOf(request);
   throw redirect(`/sign-in?back=${encodeURIComponent(back)}`);
 }
 
@@ -223,7 +232,7 @@ export async function throwIfSignedOut(request: Request, problem: { readonly sta
   if (problem.status !== 401) return;
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));
-  const back = new URL(request.url).pathname;
+  const back = backOf(request);
   throw redirect(`/sign-in?back=${encodeURIComponent(back)}`, { headers: { "Set-Cookie": await store.destroySession(session) } });
 }
 

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { useEffect } from "react";
 import { data, Form, Link, type MetaArgs, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
 import { api } from "../lib/api.server.js";
-import { actingFor, type Membership } from "../lib/business.js";
+import { actingFor, type Membership, mayAct } from "../lib/business.js";
 import {
   aboutText,
   DECISION_REASONS_LABEL,
@@ -74,10 +74,9 @@ export async function loader({ request, params }: { request: Request; params: { 
   // The server's time, so deadlines on the page do not depend on the clock of the device that shows it.
   // Never the caller itself: its session token stays on this server.
   const memberships = organisation === null ? null : await api<{ readonly organisations: readonly Membership[] }>("GET", "/v1/orgs", { user: userId });
-  const actingAs =
-    organisation === null
-      ? null
-      : { name: (memberships?.ok ? memberships.value.organisations.find((each) => each.id === organisation)?.name : undefined) ?? null };
+  const membership = memberships?.ok ? memberships.value.organisations.find((each) => each.id === organisation) : undefined;
+  // The role decides what the page offers: a member who may only read sees the deal, not actions the API would refuse.
+  const actingAs = organisation === null ? null : { name: membership?.name ?? null, mayAct: membership !== undefined && mayAct(membership.role) };
   return { deal: deal.value, keys, usesPin: userId.kind === "account", now: Date.now(), actingAs };
 }
 
@@ -369,359 +368,367 @@ export default function DealPage() {
           <span>{actingAs.name === null ? all.business.actingForUnknown : all.business.actingFor(actingAs.name)}</span>
         </p>
       ) : null}
-      <section className="card moneybox" aria-labelledby="deal-heading">
-        <p className="eyebrow">{t.eyebrow(deal.id.slice(0, 8), deal.yourSide)}</p>
-        <h1 id="deal-heading">{d.item.title}</h1>
-        <span className={`chip ${chip.tone}`} data-state={deal.state}>
-          {chip.label}
-        </span>
-        <p className="amount">{birr(deal.moneyBack !== null && ended ? deal.moneyBack.amount : q.buyerPays)}</p>
-        <p className="where">{where}</p>
-        <div className="next">
-          <p className="eyebrow">{t.nextHeading}</p>
-          <Next deal={deal} now={now} />
-        </div>
-      </section>
-
-      {/* The seller's own payout: paid, on its way, or why it waits (docs/04, threat 3). */}
-      {deal.payout !== null ? <PayoutStatus payout={deal.payout} now={now} /> : null}
-
-      {/* Money this deal could not use (a second or wrong payment) is going back, even while the deal goes on. */}
-      {deal.moneyBack !== null && !ended ? (
-        <div className="banner" role="status">
-          <span>{t.moneyBackBanner(birr(deal.moneyBack.amount), deal.moneyBack.returned)}</span>
-        </div>
+      {actingAs !== null && !actingAs.mayAct ? (
+        <p className="banner" role="note" data-read-only>
+          <span>{all.business.readOnly}</span>
+        </p>
       ) : null}
-
-      {result?.error ? (
-        <div className="banner danger" role="alert">
-          <span>{result.error}</span>
-        </div>
-      ) : null}
-
-      {deal.dispute !== null && (deal.state === "DISPUTED" || deal.dispute.state === "CLOSED") ? (
-        <DisputeCard deal={deal} keys={keys} busy={busy} now={now} usesPin={usesPin} />
-      ) : null}
-
-      {/* The other side asked to cancel: a decision for this person, so it comes first. */}
-      {theyAsked ? (
-        <section className="card" aria-labelledby="cancel-asked-heading">
-          <h2 id="cancel-asked-heading">{t.cancelAsked.heading(other)}</h2>
-          <p>{t.cancelAsked.text(buyer, birr(q.buyerPays))}</p>
-          <div className="actions">
-            <Form method="post" replace>
-              <input type="hidden" name="intent" value="answerCancel" />
-              <input type="hidden" name="requestId" value={request.id} />
-              <input type="hidden" name="agree" value="yes" />
-              <input type="hidden" name="idempotencyKey" value={`${keys.answerCancel}-yes`} />
-              {usesPin ? <ConfirmPin /> : null}
-              <button type="submit" className="btn btn-block" disabled={busy}>
-                {t.cancelAsked.agree}
-              </button>
-            </Form>
-            <Form method="post" replace>
-              <input type="hidden" name="intent" value="answerCancel" />
-              <input type="hidden" name="requestId" value={request.id} />
-              <input type="hidden" name="agree" value="no" />
-              <input type="hidden" name="idempotencyKey" value={`${keys.answerCancel}-no`} />
-              <button type="submit" className="btn btn-block" disabled={busy}>
-                {t.cancelAsked.keep}
-              </button>
-            </Form>
+      {/* Everything below, its forms switched off for a member who may only read. */}
+      <fieldset className="plain" disabled={actingAs !== null && !actingAs.mayAct}>
+        <section className="card moneybox" aria-labelledby="deal-heading">
+          <p className="eyebrow">{t.eyebrow(deal.id.slice(0, 8), deal.yourSide)}</p>
+          <h1 id="deal-heading">{d.item.title}</h1>
+          <span className={`chip ${chip.tone}`} data-state={deal.state}>
+            {chip.label}
+          </span>
+          <p className="amount">{birr(deal.moneyBack !== null && ended ? deal.moneyBack.amount : q.buyerPays)}</p>
+          <p className="where">{where}</p>
+          <div className="next">
+            <p className="eyebrow">{t.nextHeading}</p>
+            <Next deal={deal} now={now} />
           </div>
         </section>
-      ) : null}
 
-      {/* This side's own request, waiting: shown near the top so it is not missed. */}
-      {request !== null && !theyAsked ? (
-        <section className="card" aria-labelledby="cancel-mine-heading">
-          <h2 id="cancel-mine-heading">{t.cancelAsked.mineHeading}</h2>
-          <p className="muted">
-            <Fill text={t.cancelAsked.mineText(other)} at={request.askedAt} />
-          </p>
-          <Form method="post" replace>
-            <input type="hidden" name="intent" value="withdrawCancel" />
-            <input type="hidden" name="requestId" value={request.id} />
-            <input type="hidden" name="idempotencyKey" value={keys.withdrawCancel} />
-            <button type="submit" className="btn btn-block" disabled={busy}>
-              {t.cancelAsked.withdraw}
-            </button>
-          </Form>
-        </section>
-      ) : null}
+        {/* The seller's own payout: paid, on its way, or why it waits (docs/04, threat 3). */}
+        {deal.payout !== null ? <PayoutStatus payout={deal.payout} now={now} /> : null}
 
-      {/* The one main action for this side, at this stage. */}
-      {deal.state === "AGREED" && buyer ? (
-        result?.checkout ? (
-          <section className="card" aria-labelledby="checkout-heading">
-            <h2 id="checkout-heading">{t.pay.toProviderHeading}</h2>
-            <p className="muted">{t.pay.providerNote}</p>
-            <a href={result.checkout} className="btn btn-primary btn-block" data-checkout rel="noreferrer">
-              {t.pay.toProvider}
-            </a>
-          </section>
-        ) : result?.payment && !waitingForPayment ? (
-          <section className="card" aria-labelledby="pay-heading">
-            <h2 id="pay-heading">{t.pay.heading(birr(result.payment.amount))}</h2>
-            <p className="muted">{t.pay.testNote}</p>
-            <Form method="post" replace>
-              <input type="hidden" name="intent" value="testPay" />
-              <input type="hidden" name="paymentId" value={result.payment.paymentId} />
-              <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-                {t.pay.payNow}
-              </button>
-            </Form>
-          </section>
-        ) : waitingForPayment ? (
+        {/* Money this deal could not use (a second or wrong payment) is going back, even while the deal goes on. */}
+        {deal.moneyBack !== null && !ended ? (
           <div className="banner" role="status">
-            <span>
-              {t.pay.waiting} <Link to=".">{t.pay.checkAgain}</Link>
-            </span>
+            <span>{t.moneyBackBanner(birr(deal.moneyBack.amount), deal.moneyBack.returned)}</span>
           </div>
-        ) : (
-          <Form method="post" replace className="card">
-            <input type="hidden" name="intent" value="pay" />
-            <input type="hidden" name="idempotencyKey" value={keys.pay} />
-            <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-              {t.pay.pay(birr(q.buyerPays))}
-            </button>
-          </Form>
-        )
-      ) : null}
+        ) : null}
 
-      {deal.state === "ACTIVE" && inPerson && buyer ? (
-        <section className="card" aria-labelledby="code-heading">
-          <h2 id="code-heading">{t.code.heading}</h2>
-          <p className="banner warn" role="note">
-            {t.code.warn}
-          </p>
-          {result?.handoverCode ? (
-            <p className="handover-code">
-              {/* Read out digit by digit, not as one large number. */}
-              <span className="visually-hidden">{t.code.spoken(result.handoverCode.split("").join(" "))}</span>
-              <span aria-hidden="true" data-handover-code>
-                {result.handoverCode}
-              </span>
-            </p>
-          ) : result?.handoverCode === null ? (
-            <p className="muted">{t.code.answered}</p>
-          ) : null}
-          <p className="muted">{t.code.once}</p>
-          <Form method="post" replace>
-            <input type="hidden" name="intent" value="handoverCode" />
-            <input type="hidden" name="idempotencyKey" value={keys.handoverCode} />
-            {usesPin ? <ConfirmPin /> : null}
-            {/* Once a code is shown, asking again cancels it: a plain button, not the main action. */}
-            <button type="submit" className={result?.handoverCode ? "btn btn-block" : "btn btn-primary btn-block"} disabled={busy}>
-              {result?.handoverCode ? t.code.newCode : t.code.show}
-            </button>
-          </Form>
-        </section>
-      ) : null}
+        {result?.error ? (
+          <div className="banner danger" role="alert">
+            <span>{result.error}</span>
+          </div>
+        ) : null}
 
-      {deal.state === "ACTIVE" && inPerson && !buyer ? (
-        <Form method="post" replace className="card">
-          <h2>{t.enter.heading}</h2>
-          <p className="muted">{t.enter.text}</p>
-          <label className="field">
-            <span>{t.enter.label}</span>
-            <input
-              name="code"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9]{6}"
-              minLength={6}
-              maxLength={6}
-              required
-              className="input code-input"
-            />
-          </label>
-          <input type="hidden" name="intent" value="handover" />
-          <input type="hidden" name="idempotencyKey" value={keys.handover} />
-          <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-            {t.enter.submit}
-          </button>
-        </Form>
-      ) : null}
+        {deal.dispute !== null && (deal.state === "DISPUTED" || deal.dispute.state === "CLOSED") ? (
+          <DisputeCard deal={deal} keys={keys} busy={busy} now={now} usesPin={usesPin} />
+        ) : null}
 
-      {deal.state === "ACTIVE" && !inPerson && !buyer ? (
-        <Form method="post" replace className="card">
-          <input type="hidden" name="intent" value="deliver" />
-          <input type="hidden" name="idempotencyKey" value={keys.deliver} />
-          <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-            {t.delivered}
-          </button>
-        </Form>
-      ) : null}
-
-      {deal.state === "INSPECTING" && buyer ? (
-        <Form method="post" replace className="card">
-          <p>{t.acceptDelivery.text}</p>
-          <input type="hidden" name="intent" value="acceptDelivery" />
-          <input type="hidden" name="idempotencyKey" value={keys.acceptDelivery} />
-          {usesPin ? <ConfirmPin /> : null}
-          <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-            {t.acceptDelivery.button}
-          </button>
-        </Form>
-      ) : null}
-
-      <section className="card" aria-labelledby="terms-heading">
-        <h2 id="terms-heading">{t.terms.heading(deal.terms.version)}</h2>
-        <p>{plainWords(deal, lang)}</p>
-        <dl className="kv">
-          <div>
-            <dt>{t.terms.price}</dt>
-            <dd>{birr(q.price)}</dd>
-          </div>
-          <div>
-            <dt>{t.terms.fee}</dt>
-            <dd>{birr(q.fee)}</dd>
-          </div>
-          <div>
-            <dt>{t.terms.vat}</dt>
-            <dd>{birr(q.vat)}</dd>
-          </div>
-          <div className="total">
-            <dt>{t.terms.buyerPays}</dt>
-            <dd>{birr(q.buyerPays)}</dd>
-          </div>
-          <div className="total">
-            <dt>{t.terms.sellerReceives}</dt>
-            <dd>{birr(q.sellerReceives)}</dd>
-          </div>
-        </dl>
-        <h3 className="after-action">{t.terms.pointsHeading}</h3>
-        <ol>
-          {d.acceptancePoints.map((point, index) => (
-            <li key={index}>{point}</li>
-          ))}
-        </ol>
-        <dl className="kv">
-          <div>
-            <dt>{t.terms.condition}</dt>
-            <dd>{d.item.condition}</dd>
-          </div>
-          {d.item.included !== "" ? (
-            <div>
-              <dt>{t.terms.comesWith}</dt>
-              <dd>{d.item.included}</dd>
+        {/* The other side asked to cancel: a decision for this person, so it comes first. */}
+        {theyAsked ? (
+          <section className="card" aria-labelledby="cancel-asked-heading">
+            <h2 id="cancel-asked-heading">{t.cancelAsked.heading(other)}</h2>
+            <p>{t.cancelAsked.text(buyer, birr(q.buyerPays))}</p>
+            <div className="actions">
+              <Form method="post" replace>
+                <input type="hidden" name="intent" value="answerCancel" />
+                <input type="hidden" name="requestId" value={request.id} />
+                <input type="hidden" name="agree" value="yes" />
+                <input type="hidden" name="idempotencyKey" value={`${keys.answerCancel}-yes`} />
+                {usesPin ? <ConfirmPin /> : null}
+                <button type="submit" className="btn btn-block" disabled={busy}>
+                  {t.cancelAsked.agree}
+                </button>
+              </Form>
+              <Form method="post" replace>
+                <input type="hidden" name="intent" value="answerCancel" />
+                <input type="hidden" name="requestId" value={request.id} />
+                <input type="hidden" name="agree" value="no" />
+                <input type="hidden" name="idempotencyKey" value={`${keys.answerCancel}-no`} />
+                <button type="submit" className="btn btn-block" disabled={busy}>
+                  {t.cancelAsked.keep}
+                </button>
+              </Form>
             </div>
-          ) : null}
-          <div>
-            <dt>{t.terms.delivery}</dt>
-            <dd>{labelOf(all.terms.delivery, d.delivery.method)}</dd>
-          </div>
-          <div>
-            <dt>{t.terms.deliveredBy}</dt>
-            <dd>
-              <When at={d.delivery.deadline} />
-            </dd>
-          </div>
-          <div>
-            <dt>{t.terms.checkTime}</dt>
-            <dd>{t.terms.hours(d.inspectionHours)}</dd>
-          </div>
-          <div>
-            <dt>{t.terms.feeLabel}</dt>
-            <dd>{labelOf(all.terms.feePayer, d.feePayer)}</dd>
-          </div>
-          <div>
-            <dt>{t.terms.ifFails}</dt>
-            <dd>{labelOf(all.terms.returnRule, d.returnRule)}</dd>
-          </div>
-        </dl>
-      </section>
+          </section>
+        ) : null}
 
-      {deal.state === "PROPOSED" && !mine.accepted ? (
-        <section className="card" aria-labelledby="confirm-heading">
-          <h2 id="confirm-heading">{t.confirm.heading}</h2>
-          <p className="muted">{t.confirm.note}</p>
-          <ul className="points">
-            {Object.entries(KEY_POINTS_TEXT[lang]).map(([point, text]) => {
-              const done = mine.confirmed.includes(point);
-              return (
-                <li key={point} data-point={point} data-done={done}>
-                  <div className="title">{text.title}</div>
-                  <p className="detail">{text.detail}</p>
-                  {done ? (
-                    <span className="done">{t.confirm.done}</span>
-                  ) : (
-                    <Form method="post" replace preventScrollReset>
-                      <input type="hidden" name="intent" value="confirm" />
-                      <input type="hidden" name="point" value={point} />
-                      <input type="hidden" name="version" value={deal.terms.version} />
-                      <input type="hidden" name="idempotencyKey" value={`${keys.confirm}-${point}`} />
-                      <button type="submit" className="btn" disabled={busy}>
-                        {t.confirm.button}
-                      </button>
-                    </Form>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-          <Form method="post" replace>
-            <input type="hidden" name="intent" value="accept" />
-            <input type="hidden" name="version" value={deal.terms.version} />
-            <input type="hidden" name="idempotencyKey" value={keys.accept} />
-            <button type="submit" className="btn btn-primary btn-block" disabled={busy || deal.agreement.yourMissingPoints.length > 0}>
-              {t.confirm.accept}
+        {/* This side's own request, waiting: shown near the top so it is not missed. */}
+        {request !== null && !theyAsked ? (
+          <section className="card" aria-labelledby="cancel-mine-heading">
+            <h2 id="cancel-mine-heading">{t.cancelAsked.mineHeading}</h2>
+            <p className="muted">
+              <Fill text={t.cancelAsked.mineText(other)} at={request.askedAt} />
+            </p>
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="withdrawCancel" />
+              <input type="hidden" name="requestId" value={request.id} />
+              <input type="hidden" name="idempotencyKey" value={keys.withdrawCancel} />
+              <button type="submit" className="btn btn-block" disabled={busy}>
+                {t.cancelAsked.withdraw}
+              </button>
+            </Form>
+          </section>
+        ) : null}
+
+        {/* The one main action for this side, at this stage. */}
+        {deal.state === "AGREED" && buyer ? (
+          result?.checkout ? (
+            <section className="card" aria-labelledby="checkout-heading">
+              <h2 id="checkout-heading">{t.pay.toProviderHeading}</h2>
+              <p className="muted">{t.pay.providerNote}</p>
+              <a href={result.checkout} className="btn btn-primary btn-block" data-checkout rel="noreferrer">
+                {t.pay.toProvider}
+              </a>
+            </section>
+          ) : result?.payment && !waitingForPayment ? (
+            <section className="card" aria-labelledby="pay-heading">
+              <h2 id="pay-heading">{t.pay.heading(birr(result.payment.amount))}</h2>
+              <p className="muted">{t.pay.testNote}</p>
+              <Form method="post" replace>
+                <input type="hidden" name="intent" value="testPay" />
+                <input type="hidden" name="paymentId" value={result.payment.paymentId} />
+                <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+                  {t.pay.payNow}
+                </button>
+              </Form>
+            </section>
+          ) : waitingForPayment ? (
+            <div className="banner" role="status">
+              <span>
+                {t.pay.waiting} <Link to=".">{t.pay.checkAgain}</Link>
+              </span>
+            </div>
+          ) : (
+            <Form method="post" replace className="card">
+              <input type="hidden" name="intent" value="pay" />
+              <input type="hidden" name="idempotencyKey" value={keys.pay} />
+              <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+                {t.pay.pay(birr(q.buyerPays))}
+              </button>
+            </Form>
+          )
+        ) : null}
+
+        {deal.state === "ACTIVE" && inPerson && buyer ? (
+          <section className="card" aria-labelledby="code-heading">
+            <h2 id="code-heading">{t.code.heading}</h2>
+            <p className="banner warn" role="note">
+              {t.code.warn}
+            </p>
+            {result?.handoverCode ? (
+              <p className="handover-code">
+                {/* Read out digit by digit, not as one large number. */}
+                <span className="visually-hidden">{t.code.spoken(result.handoverCode.split("").join(" "))}</span>
+                <span aria-hidden="true" data-handover-code>
+                  {result.handoverCode}
+                </span>
+              </p>
+            ) : result?.handoverCode === null ? (
+              <p className="muted">{t.code.answered}</p>
+            ) : null}
+            <p className="muted">{t.code.once}</p>
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="handoverCode" />
+              <input type="hidden" name="idempotencyKey" value={keys.handoverCode} />
+              {usesPin ? <ConfirmPin /> : null}
+              {/* Once a code is shown, asking again cancels it: a plain button, not the main action. */}
+              <button type="submit" className={result?.handoverCode ? "btn btn-block" : "btn btn-primary btn-block"} disabled={busy}>
+                {result?.handoverCode ? t.code.newCode : t.code.show}
+              </button>
+            </Form>
+          </section>
+        ) : null}
+
+        {deal.state === "ACTIVE" && inPerson && !buyer ? (
+          <Form method="post" replace className="card">
+            <h2>{t.enter.heading}</h2>
+            <p className="muted">{t.enter.text}</p>
+            <label className="field">
+              <span>{t.enter.label}</span>
+              <input
+                name="code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                pattern="[0-9]{6}"
+                minLength={6}
+                maxLength={6}
+                required
+                className="input code-input"
+              />
+            </label>
+            <input type="hidden" name="intent" value="handover" />
+            <input type="hidden" name="idempotencyKey" value={keys.handover} />
+            <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+              {t.enter.submit}
             </button>
           </Form>
-        </section>
-      ) : null}
+        ) : null}
 
-      {/* A deal that ended without going through: the steps would only mislead. */}
-      {/* While the money is frozen the steps stand still; once settled, the deal says where it ended. */}
-      {ended || deal.state === "DISPUTED" ? null : (
-        <section className="card" aria-labelledby="progress-heading">
-          <h2 id="progress-heading">{t.progress}</h2>
-          <ol className="timeline">
-            {steps(lang).map((step) => (
-              <li key={step.state} data-step={stepOf(deal.state, step.state)}>
-                {step.label}
-              </li>
+        {deal.state === "ACTIVE" && !inPerson && !buyer ? (
+          <Form method="post" replace className="card">
+            <input type="hidden" name="intent" value="deliver" />
+            <input type="hidden" name="idempotencyKey" value={keys.deliver} />
+            <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+              {t.delivered}
+            </button>
+          </Form>
+        ) : null}
+
+        {deal.state === "INSPECTING" && buyer ? (
+          <Form method="post" replace className="card">
+            <p>{t.acceptDelivery.text}</p>
+            <input type="hidden" name="intent" value="acceptDelivery" />
+            <input type="hidden" name="idempotencyKey" value={keys.acceptDelivery} />
+            {usesPin ? <ConfirmPin /> : null}
+            <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
+              {t.acceptDelivery.button}
+            </button>
+          </Form>
+        ) : null}
+
+        <section className="card" aria-labelledby="terms-heading">
+          <h2 id="terms-heading">{t.terms.heading(deal.terms.version)}</h2>
+          <p>{plainWords(deal, lang)}</p>
+          <dl className="kv">
+            <div>
+              <dt>{t.terms.price}</dt>
+              <dd>{birr(q.price)}</dd>
+            </div>
+            <div>
+              <dt>{t.terms.fee}</dt>
+              <dd>{birr(q.fee)}</dd>
+            </div>
+            <div>
+              <dt>{t.terms.vat}</dt>
+              <dd>{birr(q.vat)}</dd>
+            </div>
+            <div className="total">
+              <dt>{t.terms.buyerPays}</dt>
+              <dd>{birr(q.buyerPays)}</dd>
+            </div>
+            <div className="total">
+              <dt>{t.terms.sellerReceives}</dt>
+              <dd>{birr(q.sellerReceives)}</dd>
+            </div>
+          </dl>
+          <h3 className="after-action">{t.terms.pointsHeading}</h3>
+          <ol>
+            {d.acceptancePoints.map((point, index) => (
+              <li key={index}>{point}</li>
             ))}
           </ol>
+          <dl className="kv">
+            <div>
+              <dt>{t.terms.condition}</dt>
+              <dd>{d.item.condition}</dd>
+            </div>
+            {d.item.included !== "" ? (
+              <div>
+                <dt>{t.terms.comesWith}</dt>
+                <dd>{d.item.included}</dd>
+              </div>
+            ) : null}
+            <div>
+              <dt>{t.terms.delivery}</dt>
+              <dd>{labelOf(all.terms.delivery, d.delivery.method)}</dd>
+            </div>
+            <div>
+              <dt>{t.terms.deliveredBy}</dt>
+              <dd>
+                <When at={d.delivery.deadline} />
+              </dd>
+            </div>
+            <div>
+              <dt>{t.terms.checkTime}</dt>
+              <dd>{t.terms.hours(d.inspectionHours)}</dd>
+            </div>
+            <div>
+              <dt>{t.terms.feeLabel}</dt>
+              <dd>{labelOf(all.terms.feePayer, d.feePayer)}</dd>
+            </div>
+            <div>
+              <dt>{t.terms.ifFails}</dt>
+              <dd>{labelOf(all.terms.returnRule, d.returnRule)}</dd>
+            </div>
+          </dl>
         </section>
-      )}
 
-      {/* Reporting a problem freezes the money: never the main action, and it says so first. */}
-      {canReport(deal, now) ? <ReportProblem deal={deal} keyValue={keys.openDispute} busy={busy} /> : null}
+        {deal.state === "PROPOSED" && !mine.accepted ? (
+          <section className="card" aria-labelledby="confirm-heading">
+            <h2 id="confirm-heading">{t.confirm.heading}</h2>
+            <p className="muted">{t.confirm.note}</p>
+            <ul className="points">
+              {Object.entries(KEY_POINTS_TEXT[lang]).map(([point, text]) => {
+                const done = mine.confirmed.includes(point);
+                return (
+                  <li key={point} data-point={point} data-done={done}>
+                    <div className="title">{text.title}</div>
+                    <p className="detail">{text.detail}</p>
+                    {done ? (
+                      <span className="done">{t.confirm.done}</span>
+                    ) : (
+                      <Form method="post" replace preventScrollReset>
+                        <input type="hidden" name="intent" value="confirm" />
+                        <input type="hidden" name="point" value={point} />
+                        <input type="hidden" name="version" value={deal.terms.version} />
+                        <input type="hidden" name="idempotencyKey" value={`${keys.confirm}-${point}`} />
+                        <button type="submit" className="btn" disabled={busy}>
+                          {t.confirm.button}
+                        </button>
+                      </Form>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="accept" />
+              <input type="hidden" name="version" value={deal.terms.version} />
+              <input type="hidden" name="idempotencyKey" value={keys.accept} />
+              <button type="submit" className="btn btn-primary btn-block" disabled={busy || deal.agreement.yourMissingPoints.length > 0}>
+                {t.confirm.accept}
+              </button>
+            </Form>
+          </section>
+        ) : null}
 
-      {/* Cancelling is never the main action: folded away until asked for. */}
-      {deal.state === "PROPOSED" || deal.state === "AGREED" ? (
-        <details className="card fold">
-          <summary>{t.cancel.summary}</summary>
-          <p>
-            {t.cancel.text}
-            {deal.state === "AGREED" && buyer ? t.cancel.startedPaying : ""}
-          </p>
-          <Form method="post" replace>
-            <input type="hidden" name="intent" value="cancel" />
-            <input type="hidden" name="idempotencyKey" value={keys.cancel} />
-            <button type="submit" className="btn btn-block" disabled={busy}>
-              {t.cancel.yes}
-            </button>
-          </Form>
-        </details>
-      ) : null}
+        {/* A deal that ended without going through: the steps would only mislead. */}
+        {/* While the money is frozen the steps stand still; once settled, the deal says where it ended. */}
+        {ended || deal.state === "DISPUTED" ? null : (
+          <section className="card" aria-labelledby="progress-heading">
+            <h2 id="progress-heading">{t.progress}</h2>
+            <ol className="timeline">
+              {steps(lang).map((step) => (
+                <li key={step.state} data-step={stepOf(deal.state, step.state)}>
+                  {step.label}
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
 
-      {deal.state === "ACTIVE" && request === null ? (
-        <details className="card fold">
-          <summary>{t.askCancel.summary}</summary>
-          <p>{t.askCancel.text(other, birr(q.buyerPays))}</p>
-          <Form method="post" replace>
-            <input type="hidden" name="intent" value="askCancel" />
-            <input type="hidden" name="idempotencyKey" value={keys.askCancel} />
-            {usesPin ? <ConfirmPin /> : null}
-            <button type="submit" className="btn btn-block" disabled={busy}>
-              {t.askCancel.button(other)}
-            </button>
-          </Form>
-        </details>
-      ) : null}
+        {/* Reporting a problem freezes the money: never the main action, and it says so first. */}
+        {canReport(deal, now) ? <ReportProblem deal={deal} keyValue={keys.openDispute} busy={busy} /> : null}
+
+        {/* Cancelling is never the main action: folded away until asked for. */}
+        {deal.state === "PROPOSED" || deal.state === "AGREED" ? (
+          <details className="card fold">
+            <summary>{t.cancel.summary}</summary>
+            <p>
+              {t.cancel.text}
+              {deal.state === "AGREED" && buyer ? t.cancel.startedPaying : ""}
+            </p>
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="cancel" />
+              <input type="hidden" name="idempotencyKey" value={keys.cancel} />
+              <button type="submit" className="btn btn-block" disabled={busy}>
+                {t.cancel.yes}
+              </button>
+            </Form>
+          </details>
+        ) : null}
+
+        {deal.state === "ACTIVE" && request === null ? (
+          <details className="card fold">
+            <summary>{t.askCancel.summary}</summary>
+            <p>{t.askCancel.text(other, birr(q.buyerPays))}</p>
+            <Form method="post" replace>
+              <input type="hidden" name="intent" value="askCancel" />
+              <input type="hidden" name="idempotencyKey" value={keys.askCancel} />
+              {usesPin ? <ConfirmPin /> : null}
+              <button type="submit" className="btn btn-block" disabled={busy}>
+                {t.askCancel.button(other)}
+              </button>
+            </Form>
+          </details>
+        ) : null}
+      </fieldset>
     </main>
   );
 }

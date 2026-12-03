@@ -264,6 +264,22 @@ export function disableLink(
 }
 
 /** An organisation's links, newest first, for any member. */
+/**
+ * How many of an organisation's links take deals now: the ones its links page shows as on. Not switched off, not past
+ * their end, not full, and not paused by a fee change that would pay the organisation less than it accepted.
+ */
+export async function linksOn(tx: Queryable, ctx: LinkContext, organisationId: string): Promise<number> {
+  const found = await tx.query(
+    `SELECT ${LINK_COLUMNS} FROM app.payment_links l JOIN app.payment_link_versions v ON v.link_id = l.id AND v.version = l.version
+      WHERE l.organisation_id = $1 AND l.disabled_at IS NULL`,
+    [organisationId],
+  );
+  const now = ctx.now();
+  return (found.rows as LinkRow[])
+    .map((row) => linkView(ctx, row))
+    .filter((link) => (link.endsAt === null || link.endsAt > now) && (link.maxDeals === null || link.placesTaken < link.maxDeals) && !link.paused).length;
+}
+
 export async function listLinks(ctx: LinkContext, member: Member, organisationId: string): Promise<Result<{ readonly links: readonly LinkView[] }, LinkError>> {
   if (!UUID.test(organisationId)) return err({ code: "NOT_FOUND" });
   return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<{ readonly links: readonly LinkView[] }, LinkError>> => {

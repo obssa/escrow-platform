@@ -200,6 +200,26 @@ describe("an organisation's statement", () => {
     await expect(db.owner.query("DELETE FROM app.organisation_exports WHERE organisation_id = $1", [shop.id])).rejects.toThrow();
   });
 
+  it("refuses a file with more rows than one export takes, and records nothing", async () => {
+    const shop = await business("Large Shop PLC");
+    await buy(shop.code);
+    await buy(shop.code);
+    const limits = STATEMENT_LIMITS as { rows: number };
+    const rows = limits.rows;
+    limits.rows = 1;
+    try {
+      expect(failure(await exportStatement(context(), { userId: shop.owner }, shop.id, { idempotencyKey: key(), kind: "deals", ...everything() }))).toEqual({
+        code: "STATEMENT_TOO_LARGE",
+      });
+      expect(
+        value(await exportStatement(context(), { userId: shop.owner }, shop.id, { idempotencyKey: key(), kind: "movements", ...everything() })).rows,
+      ).toEqual([]);
+    } finally {
+      limits.rows = rows;
+    }
+    expect(value(await listExports(context(), { userId: shop.owner }, shop.id)).map((record) => record.kind)).toEqual(["movements"]);
+  });
+
   it("is for owners, admins and finance; a viewer is refused, anyone else learns nothing", async () => {
     const shop = await business("Private Shop PLC");
     await buy(shop.code);
