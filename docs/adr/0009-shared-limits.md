@@ -1,0 +1,68 @@
+# ADR 0009: Limits shared by every process of the service (R6)
+
+Date: 6 Dec 2026 · Status: accepted
+
+Until now each process of the API kept its own counts of requests (`accounts/address-limits.ts`): two processes
+allowed twice the limit, and a restart forgot every count. R6 runs the service as several processes (docs/02,
+section 9), so the limits that guard sign-in, the Mini App and API keys must be counted once for all of them. The
+OWASP API Security checklist (docs/money-review.md, API2 and API4) left this, and unknown keys per address, for R6.
+
+## 1. Where the counts are kept
+
+In PostgreSQL, in an unlogged table `app.rate_counts` (migration 0067): one row per limit, partition and window,
+with its count of requests.
+
+| Option                    | For                                                              | Against                                                                     |
+| ------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| PostgreSQL (chosen)       | Already there, already backed up and watched; nothing new to run | One more small write per limited request                                    |
+| Valkey (or another cache) | Built for counters; fast                                         | A new service to run, secure, watch and keep available, before it is needed |
+| Per process (as before)   | No extra work per request                                        | N processes allow N times the limit; a restart forgets everything           |
+
+Unlogged: the counts are not written to the write-ahead log, so they cost little and are not copied to replicas. A
+crash of the database forgets them, which lets at most one window's worth through again; nothing in them is a record
+of anything. When the load test (R6) shows the writes matter, the same interface (`RateLimiter`) can be backed by
+Valkey without touching the routes.
+
+## 2. How a request is counted
+
+- **A sliding window**: the count in this window plus the last window's, weighted by how much of it still overlaps
+  (the window of a minute, 15 seconds in, counts three quarters of the last minute). It smooths the edge where a fixed
+  window would allow twice the limit across the turn.
+- **Counted only while it fits**: one upsert that adds one only if the total stays within the limit, so two processes
+  at the same moment cannot both pass the last place. A request refused is not counted: a client that keeps trying
+  while refused is not kept out for longer.
+- **Partitions**: an address (an IPv6 address by its /64, as before) or an API key's id.
+- **Forgotten**: counts older than two of the longest window are deleted in the worker's polling rounds.
+- **Tests and a single process** use the same interface counted in memory (`memoryLimiter`); the service uses the
+  database (`databaseLimiter`).
+
+| Limit         | Partition | Quota                    | Window     |
+| ------------- | --------- | ------------------------ | ---------- |
+| `code`        | Address   | Sign-in codes asked for  | An hour    |
+| `try`         | Address   | Codes, PINs, devices     | 10 minutes |
+| `options`     | Address   | Challenges and pages     | 10 minutes |
+| `mini_app`    | Address   | 60 Mini App requests     | A minute   |
+| `api_key`     | Key       | 600 requests             | A minute   |
+| `unknown_key` | Address   | 20 keys that are not one | 10 minutes |
+
+**Unknown keys**: after twenty keys that are not keys from one address in ten minutes, no key from that address is
+looked at, a real one included, until the window has moved on. Guessing is slowed whatever it finds. The limits per
+phone number (codes and tries for one number) stay as they are: they are kept in the database already.
+
+## 3. What a client is told
+
+The fields of draft-ietf-httpapi-ratelimit-headers-12 (an Internet-Draft, not yet a standard; the names may change
+before it is one):
+
+- `RateLimit-Policy: "api_key";q=600;w=60`: the limit, its quota and window in seconds.
+- `RateLimit: "api_key";a=599;w=42`: how many are still allowed, and the seconds until the window turns over.
+- `Retry-After: 42` with a 429, which the draft says takes precedence.
+
+When a request met more than one limit, the one closest to refusing it is told. A limit only looked at (unknown keys,
+before a key is looked up) is told only when it refuses.
+
+## 4. Known, for later
+
+- The draft may change its field names before it is published; the SDK does not read them yet.
+- An address behind a shared NAT (a mobile carrier) shares its limits with everyone behind it, as before. The load
+  test and the first weeks of live traffic decide whether the quotas need changing.

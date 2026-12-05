@@ -16,7 +16,6 @@ import {
   stepUp,
   verifyCode,
 } from "../accounts/account-flow.js";
-import { ADDRESS_LIMITS, withinLimit } from "../accounts/address-limits.js";
 import { plainAddress } from "../accounts/addresses.js";
 import { addPasskey, listPasskeys, passkeyRegistrationOptions, passkeySignInOptions, removePasskey, signInWithPasskey } from "../accounts/passkey-flow.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
@@ -60,9 +59,10 @@ import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../orga
 import { getDelivery, listDeliveries, resendDelivery } from "../organisations/webhook-delivery.js";
 import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret, type WebhookContext } from "../organisations/webhooks.js";
 import type { Answer, Json } from "../platform/idempotency.js";
+import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
-import { MINI_APP_LIMITS, miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
+import { miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
 import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
@@ -120,7 +120,10 @@ type Access =
   | "provider";
 
 /** Everything a request may need: the deal and money code's context, and the accounts'. */
-export type ServerContext = ReleaseContext & AccountContext & Pick<WebhookContext, "webhooks"> & Pick<TelegramContext, "telegram">;
+export type ServerContext = ReleaseContext &
+  AccountContext &
+  Pick<WebhookContext, "webhooks"> &
+  Pick<TelegramContext, "telegram"> & { readonly limiter: RateLimiter };
 
 export interface Call {
   readonly ctx: ServerContext;
@@ -141,6 +144,8 @@ export interface Call {
    * count all its users as one.
    */
   readonly address: string | null;
+  /** Counts this request against a limit for a partition (an address, a key), refusing it when over (R6). */
+  readonly limit: (limit: Limit, partition: string) => Promise<void>;
 }
 
 export interface RouteResponse {
@@ -939,7 +944,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: miniAppBody,
     handle: async (call) => {
-      miniAppFrom(call);
+      await miniAppFrom(call);
       return plain((await miniAppDeals(call.ctx, (call.body as z.infer<typeof miniAppBody>).initData)) as unknown as Result<Json, Failure>);
     },
   },
@@ -950,7 +955,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: miniAppBody,
     handle: async (call) => {
-      miniAppFrom(call);
+      await miniAppFrom(call);
       return plain((await miniAppDeal(call.ctx, (call.body as z.infer<typeof miniAppBody>).initData, id(call))) as unknown as Result<Json, Failure>);
     },
   },
@@ -974,7 +979,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: phoneBody,
     handle: async (call) => {
-      if (call.address !== null && !withinLimit("code", call.address, ADDRESS_LIMITS.codesPerHour, HOUR_MS)) throw new Refusal("TOO_MANY_REQUESTS");
+      if (call.address !== null) await call.limit(LIMITS.codes, call.address);
       return plain(await sendCode(call.ctx, { phone: (call.body as z.infer<typeof phoneBody>).phone }), 202);
     },
   },
@@ -985,7 +990,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: codeBody,
     handle: async (call) => {
-      tryFrom(call);
+      await tryFrom(call);
       return plain(await verifyCode(call.ctx, { challengeId: id(call), code: (call.body as z.infer<typeof codeBody>).code }));
     },
   },
@@ -996,7 +1001,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: proofPinBody,
     handle: async (call) => {
-      tryFrom(call);
+      await tryFrom(call);
       return plain(await signInWithProof(call.ctx, call.body as z.infer<typeof proofPinBody>));
     },
   },
@@ -1007,7 +1012,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: devicePinBody,
     handle: async (call) => {
-      tryFrom(call);
+      await tryFrom(call);
       return plain(await signInOnDevice(call.ctx, call.body as z.infer<typeof devicePinBody>));
     },
   },
@@ -1054,8 +1059,7 @@ export const routes: readonly Route[] = [
     summary: "A challenge to sign in with a passkey, for any passkey of this site.",
     access: "public",
     handle: async (call) => {
-      if (call.address !== null && !withinLimit("options", call.address, ADDRESS_LIMITS.triesPerTenMinutes * 2, 10 * 60_000))
-        throw new Refusal("TOO_MANY_REQUESTS");
+      if (call.address !== null) await call.limit(LIMITS.options, call.address);
       return { status: 200, body: (await passkeySignInOptions(call.ctx)) as unknown as Json };
     },
   },
@@ -1066,7 +1070,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: passkeySignInBody,
     handle: async (call) => {
-      tryFrom(call);
+      await tryFrom(call);
       const body = call.body as z.infer<typeof passkeySignInBody>;
       return plain(
         await signInWithPasskey(call.ctx, {
@@ -1118,7 +1122,7 @@ export const routes: readonly Route[] = [
     handle: async (call) => {
       // Opening the page is not a try at signing in: it counts with challenges, so link previews and page loads never
       // lock staff out of signing in (review of #74). Guessing an invitation is hopeless: 32 random bytes.
-      optionsFrom(call);
+      await optionsFrom(call);
       return plain((await enrolOptions(call.ctx, call.body as z.infer<typeof staffInviteBody>)) as unknown as Result<Json, Failure>);
     },
   },
@@ -1129,7 +1133,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: staffEnrolBody,
     handle: async (call) => {
-      tryFrom(call);
+      await tryFrom(call);
       const body = call.body as z.infer<typeof staffEnrolBody>;
       return plain(
         await enrol(call.ctx, {
@@ -1148,7 +1152,7 @@ export const routes: readonly Route[] = [
     summary: "A challenge for a staff member to sign in with their passkey.",
     access: "public",
     handle: async (call) => {
-      optionsFrom(call);
+      await optionsFrom(call);
       return { status: 200, body: (await staffSignInOptions(call.ctx)) as unknown as Json };
     },
   },
@@ -1159,7 +1163,7 @@ export const routes: readonly Route[] = [
     access: "public",
     body: passkeyBody,
     handle: async (call) => {
-      tryFrom(call);
+      await tryFrom(call);
       const body = call.body as z.infer<typeof passkeyBody>;
       return plain(await staffSignIn(call.ctx, { challengeId: body.challengeId, response: body.response as unknown as AuthenticationResponseJSON }));
     },
@@ -1171,7 +1175,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "staff.self",
     handle: async (call) => {
-      optionsFrom(call);
+      await optionsFrom(call);
       return { status: 200, body: (await staffStepUpOptions(call.ctx, call.staff.staffId)) as unknown as Json };
     },
   },
@@ -1183,7 +1187,7 @@ export const routes: readonly Route[] = [
     permission: "staff.self",
     body: passkeyBody,
     handle: async (call) => {
-      tryFrom(call);
+      await tryFrom(call);
       if (call.staff.session === undefined) throw new Refusal("NO_SESSION");
       const body = call.body as z.infer<typeof passkeyBody>;
       return plain(
@@ -1555,8 +1559,6 @@ function parseQuery(route: Route, given: unknown): unknown {
 
 const NOBODY: Actor = { userId: "" };
 
-const HOUR_MS = 3_600_000;
-
 /**
  * The caller's address, for the limits on signing in. By default the socket's, or behind a proxy named in TRUST_PROXY
  * the one it forwards. The web app proves itself with the shared API_CLIENT_SECRET and names the person's address in
@@ -1627,19 +1629,18 @@ function backOfficeOnly(route: Route, mode: string, clients: Clients, headers: R
 }
 
 /** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */
-function tryFrom(call: Call): void {
-  if (call.address !== null && !withinLimit("try", call.address, ADDRESS_LIMITS.triesPerTenMinutes, 10 * 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
+async function tryFrom(call: Call): Promise<void> {
+  if (call.address !== null) await call.limit(LIMITS.tries, call.address);
 }
 
 /** The Mini App's routes are open to anyone and check a signature each time: limited by address (review of #154). */
-function miniAppFrom(call: Call): void {
-  if (call.address !== null && !withinLimit("mini_app", call.address, MINI_APP_LIMITS.perMinute, 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
+async function miniAppFrom(call: Call): Promise<void> {
+  if (call.address !== null) await call.limit(LIMITS.miniApp, call.address);
 }
 
 /** Counts a challenge or a page asked for, apart from tries, with twice their allowance. */
-function optionsFrom(call: Call): void {
-  if (call.address !== null && !withinLimit("options", call.address, ADDRESS_LIMITS.triesPerTenMinutes * 2, 10 * 60_000))
-    throw new Refusal("TOO_MANY_REQUESTS");
+async function optionsFrom(call: Call): Promise<void> {
+  if (call.address !== null) await call.limit(LIMITS.options, call.address);
 }
 
 /** The session of a person signed in for real. The test-mode header has none, so session routes refuse it. */
@@ -1654,11 +1655,24 @@ const NO_STAFF: Staff = { staffId: "", role: "support" };
  * with the scope it needs, for the key's own organisation, and while its maker still may. It acts as its maker for
  * the organisation; an organisation in the header must be the key's own. Limited per key.
  */
-async function keyActor(route: Route, ctx: ServerContext, request: FastifyRequest, headers: RequestHeaders, presented: string): Promise<Actor> {
+async function keyActor(
+  route: Route,
+  ctx: ServerContext,
+  request: FastifyRequest,
+  headers: RequestHeaders,
+  presented: string,
+  address: string | null,
+): Promise<Actor> {
   if (route.access !== "user" || route.apiKey === undefined) throw new Refusal("NOT_FOR_API_KEYS");
+  // An address that has shown too many keys that are not keys has no key looked at for a while, a real one included:
+  // guessing is slowed whatever it finds (R6).
+  if (address !== null) await checkLimit(ctx, request, LIMITS.unknownKeys, address, false);
   const key = await keyCaller(ctx, presented);
-  if (key === null) throw new Refusal("UNAUTHENTICATED");
-  if (!withinLimit("api_key", key.keyId, KEY_LIMITS.perMinute, 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
+  if (key === null) {
+    if (address !== null) await checkLimit(ctx, request, LIMITS.unknownKeys, address);
+    throw new Refusal("UNAUTHENTICATED");
+  }
+  await checkLimit(ctx, request, LIMITS.apiKey, key.keyId);
   if (!key.scopes.includes(route.apiKey)) throw new Refusal("FORBIDDEN");
   const named = headers["x-escrow-organisation"];
   if (named !== undefined && named !== key.organisationId) throw new Refusal("FORBIDDEN");
@@ -1685,8 +1699,9 @@ async function callFor(
   backOfficeOnly(route, ctx.mode, clients, headers, report);
   let actor = NOBODY;
   let staff = NO_STAFF;
+  const address = callerAddress(request, headers, clients, isForStaff(route), report);
   const presented = /^Bearer (esk_\S+)$/.exec(headers["authorization"] ?? "")?.[1];
-  if (presented !== undefined) actor = await keyActor(route, ctx, request, headers, presented);
+  if (presented !== undefined) actor = await keyActor(route, ctx, request, headers, presented, address);
   else if (route.access === "user") {
     const found = await auth.user(headers);
     if (found === null) throw new Refusal("UNAUTHENTICATED");
@@ -1739,8 +1754,22 @@ async function callFor(
     idempotencyKey,
     actor,
     staff,
-    address: callerAddress(request, headers, clients, isForStaff(route), report),
+    address,
+    limit: (limit, partition) => checkLimit(ctx, request, limit, partition),
   };
+}
+
+/** Where each request stands against the limits it met: the tightest is told in its answer's headers. */
+const verdicts = new WeakMap<FastifyRequest, Verdict>();
+
+/** Counts a request against a limit (or only looks), keeps where it stands for the answer, and refuses it when over. */
+async function checkLimit(ctx: ServerContext, request: FastifyRequest, limit: Limit, partition: string, count = true): Promise<void> {
+  const verdict = await ctx.limiter(limit, partition, ctx.now(), count);
+  const before = verdicts.get(request);
+  // Only looking, and allowed: nothing was counted, so it is not what the answer tells.
+  if (!count && verdict.allowed) return;
+  if (before === undefined || (before.allowed && (!verdict.allowed || verdict.available < before.available))) verdicts.set(request, verdict);
+  if (!verdict.allowed) throw new Refusal("TOO_MANY_REQUESTS");
 }
 
 /* ---- The API description ---- */
@@ -1904,6 +1933,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     reply.header("Cache-Control", "no-store");
     reply.header("Referrer-Policy", "no-referrer");
     reply.header("X-Request-Id", request.id);
+    const verdict = verdicts.get(request);
+    if (verdict !== undefined) for (const [name, value] of Object.entries(rateLimitHeaders(verdict))) reply.header(name, value);
   });
 
   app.setNotFoundHandler((_request, reply) => refuse(reply, { code: "NOT_FOUND" }));

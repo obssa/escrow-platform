@@ -11,6 +11,7 @@ import { type PassOptions, processInbox, processOutbox } from "../deals/worker.j
 import { deliverWebhooks, forgetOldExcerpts } from "../organisations/webhook-delivery.js";
 import type { WebhookContext } from "../organisations/webhooks.js";
 import { type AuditHead, type AuditWatch, newAuditWatch, watchAudit } from "../platform/audit.js";
+import { forgetRateCounts } from "../platform/rate-limits.js";
 import { forgetOldStaffChallenges } from "../staff/staff-flow.js";
 import { lapseOldChanges } from "../staff/team-flow.js";
 import { forgetTelegram, sendTelegram, type TelegramContext } from "../telegram/telegram.js";
@@ -95,6 +96,8 @@ export async function round(
             await forgetOldChallenges(ctx, 1_000),
             await forgetOldStaffChallenges(ctx, 1_000),
             await lapseOldChanges(ctx, 1_000),
+            // Counts of the shared limits too old to matter (R6).
+            await forgetRateCounts(ctx.pool, ctx.now()),
             ...("webhooks" in ctx ? [await forgetOldExcerpts(ctx as ReleaseContext & Pick<WebhookContext, "webhooks">, 1_000)] : []),
           ]
         : undefined,

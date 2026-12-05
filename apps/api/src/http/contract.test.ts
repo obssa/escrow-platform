@@ -2,6 +2,7 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createKit } from "../../test/kit.js";
+import { resetAddressLimits } from "../accounts/address-limits.js";
 import { allMigrations } from "../platform/migrations.js";
 import { testAuthenticator } from "./auth.js";
 import { buildServer, openApi, type Route, routes } from "./server.js";
@@ -98,6 +99,8 @@ describe("the API's contract with an organisation's key", () => {
     const reading = await organisationWithKey(["deals.read"]);
     const hooks = await organisationWithKey(["webhooks.manage"]);
     for (const route of keyRoutes) {
+      // Every route from one address: more keys that are not keys than an address may show (R6), so counted afresh.
+      resetAddressLimits();
       const name = `${route.method} ${route.path}`;
       expectProblem(`${name} (no such key)`, await call(route, reading.org, `Bearer esk_test_${"A".repeat(43)}`), 401, "UNAUTHENTICATED");
       const lacking = route.apiKey === "deals.read" ? hooks : reading;
