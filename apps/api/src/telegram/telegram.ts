@@ -21,6 +21,8 @@ export interface TelegramSettings {
   readonly botToken: string | null;
   readonly webhookSecret: string | null;
   readonly botUsername: string | null;
+  /** The web app's origin (PASSKEY_ORIGIN), for the button that opens a deal. Over http (local), no button is sent. */
+  readonly webOrigin: string;
   /** The Bot API (platform/telegram-client.ts); in tests, a recorder. */
   readonly call: TelegramCall;
 }
@@ -49,6 +51,25 @@ export const BOT_TEXT = {
     'እንኳን ደህና መጡ። ለማገናኘት በድረ ገጹ ላይ በመለያዎ ገጽ "ቴሌግራምን አገናኝ" ይጫኑ።\n\nWelcome. To link your account, choose "Link Telegram" on your account page in the web app.',
   help: "ይህ ቦት ስለ ስምምነቶችዎ ይነግርዎታል። ገንዘብ የሚያንቀሳቅስ ማንኛውም ነገር በድረ ገጹ ላይ ይደረጋል። ለማቆም /stop ይጻፉ።\n\nThis bot tells you about your deals. Anything that moves money is done in the web app. Send /stop to stop.",
 } as const;
+
+/** What the bot says when a person's deal moves (migration 0066 queues the kind; the words are written here). */
+export const DEAL_TEXT: Readonly<Record<string, string>> = Object.fromEntries(
+  Object.entries({
+    proposed: ["አዲስ ስምምነት ቀርቦልዎታል። ውሎቹን አንብበው ይቀበሉ ወይም ለውጥ ይጠይቁ።", "A deal was proposed to you. Read the terms, then accept or ask for a change."],
+    changed: ["የስምምነቱ ውሎች ተቀይረዋል። አዲሱን ስሪት ያንብቡ።", "The terms of a deal changed. Read the new version."],
+    agreed: ["ሁለታችሁም ተስማምታችኋል። ቀጥሎ ገዢው ይከፍላል።", "You both agreed. Next, the buyer pays."],
+    funded: ["ገዢው ከፍሏል፤ ገንዘቡ በእኛ ተይዟል። ሻጩ አሁን ማቅረብ ይችላል።", "The buyer paid and the money is held. The seller can now deliver."],
+    delivered: ["እቃው እንደደረሰ ተመዝግቧል። ገዢው ይፈትሻል።", "The item is marked as delivered. The buyer checks it."],
+    disputed: ["በስምምነቱ ላይ ቅሬታ ቀርቧል። ገንዘቡ ውሳኔ እስኪሰጥ ይቆያል።", "A dispute was opened on a deal. The money stays held until it is decided."],
+    decided: ["በቅሬታው ላይ ውሳኔ ተሰጥቷል።", "The dispute on a deal was decided."],
+    released: ["ገዢው ተቀብሏል፤ ገንዘቡ ለሻጩ ይላካል።", "The buyer accepted. The money goes to the seller."],
+    cancelled: ["ስምምነቱ ተሰርዟል።", "A deal was cancelled."],
+    expired: ["ስምምነቱ ጊዜው አልፏል።", "A deal ran out of time."],
+    payout_paid: ["ገንዘቡ ተልኮልዎታል።", "The money for a deal was sent to you."],
+    refund_paid: ["ገንዘብዎ ተመልሷል።", "Your money for a deal was sent back to you."],
+  }).map(([kind, [amharic, english]]) => [kind, `${amharic}\n\n${english}`]),
+);
+export const OPEN_DEAL = "ስምምነቱን ይክፈቱ · Open the deal";
 
 /** Queues a message to a chat, in the same transaction as whatever it tells of. */
 export async function tell(tx: Queryable, mode: Mode, chatId: string, text: string, button?: { readonly text: string; readonly url: string }): Promise<void> {
@@ -220,7 +241,49 @@ export async function handleUpdate(
 
 /* ---- Sending what the bot says ---- */
 
-type Message = { readonly chatId?: unknown; readonly text?: unknown; readonly button?: { readonly text?: unknown; readonly url?: unknown } };
+type Message = {
+  readonly chatId?: unknown;
+  readonly text?: unknown;
+  readonly button?: { readonly text?: unknown; readonly url?: unknown };
+  /** A notice of a deal (migration 0066): to whom, what kind, which deal. */
+  readonly personId?: unknown;
+  readonly kind?: unknown;
+  readonly dealId?: unknown;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * What to send for a message: its chat, words and button. A notice of a deal is sent to the chat its person has linked
+ * now (none: `null`, not sent). Something that cannot be read: `"bad"`.
+ */
+async function prepare(
+  ctx: TelegramContext,
+  payload: Message,
+): Promise<{ readonly chatId: string; readonly text: string; readonly button: { readonly text: string; readonly url: string } | null } | null | "bad"> {
+  if (payload.kind !== undefined) {
+    const { personId, kind, dealId } = payload;
+    if (typeof personId !== "string" || typeof kind !== "string" || typeof dealId !== "string" || !UUID.test(dealId)) return "bad";
+    const text = Object.hasOwn(DEAL_TEXT, kind) ? DEAL_TEXT[kind] : undefined;
+    if (text === undefined) return "bad";
+    const link = await ctx.pool.query("SELECT chat_id::text AS chat_id FROM app.telegram_links WHERE mode = $1 AND person_id = $2 AND unlinked_at IS NULL", [
+      ctx.mode,
+      personId,
+    ]);
+    const chatId = (link.rows[0] as { chat_id: string } | undefined)?.chat_id;
+    if (chatId === undefined) return null;
+    // Telegram takes only https addresses in a button: a local web app gets the words alone.
+    const button = ctx.telegram.webOrigin.startsWith("https://") ? { text: OPEN_DEAL, url: `${ctx.telegram.webOrigin}/deals/${dealId}` } : null;
+    return { chatId, text, button };
+  }
+  const { chatId, text, button } = payload;
+  if (typeof chatId !== "string" || typeof text !== "string") return "bad";
+  return {
+    chatId,
+    text,
+    button: typeof button?.text === "string" && typeof button.url === "string" ? { text: button.text, url: button.url } : null,
+  };
+}
 
 /**
  * Sends what is waiting for Telegram: at most `TELEGRAM_LIMITS.perRound` a round, and one to a chat (Telegram's limits,
@@ -234,25 +297,27 @@ export async function sendTelegram(ctx: TelegramContext, leaseSeconds = 60): Pro
   let sent = 0;
   let later = 0;
   for (const message of taken) {
-    const payload = message.payload as Message;
-    const chatId = typeof payload.chatId === "string" ? payload.chatId : null;
-    if (chatId === null || typeof payload.text !== "string") {
+    const ready = await prepare(ctx, (message.payload ?? {}) as Message);
+    if (ready === "bad") {
       await setAside(ctx.pool, "outbox", message, "TELEGRAM_BAD_MESSAGE");
       continue;
     }
+    if (ready === null) {
+      // Unlinked since the notice was queued: not written to.
+      await finish(ctx.pool, "outbox", message);
+      continue;
+    }
+    const { chatId, button } = ready;
     if (chats.has(chatId)) {
       later += 1;
       await retryLater(ctx.pool, "outbox", message, "TELEGRAM_ONE_A_SECOND", 1);
       continue;
     }
     chats.add(chatId);
-    const button = payload.button;
     const answer = await ctx.telegram.call("sendMessage", {
       chat_id: chatId,
-      text: payload.text,
-      ...(typeof button?.text === "string" && typeof button.url === "string"
-        ? { reply_markup: { inline_keyboard: [[{ text: button.text, url: button.url }]] } }
-        : {}),
+      text: ready.text,
+      ...(button === null ? {} : { reply_markup: { inline_keyboard: [[{ text: button.text, url: button.url }]] } }),
     });
     if (answer.ok) {
       sent += 1;

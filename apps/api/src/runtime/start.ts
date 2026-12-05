@@ -120,6 +120,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       botToken: config.telegram?.botToken ?? null,
       webhookSecret: config.telegram?.webhookSecret ?? null,
       botUsername: config.telegram?.botUsername ?? null,
+      webOrigin: config.passkeyOrigin,
       call:
         config.telegram === null
           ? () => Promise.resolve({ ok: false, status: 0, retryAfterSeconds: null, description: "OFF" })
