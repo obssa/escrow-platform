@@ -73,8 +73,7 @@ questions in free text.
 - **Either check is enough.** The HMAC (key: HMAC-SHA-256 of the bot token under `WebAppData`; message: every field but
   `hash`, sorted, one `key=value` a line, as the page defines it) proves the data was made for this bot, since only
   Telegram and this service hold the token. The Ed25519 `signature` (base64url) over `<bot id>:WebAppData` and the
-  fields but `hash` and `signature` is checked with Telegram's production key,
-  `e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d` (Telegram's test servers use another, not
-  needed here). `auth_date` must be within the hour and not more than a minute ahead; a field sent twice is refused.
+  fields but `hash` and `signature` is checked with Telegram's published production key (`TELEGRAM_PUBLIC_KEY` in
+  `telegram/mini-app.ts`; Telegram's test servers use another, not needed here). `auth_date` must be within the hour and not more than a minute ahead; a field sent twice is refused.
   Tests make the data as Telegram does, with a made-up token and a stand-in key; the first run on a real bot settles
   the **[Verify]** above.
