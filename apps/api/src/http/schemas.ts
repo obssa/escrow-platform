@@ -127,6 +127,8 @@ export const teamRoleBody = z.object({ role: z.string().min(1).max(40) }).strict
 
 /** Which version of the terms the person was shown. Confirming or accepting is refused if the terms have changed since. */
 export const seenVersionBody = z.object({ version: z.number().int().min(1) }).strict();
+/** Telegram's Mini App data, as the page has it (`Telegram.WebApp.initData`); checked by the service, never believed. */
+export const miniAppBody = z.object({ initData: z.string().min(1).max(8_192) }).strict();
 
 /** Organisations (R3; docs/adr/0006-organisations-and-payment-links.md). */
 export const orgCreateBody = z.object({ name: z.string().min(1).max(100) }).strict();
