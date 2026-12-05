@@ -54,6 +54,8 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   PAYLOAD_TOO_LARGE: [413, "The request body is too large"],
   NOT_FOR_API_KEYS: [403, "This route does not take an API key"],
   TELEGRAM_UNAVAILABLE: [503, "Telegram is not set up on this service yet"],
+  TELEGRAM_DATA_INVALID: [401, "Telegram's data could not be checked, or is more than an hour old; open the app from the bot again"],
+  TELEGRAM_NOT_LINKED: [403, "This Telegram account is not linked to an account here"],
   WEBHOOKS_UNAVAILABLE: [503, "Webhooks are not set up on this service yet"],
   WEBHOOK_ADDRESS_REFUSED: [422, "That address cannot receive webhooks: it must be https, by name, and reach the public internet"],
   WEBHOOK_LIMIT: [422, "The organisation has as many webhook endpoints as it may: switch one off first"],

@@ -62,6 +62,7 @@ import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret,
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
+import { miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
 import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
@@ -78,6 +79,7 @@ import {
   linkBuyBody,
   linkCreateBody,
   linkTermsBody,
+  miniAppBody,
   offerAnswerBody,
   offerBody,
   orgCreateBody,
@@ -929,6 +931,23 @@ export const routes: readonly Route[] = [
     access: "user",
     idempotent: true,
     handle: async (call) => answer(await unlink(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey })),
+  },
+  {
+    method: "POST",
+    path: "/v1/telegram/mini-app/deals",
+    summary: "Inside Telegram: the deals of the person whose linked account Telegram's Mini App data is about, to read only.",
+    access: "public",
+    body: miniAppBody,
+    handle: async (call) => plain((await miniAppDeals(call.ctx, (call.body as z.infer<typeof miniAppBody>).initData)) as unknown as Result<Json, Failure>),
+  },
+  {
+    method: "POST",
+    path: "/v1/telegram/mini-app/deals/:id",
+    summary: "Inside Telegram: one of that person's deals, as the web app shows it, to read only. Anything that moves money opens the web app.",
+    access: "public",
+    body: miniAppBody,
+    handle: async (call) =>
+      plain((await miniAppDeal(call.ctx, (call.body as z.infer<typeof miniAppBody>).initData, id(call))) as unknown as Result<Json, Failure>),
   },
   {
     method: "POST",
