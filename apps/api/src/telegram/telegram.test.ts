@@ -210,7 +210,7 @@ describe("the bot's webhook", () => {
     const unset = await off.inject({
       method: "POST",
       url: "/v1/webhooks/telegram",
-      headers: { "x-telegram-bot-api-secret-token": "s".repeat(40) },
+      headers: { "content-type": "application/json", "x-telegram-bot-api-secret-token": "s".repeat(40) },
       payload: "{}",
     });
     expect(unset.statusCode).toBe(404);
