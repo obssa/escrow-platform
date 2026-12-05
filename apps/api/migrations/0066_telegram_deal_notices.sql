@@ -26,7 +26,8 @@ DECLARE
 BEGIN
   -- One notice for each move, the most telling kind first.
   kind := CASE
-    WHEN NEW.event = 'change_terms' THEN 'changed'
+    -- A change of terms is told of by its new version (below), agreed or not.
+    WHEN NEW.event = 'change_terms' THEN NULL
     WHEN NEW.to_state = NEW.from_state THEN NULL
     WHEN NEW.to_state = 'PROPOSED' THEN 'proposed'
     WHEN NEW.from_state = 'DISPUTED' THEN 'decided'
@@ -61,3 +62,13 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER telegram AFTER INSERT ON app.refund_events FOR EACH ROW EXECUTE FUNCTION app.telegram_from_refund();
+
+-- New terms (a version after the first): the other side is told, whether the deal was agreed or only proposed. A
+-- proposed deal records no move of its own for this.
+CREATE FUNCTION app.telegram_from_terms() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.version = 1 THEN RETURN NEW; END IF;
+  PERFORM app.queue_telegram(NEW.deal_id, 'changed', ARRAY[CASE NEW.proposed_by WHEN 'buyer' THEN 'seller' ELSE 'buyer' END], '');
+  RETURN NEW;
+END $$;
+CREATE TRIGGER telegram AFTER INSERT ON app.deal_terms FOR EACH ROW EXECUTE FUNCTION app.telegram_from_terms();
