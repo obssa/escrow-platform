@@ -78,3 +78,8 @@ questions in free text.
   needed here). `auth_date` must be within the hour and not more than a minute ahead; a field sent twice is refused.
   Tests make the data as Telegram does, with a made-up token and a stand-in key; the first run on a real bot settles
   the **[Verify]** above.
+- **Step 5, the web screens (#157).** The account page has a Telegram card, for anyone signed in: "Link Telegram"
+  asks for a code and shows a button that opens the bot with it (once, ten minutes); linked, it says since when and
+  offers "Unlink Telegram". No PIN: linking moves no money. Without a bot the card says Telegram is not set up.
+- **Still to build, with the test bot:** the Mini App's own page inside Telegram. It needs Telegram's page script, or
+  the launch data Telegram puts in the address, and both are best settled on a real bot; the API for it is step 4.
