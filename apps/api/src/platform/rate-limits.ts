@@ -67,7 +67,7 @@ export function databaseLimiter(db: Queryable): RateLimiter {
     // Counted only while it still fits: another process may have counted in between.
     const bumped = await db.query(
       `INSERT INTO app.rate_counts AS r (bucket, window_start, hits) VALUES ($1, $2, 1)
-       ON CONFLICT (bucket, window_start) DO UPDATE SET hits = r.hits + 1 WHERE r.hits + 1 + $3 <= $4
+       ON CONFLICT (bucket, window_start) DO UPDATE SET hits = r.hits + 1 WHERE r.hits + 1 + $3::float8 <= $4::integer
        RETURNING hits`,
       [bucket, start, previous * overlap, limit.quota],
     );
