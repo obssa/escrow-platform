@@ -41,6 +41,19 @@ const schema = z.object({
   WEBHOOK_SECRETS_KEY: z.string().min(32, "must be at least 32 characters").optional(),
   /** Set to the old WEBHOOK_SECRETS_KEY while rotating it: secrets sealed with it still open, and are sealed again. */
   WEBHOOK_SECRETS_KEY_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
+  /** The Telegram bot (ADR 0008): its token from BotFather, the secret its webhook is set with, and its name. All or none. */
+  TELEGRAM_BOT_TOKEN: z
+    .string()
+    .regex(/^\d{5,20}:[A-Za-z0-9_-]{30,100}$/, "must be a bot token from BotFather")
+    .optional(),
+  TELEGRAM_WEBHOOK_SECRET: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{32,256}$/, "must be 32 to 256 of A-Z, a-z, 0-9, _ and -")
+    .optional(),
+  TELEGRAM_BOT_USERNAME: z
+    .string()
+    .regex(/^[A-Za-z0-9_]{5,32}$/, "must be the bot's name, without @")
+    .optional(),
   /** Set to the old PAYOUT_FINGERPRINT_SECRET while rotating it: a payout first sent under it can still be sent again. */
   PAYOUT_FINGERPRINT_SECRET_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
   /** Set to the old ACCOUNTS_SECRET while rotating it: PINs made with it are accepted and made again with the new one. */
@@ -116,6 +129,7 @@ export interface Config {
   readonly payoutFingerprintSecretPrevious: string | null;
   readonly webhookSecretsKey: string | null;
   readonly webhookSecretsKeyPrevious: string | null;
+  readonly telegram: { readonly botToken: string; readonly webhookSecret: string; readonly botUsername: string } | null;
   readonly trustProxy: readonly string[];
   readonly apiClientSecret: string | null;
   readonly staffClientSecret: string | null;
@@ -153,6 +167,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     ["CHAPA_WEBHOOK_SECRET", value.CHAPA_WEBHOOK_SECRET],
     ["WEBHOOK_SECRETS_KEY", value.WEBHOOK_SECRETS_KEY],
     ["WEBHOOK_SECRETS_KEY_PREVIOUS", value.WEBHOOK_SECRETS_KEY_PREVIOUS],
+    ["TELEGRAM_WEBHOOK_SECRET", value.TELEGRAM_WEBHOOK_SECRET],
   ] as const;
   keys.forEach(([name, key], index) => {
     const same = keys.slice(0, index).find(([, earlier]) => earlier !== undefined && earlier === key);
@@ -160,6 +175,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     if (name === "STAFF_CLIENT_SECRET" && same?.[0] === "API_CLIENT_SECRET") return;
     if (key !== undefined && same !== undefined) clash.push(`${name}: must differ from ${same[0]}`);
   });
+  const telegram = [value.TELEGRAM_BOT_TOKEN, value.TELEGRAM_WEBHOOK_SECRET, value.TELEGRAM_BOT_USERNAME].filter((each) => each !== undefined).length;
+  if (telegram !== 0 && telegram !== 3) clash.push("TELEGRAM_BOT_TOKEN: needs TELEGRAM_WEBHOOK_SECRET and TELEGRAM_BOT_USERNAME with it, or none of them");
   if (value.PAYMENT_PROVIDER === "chapa" && value.CHAPA_TEST_SECRET_KEY === undefined)
     clash.push("CHAPA_TEST_SECRET_KEY: needed when PAYMENT_PROVIDER is chapa");
   if (clash.length > 0) return err(clash);
@@ -181,6 +198,10 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     payoutFingerprintSecretPrevious: value.PAYOUT_FINGERPRINT_SECRET_PREVIOUS ?? null,
     webhookSecretsKey: value.WEBHOOK_SECRETS_KEY ?? null,
     webhookSecretsKeyPrevious: value.WEBHOOK_SECRETS_KEY_PREVIOUS ?? null,
+    telegram:
+      value.TELEGRAM_BOT_TOKEN !== undefined && value.TELEGRAM_WEBHOOK_SECRET !== undefined && value.TELEGRAM_BOT_USERNAME !== undefined
+        ? { botToken: value.TELEGRAM_BOT_TOKEN, webhookSecret: value.TELEGRAM_WEBHOOK_SECRET, botUsername: value.TELEGRAM_BOT_USERNAME }
+        : null,
     trustProxy: value.TRUST_PROXY === undefined ? [] : value.TRUST_PROXY.split(","),
     apiClientSecret: value.API_CLIENT_SECRET ?? null,
     staffClientSecret: value.STAFF_CLIENT_SECRET ?? null,
