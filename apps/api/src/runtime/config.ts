@@ -177,6 +177,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
   });
   const telegram = [value.TELEGRAM_BOT_TOKEN, value.TELEGRAM_WEBHOOK_SECRET, value.TELEGRAM_BOT_USERNAME].filter((each) => each !== undefined).length;
   if (telegram !== 0 && telegram !== 3) clash.push("TELEGRAM_BOT_TOKEN: needs TELEGRAM_WEBHOOK_SECRET and TELEGRAM_BOT_USERNAME with it, or none of them");
+  // The bot sends up to 25 messages a round: a round a second keeps inside Telegram's 30 a second (review of #154).
+  if (telegram === 3 && value.WORKER_INTERVAL_MS < 1_000) clash.push("WORKER_INTERVAL_MS: must be at least 1000 when the Telegram bot is set up");
   if (value.PAYMENT_PROVIDER === "chapa" && value.CHAPA_TEST_SECRET_KEY === undefined)
     clash.push("CHAPA_TEST_SECRET_KEY: needed when PAYMENT_PROVIDER is chapa");
   if (clash.length > 0) return err(clash);

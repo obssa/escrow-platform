@@ -2,12 +2,12 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, START, terms, value } from "../../test/kit.js";
+import { linkTelegram } from "../../test/telegram.js";
 import { initData, opened } from "../../test/telegram-init-data.js";
 import { proposeDeal } from "../deals/agreement-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer } from "../http/server.js";
 import { allMigrations } from "../platform/migrations.js";
-import { handleUpdate, makeLinkCode } from "./telegram.js";
 
 /** The Mini App's deals (R5 step 4; docs/adr/0008-telegram.md), with Telegram's data made as Telegram makes it. */
 
@@ -31,13 +31,7 @@ beforeEach(() => {
   clock.now = START;
 });
 
-let lastUpdate = 70_000;
-async function link(who: string, telegramUserId: number): Promise<void> {
-  const code = value(await makeLinkCode(context(), { userId: who }, { idempotencyKey: key() })).response.code as string;
-  lastUpdate += 1;
-  const said = { update_id: lastUpdate, message: { text: `/start ${code}`, from: { id: telegramUserId }, chat: { id: telegramUserId, type: "private" } } };
-  expect(await handleUpdate(context(), said)).toBe("linked");
-}
+const link = (who: string, telegramUserId: number) => linkTelegram(context(), who, telegramUserId, key());
 
 const post = (url: string, data: string) =>
   app.inject({ method: "POST", url, headers: { "content-type": "application/json" }, payload: JSON.stringify({ initData: data }) });

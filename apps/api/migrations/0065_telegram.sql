@@ -8,9 +8,13 @@ CREATE TABLE app.telegram_link_codes (
   mode text NOT NULL CHECK (mode IN ('test', 'live')),
   made_at timestamptz NOT NULL,
   expires_at timestamptz NOT NULL,
+  -- The Telegram user who opened the bot with it: asked to confirm, by the account's masked number, before linking.
+  offered_to bigint,
   used_at timestamptz
 );
 CREATE INDEX telegram_link_codes_person ON app.telegram_link_codes (person_id, made_at DESC);
+CREATE INDEX telegram_link_codes_offered ON app.telegram_link_codes (offered_to, made_at DESC) WHERE used_at IS NULL;
+CREATE INDEX telegram_link_codes_expiry ON app.telegram_link_codes (expires_at);
 
 CREATE TABLE app.telegram_links (
   id uuid PRIMARY KEY DEFAULT uuidv7(),
@@ -29,11 +33,18 @@ CREATE UNIQUE INDEX telegram_links_one_per_person ON app.telegram_links (mode, p
 CREATE UNIQUE INDEX telegram_links_one_per_account ON app.telegram_links (mode, telegram_user_id) WHERE unlinked_at IS NULL;
 
 -- Each update Telegram sends is handled once, however often it is sent.
+-- By mode: a test bot and a live bot number their updates apart. Forgotten after two days (Telegram sends an update
+-- again for at most a day; after a week without updates it may start its numbers anew).
 CREATE TABLE app.telegram_updates (
-  update_id bigint PRIMARY KEY,
-  received_at timestamptz NOT NULL DEFAULT now()
+  mode text NOT NULL CHECK (mode IN ('test', 'live')),
+  update_id bigint NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (mode, update_id)
 );
+CREATE INDEX telegram_updates_received ON app.telegram_updates (received_at);
 
 GRANT SELECT, INSERT ON app.telegram_link_codes, app.telegram_links, app.telegram_updates TO escrow_app;
-GRANT UPDATE (used_at) ON app.telegram_link_codes TO escrow_app;
+GRANT UPDATE (offered_to, used_at) ON app.telegram_link_codes TO escrow_app;
+-- Old update ids, and codes long run out, are forgotten.
+GRANT DELETE ON app.telegram_link_codes, app.telegram_updates TO escrow_app;
 GRANT UPDATE (unlinked_at, unlinked_by) ON app.telegram_links TO escrow_app;

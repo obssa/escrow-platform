@@ -13,7 +13,7 @@ import { isOn, type TelegramContext } from "./telegram.js";
 
 /** Telegram's public key for checking `signature` (production), from core.telegram.org/bots/webapps, read 6 Dec 2026. */
 export const TELEGRAM_PUBLIC_KEY = "e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d";
-export const MINI_APP_LIMITS = { maxAgeSeconds: 3_600, skewSeconds: 60, maxLength: 8_192, deals: 50 } as const;
+export const MINI_APP_LIMITS = { maxAgeSeconds: 3_600, skewSeconds: 60, maxLength: 8_192, deals: 50, perMinute: 60 } as const;
 
 export type MiniAppError =
   | { readonly code: "TELEGRAM_UNAVAILABLE" }

@@ -53,6 +53,9 @@ describe("configuration", () => {
     expect(some.ok ? [] : some.error).toEqual(["TELEGRAM_BOT_TOKEN: needs TELEGRAM_WEBHOOK_SECRET and TELEGRAM_BOT_USERNAME with it, or none of them"]);
     const same = readConfig({ ...base, ...bot, TELEGRAM_WEBHOOK_SECRET: payout });
     expect(same.ok ? [] : same.error).toEqual(["TELEGRAM_WEBHOOK_SECRET: must differ from PAYOUT_FINGERPRINT_SECRET"]);
+    // Up to 25 messages a round: a round a second at most keeps inside Telegram's 30 a second.
+    const fast = readConfig({ ...base, ...bot, WORKER_INTERVAL_MS: "500" });
+    expect(fast.ok ? [] : fast.error).toEqual(["WORKER_INTERVAL_MS: must be at least 1000 when the Telegram bot is set up"]);
     const bad = readConfig({ ...base, ...bot, TELEGRAM_BOT_TOKEN: "not-a-token", TELEGRAM_WEBHOOK_SECRET: "short", TELEGRAM_BOT_USERNAME: "@bot" });
     expect(bad.ok ? [] : bad.error).toEqual([
       "TELEGRAM_BOT_TOKEN: must be a bot token from BotFather",
