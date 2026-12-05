@@ -12,11 +12,11 @@ OWASP API Security checklist (docs/money-review.md, API2 and API4) left this, an
 In PostgreSQL, in an unlogged table `app.rate_counts` (migration 0067): one row per limit, partition and window,
 with its count of requests.
 
-| Option                    | For                                                              | Against                                                                     |
-| ------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| PostgreSQL (chosen)       | Already there, already backed up and watched; nothing new to run | One more small write per limited request                                    |
-| Valkey (or another cache) | Built for counters; fast                                         | A new service to run, secure, watch and keep available, before it is needed |
-| Per process (as before)   | No extra work per request                                        | N processes allow N times the limit; a restart forgets everything           |
+| Option                    | For                                           | Against                                                                     |
+| ------------------------- | --------------------------------------------- | --------------------------------------------------------------------------- |
+| PostgreSQL (chosen)       | Already there and watched; nothing new to run | One more small write per limited request                                    |
+| Valkey (or another cache) | Built for counters; fast                      | A new service to run, secure, watch and keep available, before it is needed |
+| Per process (as before)   | No extra work per request                     | N processes allow N times the limit; a restart forgets everything           |
 
 Unlogged: the counts are not written to the write-ahead log, so they cost little and are not copied to replicas. A
 crash of the database forgets them, which lets at most one window's worth through again; nothing in them is a record
@@ -32,7 +32,7 @@ Valkey without touching the routes.
   at the same moment cannot both pass the last place. A request refused is not counted: a client that keeps trying
   while refused is not kept out for longer.
 - **Partitions**: an address (an IPv6 address by its /64, as before) or an API key's id.
-- **Forgotten**: counts older than two of the longest window are deleted in the worker's polling rounds.
+- **Forgotten**: counts older than two of the longest window are deleted in the worker's polling rounds, a thousand at a time.
 - **Tests and a single process** use the same interface counted in memory (`memoryLimiter`); the service uses the
   database (`databaseLimiter`).
 
@@ -45,8 +45,11 @@ Valkey without touching the routes.
 | `api_key`     | Key       | 600 requests             | A minute   |
 | `unknown_key` | Address   | 20 keys that are not one | 10 minutes |
 
-**Unknown keys**: after twenty keys that are not keys from one address in ten minutes, no key from that address is
-looked at, a real one included, until the window has moved on. Guessing is slowed whatever it finds. The limits per
+**Unknown keys**: each key that is not a key (a revoked one included) is counted against its address; past twenty in
+ten minutes the next is refused with 429 instead of 401, which slows guessing. A real key is always looked up and never
+refused for what others sent from its address: an old server still sending a revoked key, or a neighbour behind the
+same NAT, cannot lock an organisation out (review of #161). Keys carry 256 random bits, so the limit is against load
+and noise more than against finding one. The limits per
 phone number (codes and tries for one number) stay as they are: they are kept in the database already.
 
 ## 3. What a client is told
@@ -55,14 +58,18 @@ The fields of draft-ietf-httpapi-ratelimit-headers-12 (an Internet-Draft, not ye
 before it is one):
 
 - `RateLimit-Policy: "api_key";q=600;w=60`: the limit, its quota and window in seconds.
-- `RateLimit: "api_key";a=599;w=42`: how many are still allowed, and the seconds until the window turns over.
-- `Retry-After: 42` with a 429, which the draft says takes precedence.
+- `RateLimit: "api_key";a=599;w=42`: how many are still allowed, and the effective window: the seconds until this
+  window turns over.
+- `Retry-After: 13` with a 429: the seconds until a request would be allowed again, the last window's weight included,
+  so never earlier than the effective window's end (the draft's section 5). The same number is the `w` of a refusal.
 
-When a request met more than one limit, the one closest to refusing it is told. A limit only looked at (unknown keys,
-before a key is looked up) is told only when it refuses.
+When a request met more than one limit, the one closest to refusing it is told.
 
 ## 4. Known, for later
 
 - The draft may change its field names before it is published; the SDK does not read them yet.
+- Telegram's limits (one message a second to a chat, about thirty a second in all; ADR 0008) are still kept by each
+  worker process. Several workers can exceed them; Telegram then answers 429 and the round waits, so nothing is lost.
+  They move to this limiter when more than one worker runs.
 - An address behind a shared NAT (a mobile carrier) shares its limits with everyone behind it, as before. The load
   test and the first weeks of live traffic decide whether the quotas need changing.

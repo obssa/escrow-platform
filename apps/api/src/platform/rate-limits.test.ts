@@ -64,15 +64,34 @@ describe("the shared limiter", () => {
     expect((await limiter(FIVE, "a", start + 180_000 + 1_000)).available).toBe(4);
   });
 
-  it("can look without counting, and forgets counts too old to matter", async () => {
+  it("counts requests at the same moment from many processes once each, never past the limit", async () => {
+    const limiters = Array.from({ length: 10 }, () => databaseLimiter(db.app));
+    const verdicts = await Promise.all(limiters.map((limiter) => limiter(FIVE, "e", T)));
+    expect(verdicts.filter((verdict) => verdict.allowed).length).toBe(5);
+    const stored = await db.owner.query("SELECT hits FROM app.rate_counts");
+    expect(stored.rows).toEqual([{ hits: 5 }]);
+  });
+
+  it("says when a refused partition may try again, the last window's weight included (review of #161)", async () => {
     const limiter = databaseLimiter(db.app);
-    await limiter(FIVE, "b", T);
-    expect((await limiter(FIVE, "b", T, false)).available).toBe(4);
-    expect((await limiter(FIVE, "b", T, false)).available).toBe(4);
-    for (let n = 0; n < 4; n += 1) await limiter(FIVE, "b", T);
-    expect((await limiter(FIVE, "b", T, false)).allowed).toBe(false);
+    const start = Math.floor(T / 60_000) * 60_000;
+    for (let n = 0; n < 5; n += 1) await limiter(FIVE, "f", start + 1_000);
+    // Full in this window: past the turn, until a fifth of the window has slid out, four still count.
+    const full = await limiter(FIVE, "f", start + 59_000);
+    expect([full.allowed, full.resetSeconds]).toEqual([false, 13]);
+    const early = await limiter(FIVE, "f", start + 71_000);
+    expect([early.allowed, early.resetSeconds]).toEqual([false, 1]);
+    expect((await limiter(FIVE, "f", start + 72_000)).allowed).toBe(true);
+    // Told by Retry-After as well.
+    expect(rateLimitHeaders(full)["Retry-After"]).toBe("13");
+  });
+
+  it("forgets counts too old to matter, a batch at a time", async () => {
+    const limiter = databaseLimiter(db.app);
+    for (const partition of ["g", "h", "i"]) await limiter(FIVE, partition, T);
     expect(await forgetRateCounts(db.app, T)).toBe(0);
-    expect(await forgetRateCounts(db.app, T + 3 * 3_600_000)).toBe(1);
+    expect(await forgetRateCounts(db.app, T + 3 * 3_600_000, 2)).toBe(2);
+    expect(await forgetRateCounts(db.app, T + 3 * 3_600_000, 2)).toBe(1);
   });
 
   it("counts in this process the same way when the service runs as one", async () => {
@@ -88,7 +107,7 @@ describe("the shared limiter", () => {
       [false, 0],
     ]);
     expect(seen[5]?.resetSeconds).toBe(55);
-    expect((await limiter(FIVE, "d", T, false)).resetSeconds).toBe(60);
+    expect((await limiter(FIVE, "d", T)).resetSeconds).toBe(60);
   });
 
   it("tells the client where it stands, as draft-ietf-httpapi-ratelimit-headers-12 says", () => {
@@ -163,11 +182,14 @@ describe("the service's limits, shared by its processes", () => {
     expect(ok.headers["ratelimit"]).toMatch(/^"api_key";a=599;w=\d+$/);
     expect((await read(second, key)).headers["ratelimit"]).toMatch(/^"api_key";a=598;w=\d+$/);
 
-    // Keys that are not keys, from one address: after twenty, not even a real key is looked at from there for a while.
+    // Keys that are not keys, from one address: after twenty, the next is refused with 429, not looked at again for a
+    // while; a real key from the same address still works (review of #161).
     const fake = `esk_test_${"A".repeat(43)}`;
     for (let n = 0; n < LIMITS.unknownKeys.quota; n += 1) expect((await read(n % 2 === 0 ? first : second, fake)).statusCode).toBe(401);
     const guessed = await read(first, fake);
     expect([guessed.statusCode, JSON.parse(guessed.body).code]).toEqual([429, "TOO_MANY_REQUESTS"]);
-    expect((await read(second, key)).statusCode).toBe(429);
+    expect(guessed.headers["ratelimit-policy"]).toBe('"unknown_key";q=20;w=600');
+    expect(Number(guessed.headers["retry-after"])).toBeGreaterThan(0);
+    expect((await read(second, key)).statusCode).toBe(200);
   });
 });

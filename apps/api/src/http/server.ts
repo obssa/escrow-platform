@@ -1664,10 +1664,9 @@ async function keyActor(
   address: string | null,
 ): Promise<Actor> {
   if (route.access !== "user" || route.apiKey === undefined) throw new Refusal("NOT_FOR_API_KEYS");
-  // An address that has shown too many keys that are not keys has no key looked at for a while, a real one included:
-  // guessing is slowed whatever it finds (R6).
-  if (address !== null) await checkLimit(ctx, request, LIMITS.unknownKeys, address, false);
   const key = await keyCaller(ctx, presented);
+  // Keys that are not keys are counted per address, and past the limit refused with 429 rather than 401, which slows
+  // guessing. A real key is never refused for what others sent from its address (review of #161).
   if (key === null) {
     if (address !== null) await checkLimit(ctx, request, LIMITS.unknownKeys, address);
     throw new Refusal("UNAUTHENTICATED");
@@ -1762,12 +1761,10 @@ async function callFor(
 /** Where each request stands against the limits it met: the tightest is told in its answer's headers. */
 const verdicts = new WeakMap<FastifyRequest, Verdict>();
 
-/** Counts a request against a limit (or only looks), keeps where it stands for the answer, and refuses it when over. */
-async function checkLimit(ctx: ServerContext, request: FastifyRequest, limit: Limit, partition: string, count = true): Promise<void> {
-  const verdict = await ctx.limiter(limit, partition, ctx.now(), count);
+/** Counts a request against a limit, keeps where it stands for the answer, and refuses it when over. */
+async function checkLimit(ctx: ServerContext, request: FastifyRequest, limit: Limit, partition: string): Promise<void> {
+  const verdict = await ctx.limiter(limit, partition, ctx.now());
   const before = verdicts.get(request);
-  // Only looking, and allowed: nothing was counted, so it is not what the answer tells.
-  if (!count && verdict.allowed) return;
   if (before === undefined || (before.allowed && (!verdict.allowed || verdict.available < before.available))) verdicts.set(request, verdict);
   if (!verdict.allowed) throw new Refusal("TOO_MANY_REQUESTS");
 }

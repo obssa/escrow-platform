@@ -22,12 +22,15 @@ export interface Verdict {
   readonly allowed: boolean;
   /** Requests still allowed now. */
   readonly available: number;
-  /** Seconds until the window turns over. */
+  /**
+   * Allowed: seconds until the window turns over. Refused: seconds until a request would be allowed again, the last
+   * window's weight included (what `Retry-After` says).
+   */
   readonly resetSeconds: number;
 }
 
-/** Counts a request against a limit (or, with `count: false`, only looks) and says where the partition stands. */
-export type RateLimiter = (limit: Limit, partition: string, nowMs: number, count?: boolean) => Promise<Verdict>;
+/** Counts a request against a limit, unless it is refused, and says where the partition stands. */
+export type RateLimiter = (limit: Limit, partition: string, nowMs: number) => Promise<Verdict>;
 
 export const LIMITS = {
   /** Sign-in codes asked for from one address in an hour. */
@@ -40,7 +43,7 @@ export const LIMITS = {
   miniApp: { name: "mini_app", quota: 60, windowSeconds: 60 },
   /** Requests with one API key. */
   apiKey: { name: "api_key", quota: 600, windowSeconds: 60 },
-  /** Keys that are not keys, from one address: after this many, no key is even looked at from there for a while. */
+  /** Keys that are not keys, from one address: after this many, another is refused with 429 for a while. */
   unknownKeys: { name: "unknown_key", quota: 20, windowSeconds: 600 },
 } as const satisfies Record<string, Limit>;
 
@@ -49,7 +52,7 @@ const LONGEST = Math.max(...Object.values(LIMITS).map((limit) => limit.windowSec
 
 /** The limiter of the running service: counts in `app.rate_counts`, shared by every process using the database. */
 export function databaseLimiter(db: Queryable): RateLimiter {
-  return async (limit, partition, nowMs, count = true) => {
+  return async (limit, partition, nowMs) => {
     const bucket = `${limit.name}:${addressKey(partition)}`.slice(0, 200);
     const now = nowMs / 1_000;
     const start = Math.floor(now / limit.windowSeconds) * limit.windowSeconds;
@@ -62,8 +65,8 @@ export function databaseLimiter(db: Queryable): RateLimiter {
     );
     const { current, previous } = found.rows[0] as { current: number; previous: number };
     const before = current + previous * overlap;
-    if (before + 1 > limit.quota) return { limit, allowed: false, available: 0, resetSeconds };
-    if (!count) return { limit, allowed: true, available: Math.floor(limit.quota - before), resetSeconds };
+    const refused = (counted: number): Verdict => ({ limit, allowed: false, available: 0, resetSeconds: untilAllowed(limit, counted, previous, now, start) });
+    if (before + 1 > limit.quota) return refused(current);
     // Counted only while it still fits: another process may have counted in between.
     const bumped = await db.query(
       `INSERT INTO app.rate_counts AS r (bucket, window_start, hits) VALUES ($1, $2, 1)
@@ -72,22 +75,41 @@ export function databaseLimiter(db: Queryable): RateLimiter {
       [bucket, start, previous * overlap, limit.quota],
     );
     const hits = (bumped.rows[0] as { hits: number } | undefined)?.hits;
-    if (hits === undefined) return { limit, allowed: false, available: 0, resetSeconds };
+    if (hits === undefined) return refused(current + 1);
     return { limit, allowed: true, available: Math.max(0, Math.floor(limit.quota - hits - previous * overlap)), resetSeconds };
   };
 }
 
-/** Forgets counts too old to matter. In the worker's polling rounds. */
-export async function forgetRateCounts(db: Queryable, nowMs: number): Promise<number> {
-  const gone = await db.query("DELETE FROM app.rate_counts WHERE window_start < $1 RETURNING 1", [Math.floor(nowMs / 1_000) - 2 * LONGEST]);
+/**
+ * Seconds until a refused partition may make a request again: when this window's count plus the last window's weighted
+ * count leaves room for one. In this window if the last one's weight is what fills it; otherwise in the next, once
+ * enough of this window's count has slid out (draft-12, section 5: `Retry-After` never earlier than that).
+ */
+function untilAllowed(limit: Limit, current: number, previous: number, now: number, start: number): number {
+  const window = limit.windowSeconds;
+  const room = limit.quota - 1;
+  const at =
+    current <= room && previous > 0
+      ? start + window * (1 - (room - current) / previous)
+      : start + window + window * Math.max(0, 1 - room / Math.max(current, 1));
+  return Math.max(1, Math.ceil(at - now));
+}
+
+/** Forgets counts too old to matter, at most `limit` at a time. In the worker's polling rounds. */
+export async function forgetRateCounts(db: Queryable, nowMs: number, limit = 1_000): Promise<number> {
+  const gone = await db.query(
+    `DELETE FROM app.rate_counts WHERE (bucket, window_start) IN
+       (SELECT bucket, window_start FROM app.rate_counts WHERE window_start < $1 LIMIT $2) RETURNING 1`,
+    [Math.floor(nowMs / 1_000) - 2 * LONGEST, limit],
+  );
   return gone.rows.length;
 }
 
 /** The limiter of one process (accounts/address-limits.ts): for tests, and for a service that runs as one process. */
 export function memoryLimiter(): RateLimiter {
-  return (limit, partition, nowMs, count = true) => {
+  return (limit, partition, nowMs) => {
     const windowMs = limit.windowSeconds * 1_000;
-    const seen = countIn(limit.name, partition, limit.quota, windowMs, nowMs, count);
+    const seen = countIn(limit.name, partition, limit.quota, windowMs, nowMs);
     const resetSeconds = seen.oldest === null ? limit.windowSeconds : Math.max(1, Math.ceil((seen.oldest + windowMs - nowMs) / 1_000));
     return Promise.resolve({ limit, allowed: seen.allowed, available: seen.allowed ? Math.max(0, limit.quota - seen.used) : 0, resetSeconds });
   };

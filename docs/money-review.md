@@ -177,6 +177,18 @@ Run by a review agent given the code, not my reasoning. Nothing that moves money
 | Low        | Anyone who later opened a leaked link code took the confirmation from its first opener                                  | The first Telegram user to open a code keeps it; a test opens it from a second account                       |
 | Low        | Link codes asked for all at once could pass the limit of five together                                                  | Counted one at a time per person; a test asks for eight at once                                              |
 
+## Sixty-ninth independent review, continued: #161 (limits shared by every process)
+
+The same review, of #161. Fixed in #161 before it merged:
+
+| Severity   | Finding                                                                                                                           | Fix                                                                                                          |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Medium     | Twenty bad keys from an address (an old server with a revoked key, a neighbour behind the same NAT) locked out a real key from it | A real key is always looked up; only keys that are not keys are counted, and past the limit refused with 429 |
+| Low-medium | `Retry-After` pointed at the window's turn, when the last window's weight still refused                                           | The wait is worked out with the weight; a test checks it across the turn                                     |
+| Low        | Telegram's limits are still per worker process                                                                                    | Noted in ADR 0009; nothing is lost, since a 429 from Telegram is waited for                                  |
+| Low        | Old counts deleted in one statement however many                                                                                  | A thousand at a time                                                                                         |
+| Low        | The two-process test called one after another                                                                                     | Ten calls at once on a limit of five count five                                                              |
+
 ## Sixty-seventh independent review, 3 Dec 2026: #148, #150 and #151 (the developer screens, the SDK, R4's gate)
 
 Run by a review agent given the code, not my reasoning; it ran the web, SDK and type checks, and a throwaway SDK test. Nothing that moves money; no key or secret leaks from the screens. Fixed in #152:
