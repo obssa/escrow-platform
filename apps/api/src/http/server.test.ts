@@ -3,7 +3,7 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { SIGNATURE_HEADER } from "@escrow/payments";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { type CheckedAnswers, checkAnswers } from "../../test/answers.js";
+import { type CheckedAnswers, checkAnswers, missingFrom } from "../../test/answers.js";
 import { SoftAuthenticator } from "../../test/authenticator.js";
 import { createKit, START, terms } from "../../test/kit.js";
 import { ADDRESS_LIMITS, resetAddressLimits } from "../accounts/address-limits.js";
@@ -1300,6 +1300,6 @@ describe("payment links over HTTP (R3 step 4)", () => {
 describe("what the API answered here", () => {
   it("is what its document says, field for field (R6 step 2)", () => {
     expect(answers.wrong).toEqual([]);
-    expect(answers.seen.size).toBeGreaterThan(0);
+    expect(missingFrom(answers, "server.test.ts")).toEqual([]);
   });
 });

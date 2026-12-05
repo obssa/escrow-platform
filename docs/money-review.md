@@ -167,6 +167,18 @@ here moves money. Fixed in #160:
 | Low      | The ADR said updates went through the inbox and that Ed25519 was checked first                       | The ADR says what the code does                                                                                                        |
 | Low      | The Mini App's public routes had no limit per address                                                | Sixty a minute per address                                                                                                             |
 
+## Seventieth independent review, 6 Dec 2026: #162 (what each route that takes a key answers)
+
+Run by a review agent given the code, not my reasoning. Nothing that moves money. Fixed in #162 before it merged:
+
+| Severity | Finding                                                                                       | Fix                                                                                                                                                                         |
+| -------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Medium   | The document's answers referred to `$defs` that do not resolve inside an OpenAPI document     | One shared `Json` schema; a test resolves every reference in the document, and another repeated schema is refused                                                           |
+| Medium   | Four webhook routes were never checked against a real answer, and nothing noticed             | The SDK test reads, resends and switches off a delivery and an endpoint; each test lists the routes it checks, and the contract test that between them they cover every one |
+| Low      | Every object said `additionalProperties: false`, so adding a field would break strict clients | Objects left open; ADR 0007 says fields are only added and clients ignore the ones they do not know                                                                         |
+| Low      | Some states are plain strings where a set is known                                            | Left as the domain types say; narrowed when those are                                                                                                                       |
+| Low      | A key sees that its organisation's payout is with staff, or waits after a new device          | The organisation is the payee: it is told its own payout is held, never why                                                                                                 |
+
 ## Sixty-ninth independent review, 6 Dec 2026: #160 (the fixes of the sixty-eighth)
 
 Run by a review agent given the code, not my reasoning. Nothing that moves money. Fixed in #160 before it merged:
