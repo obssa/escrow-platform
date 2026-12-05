@@ -41,6 +41,26 @@ describe("configuration", () => {
     expect(same.ok ? [] : same.error).toEqual(["CHAPA_WEBHOOK_SECRET: must differ from PAYOUT_FINGERPRINT_SECRET"]);
   });
 
+  it("sets up the Telegram bot only with all three of its settings, and its webhook secret is like no other", () => {
+    const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout };
+    const token = ["12345678", "t".repeat(35)].join(":");
+    const bot = { TELEGRAM_BOT_TOKEN: token, TELEGRAM_WEBHOOK_SECRET: "w".repeat(40), TELEGRAM_BOT_USERNAME: "escrow_test_bot" };
+    const all = readConfig({ ...base, ...bot });
+    expect(all.ok && all.value.telegram).toEqual({ botToken: token, webhookSecret: "w".repeat(40), botUsername: "escrow_test_bot" });
+    const none = readConfig(base);
+    expect(none.ok && none.value.telegram).toBeNull();
+    const some = readConfig({ ...base, TELEGRAM_BOT_TOKEN: token });
+    expect(some.ok ? [] : some.error).toEqual(["TELEGRAM_BOT_TOKEN: needs TELEGRAM_WEBHOOK_SECRET and TELEGRAM_BOT_USERNAME with it, or none of them"]);
+    const same = readConfig({ ...base, ...bot, TELEGRAM_WEBHOOK_SECRET: payout });
+    expect(same.ok ? [] : same.error).toEqual(["TELEGRAM_WEBHOOK_SECRET: must differ from PAYOUT_FINGERPRINT_SECRET"]);
+    const bad = readConfig({ ...base, ...bot, TELEGRAM_BOT_TOKEN: "not-a-token", TELEGRAM_WEBHOOK_SECRET: "short", TELEGRAM_BOT_USERNAME: "@bot" });
+    expect(bad.ok ? [] : bad.error).toEqual([
+      "TELEGRAM_BOT_TOKEN: must be a bot token from BotFather",
+      "TELEGRAM_WEBHOOK_SECRET: must be 32 to 256 of A-Z, a-z, 0-9, _ and -",
+      "TELEGRAM_BOT_USERNAME: must be the bot's name, without @",
+    ]);
+  });
+
   it("needs only the database address and the handover code secret, and fills in safe defaults", () => {
     expect(readConfig({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout })).toEqual({
       ok: true,

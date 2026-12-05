@@ -89,6 +89,9 @@ describe("linking a Telegram account", () => {
     expect(await handleUpdate(context(), said("/start", 603))).toBe("welcome");
     expect(await handleUpdate(context(), said("hello?", 603))).toBe("help");
     expect(await handleUpdate(context(), said(`/start ${await codeFor(person())}`, 604, -100, "group"))).toBe("ignored");
+    expect(await handleUpdate(context(), said("/stop@escrow_test_bot", 699))).toBe("unlinked");
+    const nobody = { update_id: nextUpdate(), message: { text: "/start", chat: { id: 1, type: "private" } } };
+    expect(await handleUpdate(context(), nobody)).toBe("ignored");
     for (const odd of [null, "x", {}, { update_id: "1" }, { update_id: nextUpdate() }, { update_id: nextUpdate(), message: { text: 5 } }])
       expect(await handleUpdate(context(), odd)).toBe("ignored");
   });
@@ -202,6 +205,16 @@ describe("the bot's webhook", () => {
     expect((await linkOf(context(), { userId: who })).linked).toBe(false);
     expect((await post(said(`/start ${code}`, 901), "s".repeat(40))).statusCode).toBe(200);
     expect((await linkOf(context(), { userId: who })).linked).toBe(true);
+    // With Telegram off, there is nothing here, whatever the header.
+    const off = buildServer({ ctx: context({ telegram: { ...context().telegram, botToken: null } }), auth: testAuthenticator() });
+    const unset = await off.inject({
+      method: "POST",
+      url: "/v1/webhooks/telegram",
+      headers: { "x-telegram-bot-api-secret-token": "s".repeat(40) },
+      payload: "{}",
+    });
+    expect(unset.statusCode).toBe(404);
+    await off.close();
     // Something that is not JSON is answered all the same: Telegram would only send it again.
     expect((await post("not json", "s".repeat(40))).statusCode).toBe(200);
   });

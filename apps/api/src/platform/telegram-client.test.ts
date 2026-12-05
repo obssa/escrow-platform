@@ -37,6 +37,11 @@ describe("the Bot API client", () => {
     expect(JSON.stringify(answer)).not.toContain(TOKEN);
     const long = telegram(() => Response.json({ ok: false, parameters: { retry_after: 99_999 } }, { status: 429 }));
     expect(await long.call("sendMessage", {})).toMatchObject({ retryAfterSeconds: 3_600 });
+    const odd = telegram(() => Response.json({ ok: false, parameters: { retry_after: 0 } }, { status: 429 }));
+    expect(await odd.call("sendMessage", {})).toMatchObject({ retryAfterSeconds: null });
+    // An answer of 200 that does not say ok is not taken as sent.
+    const unsure = telegram(() => Response.json({ result: {} }));
+    expect(await unsure.call("sendMessage", {})).toEqual({ ok: false, status: 200, retryAfterSeconds: null, description: "HTTP_200" });
   });
 
   it("says when nothing answered", async () => {
