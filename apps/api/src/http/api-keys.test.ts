@@ -1,6 +1,7 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type CheckedAnswers, checkAnswers } from "../../test/answers.js";
 import { createKit, terms } from "../../test/kit.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -11,12 +12,15 @@ import { buildServer, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
+/** Every success answer of a route the document describes, checked against it (R6 step 2). */
+let answers: CheckedAnswers;
 const kit = createKit(() => db);
 const { context, key, person } = kit;
 
 beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
   app = buildServer({ ctx: context(), auth: either(testAuthenticator(), sessionAuthenticator(context())) });
+  answers = checkAnswers(app);
 });
 
 afterAll(async () => {
@@ -238,5 +242,12 @@ describe("an API key over HTTP", () => {
         true,
       );
     for (const route of taking) expect(route.access).toBe("user");
+  });
+});
+
+describe("what the API answered here", () => {
+  it("is what its document says, field for field (R6 step 2)", () => {
+    expect(answers.wrong).toEqual([]);
+    expect(answers.seen.size).toBeGreaterThan(0);
   });
 });

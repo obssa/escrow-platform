@@ -3,6 +3,7 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { Escrow, EscrowError, ROUTES, verifyWebhook } from "@escrow/sdk";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type CheckedAnswers, checkAnswers } from "../../test/answers.js";
 import { createKit, START, terms } from "../../test/kit.js";
 import { deliverWebhooks } from "../organisations/webhook-delivery.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -17,6 +18,8 @@ import { buildServer, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
+/** Every success answer of a route the document describes, checked against it (R6 step 2). */
+let answers: CheckedAnswers;
 let base = "";
 const kit = createKit(() => db);
 const { context, person, hooks } = kit;
@@ -24,6 +27,7 @@ const { context, person, hooks } = kit;
 beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
   app = buildServer({ ctx: context(), auth: testAuthenticator() });
+  answers = checkAnswers(app);
   await app.listen({ port: 0, host: "127.0.0.1" });
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 });
@@ -105,5 +109,12 @@ describe("the SDK against the API", () => {
     expect(notThere).toMatchObject({ status: 404, code: "NOT_FOUND" });
     const lacking = await other.sdk.links.list().catch((error: unknown) => error);
     expect(lacking).toMatchObject({ status: 403, code: "FORBIDDEN" });
+  });
+});
+
+describe("what the API answered here", () => {
+  it("is what its document says, field for field (R6 step 2)", () => {
+    expect(answers.wrong).toEqual([]);
+    expect(answers.seen.size).toBeGreaterThan(0);
   });
 });

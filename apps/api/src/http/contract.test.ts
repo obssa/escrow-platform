@@ -108,6 +108,14 @@ describe("the API's contract with an organisation's key", () => {
     }
   });
 
+  it("describes what each route that takes a key answers on success, as a schema (R6 step 2)", () => {
+    for (const route of keyRoutes) {
+      const success = (operationOf(route) as { readonly responses?: Record<string, { readonly content?: Record<string, { readonly schema?: unknown }> }> })
+        ?.responses?.["2XX"];
+      expect([`${route.method} ${route.path}`, typeof success?.content?.["application/json"]?.schema]).toEqual([`${route.method} ${route.path}`, "object"]);
+    }
+  });
+
   it("lets a key with the scope reach each route: whatever it answers then, it is not a refusal of the key", async () => {
     const all = await organisationWithKey(["deals.read", "deals.write", "links.read", "links.write", "statements.read", "webhooks.manage"]);
     for (const route of keyRoutes) {

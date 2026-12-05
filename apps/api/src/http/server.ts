@@ -64,6 +64,7 @@ import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, sta
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
 import { miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
 import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
+import { ANSWERS } from "./answers.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
 import {
@@ -1834,7 +1835,7 @@ export function openApi(): Json {
       parameters,
       "x-access": route.access,
       responses: {
-        "2XX": { description: "Success" },
+        "2XX": successOf(route),
         default: {
           description: "A problem, as RFC 9457 problem details",
           content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
@@ -1875,6 +1876,14 @@ export function openApi(): Json {
       },
     },
   };
+}
+
+/** A route's success: its body's schema where the document describes it (answers.ts; every route that takes a key). */
+function successOf(route: Route): Json {
+  const schema = (ANSWERS as Readonly<Record<string, z.ZodType>>)[`${route.method} ${route.path}`];
+  if (schema === undefined) return { description: "Success" };
+  const { $schema: _dialect, ...body } = z.toJSONSchema(schema, { io: "output" }) as Record<string, Json>;
+  return { description: "Success", content: { "application/json": { schema: body } } };
 }
 
 /* ---- The server ---- */

@@ -3,6 +3,7 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { SIGNATURE_HEADER } from "@escrow/payments";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { type CheckedAnswers, checkAnswers } from "../../test/answers.js";
 import { SoftAuthenticator } from "../../test/authenticator.js";
 import { createKit, START, terms } from "../../test/kit.js";
 import { ADDRESS_LIMITS, resetAddressLimits } from "../accounts/address-limits.js";
@@ -17,6 +18,8 @@ import { buildServer, openApi, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
+/** Every success answer of a route the document describes, checked against it (R6 step 2). */
+let answers: CheckedAnswers;
 const kit = createKit(() => db);
 const { sim, clock, context, key } = kit;
 const pass = { limit: 50, leaseSeconds: 60, retrySeconds: 0 };
@@ -72,6 +75,7 @@ beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
   // As in the sandbox: the test header, or a real session.
   app = buildServer({ ctx: context(), auth: either(testAuthenticator(), sessionAuthenticator(context())), onError: (error) => unexpected.push(error) });
+  answers = checkAnswers(app);
 });
 afterAll(async () => {
   await app.close();
@@ -1290,5 +1294,12 @@ describe("payment links over HTTP (R3 step 4)", () => {
     const history = await call("GET", `/v1/orgs/${org}/exports`, { user: owner });
     expect(history.body.map((x: { kind: string; by: string }) => [x.kind, x.by])).toEqual([["deals", owner]]);
     expect((await call("GET", `/v1/orgs/${org}/exports`, { user: buyer })).body.code).toBe("NOT_FOUND");
+  });
+});
+
+describe("what the API answered here", () => {
+  it("is what its document says, field for field (R6 step 2)", () => {
+    expect(answers.wrong).toEqual([]);
+    expect(answers.seen.size).toBeGreaterThan(0);
   });
 });
