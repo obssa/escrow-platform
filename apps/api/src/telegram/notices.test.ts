@@ -63,6 +63,7 @@ describe("telling people of their deals", () => {
 
     const cheaper = terms({ price: { amount: "90000", currency: "ETB" } });
     value(await requestTermsChange(context(), { userId: buyer }, { idempotencyKey: key(), dealId: made.deal.id, terms: cheaper, reason: "A lower price" }));
+    // Only proposed: no move of the deal, but the seller is told of the new terms.
     expect(await waiting(made.deal.id)).toEqual([[seller, "changed"]]);
     // The one who asked has accepted the new version; the seller accepts it.
     await agree(made.deal.id, seller);
