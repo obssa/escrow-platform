@@ -106,7 +106,7 @@ Designed in `docs/adr/0008-telegram.md`. R5's gate: Telegram tests pass on a tes
 | 1   | The plan: ADR 0008                                                                      | Done (#153)        |
 | 2   | Linking a Telegram account: link codes, the bot's webhook, `/start` and `/stop`         | Done (#154)        |
 | 3   | Telling people of their deals in Telegram, through the outbox, within Telegram's limits | Done (#155)        |
-| 4   | The Mini App: `initData` checked, a linked person's deals to read inside Telegram       | To do              |
+| 4   | The Mini App: `initData` checked, a linked person's deals to read inside Telegram       | Done (#156)        |
 | 5   | Web screens: link and unlink Telegram                                                   | To do              |
 | 6   | Ad and channel deals, after the technical tests on a real bot                           | Waits on the owner |
 | 7   | The gate: the tests on a real test bot                                                  | Waits on the owner |

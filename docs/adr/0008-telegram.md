@@ -22,7 +22,7 @@ token in the local `.env` **[Owner]**; until then nothing here talks to Telegram
 
 ## 2. Checking Telegram's data
 
-- **The Mini App's `initData`** (claims register T5): checked with Telegram's Ed25519 signature where present (the `signature` field over `<bot id>:WebAppData` and the sorted fields, Telegram's published public key), else with the HMAC: the hex HMAC-SHA-256 of the sorted `key=value` lines (all fields but `hash` and `signature`, joined by a line feed), keyed with HMAC-SHA-256 of the bot token under the key `WebAppData`. Telegram's page describes the second key both ways round; the prose (`WebAppData` as the key) is followed, and the first run on a real bot confirms it **[Verify]**. `auth_date` must be within an hour, and never in the future.
+- **The Mini App's `initData`** (claims register T5): checked with Telegram's Ed25519 signature where present (the `signature` field over `<bot id>:WebAppData` and the sorted fields, Telegram's published public key), else with the HMAC: the hex HMAC-SHA-256 of the sorted `key=value` lines (all fields but `hash`, `signature` included, joined by a line feed), keyed with HMAC-SHA-256 of the bot token under the key `WebAppData`. Telegram's page describes the second key both ways round; the prose (`WebAppData` as the key) is followed, and the first run on a real bot confirms it **[Verify]**. `auth_date` must be within an hour, and never in the future.
 - **Updates** are trusted only after the secret header; their content is never trusted beyond who sent them: a `/start` code is looked up, never believed.
 
 ## 3. Data kept
@@ -65,3 +65,16 @@ questions in free text.
   language is kept for a person yet) and looks up the person's chat when it sends: a person who unlinked in between is
   not written to. The button opens `<PASSKEY_ORIGIN>/deals/<id>`; a web app not on https (local) gets no button, since
   Telegram takes only https addresses. Notices name no amounts and no other person.
+- **Step 4, the Mini App (#156).** `telegram/mini-app.ts`: `POST /v1/telegram/mini-app/deals` (the linked person's
+  latest 50 deals, newest moves first: id, state, their side, title, price) and `POST /v1/telegram/mini-app/deals/:id`
+  (one deal, as the web app shows it). Both take only `{ initData }`, are open to anyone, and answer 401
+  `TELEGRAM_DATA_INVALID` unless the data checks out, 403 `TELEGRAM_NOT_LINKED` for an account linked to nobody, and
+  404 for a deal not theirs. Read only: nothing in them moves money.
+- **Either check is enough.** The HMAC (key: HMAC-SHA-256 of the bot token under `WebAppData`; message: every field but
+  `hash`, sorted, one `key=value` a line, as the page defines it) proves the data was made for this bot, since only
+  Telegram and this service hold the token. The Ed25519 `signature` (base64url) over `<bot id>:WebAppData` and the
+  fields but `hash` and `signature` is checked with Telegram's production key,
+  `e7bf03a2fa4602af4580703d88dda5bb59f32ed8b02a56c187fe7d34caed242d` (Telegram's test servers use another, not
+  needed here). `auth_date` must be within the hour and not more than a minute ahead; a field sent twice is refused.
+  Tests make the data as Telegram does, with a made-up token and a stand-in key; the first run on a real bot settles
+  the **[Verify]** above.
