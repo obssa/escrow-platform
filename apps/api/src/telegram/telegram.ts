@@ -114,6 +114,8 @@ export async function makeLinkCode(
       tx,
       { scope: `user:${person.userId} telegram.code`, key: input.idempotencyKey, request: {} },
       async (): Promise<Result<{ expiresAt: number }, TelegramError>> => {
+        // One at a time per person, so requests at once cannot all count the same codes and pass the limit together.
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('telegram-codes:' || $1, 0))", [person.userId]);
         const recent = await tx.query(
           `SELECT count(*)::int AS n FROM app.telegram_link_codes WHERE mode = $1 AND person_id = $2 AND made_at > ${TS(3)} - interval '10 minutes'`,
           [ctx.mode, person.userId, ctx.now()],
@@ -265,10 +267,12 @@ export async function handleUpdate(ctx: TelegramContext, raw: unknown): Promise<
           return ok("welcome" as const);
         }
         const hash = sha256(code);
-        // Offered to this Telegram user; not used until they confirm.
+        // Offered to this Telegram user; not used until they confirm. The first Telegram user to open a code keeps it: a
+        // link that leaks later cannot be taken over by another.
         const found = await tx.query(
           `UPDATE app.telegram_link_codes SET offered_to = $3
-            WHERE code_hash = $1 AND mode = $2 AND used_at IS NULL AND expires_at > ${TS(4)} RETURNING person_id`,
+            WHERE code_hash = $1 AND mode = $2 AND used_at IS NULL AND expires_at > ${TS(4)} AND (offered_to IS NULL OR offered_to = $3)
+            RETURNING person_id`,
           [hash, ctx.mode, from, ctx.now()],
         );
         const person = (found.rows[0] as { person_id: string } | undefined)?.person_id;
@@ -457,12 +461,19 @@ export async function sendTelegram(
       await retryLater(ctx.pool, "outbox", message, "TELEGRAM_SLOW_DOWN", stalled);
       continue;
     }
-    const tokenRefused = answer.status === 401 || answer.status === 404;
-    if (answer.status === 0 || answer.status >= 500 || tokenRefused) {
-      stalled = tokenRefused ? 300 : 30;
+    if (answer.status === 401 || answer.status === 404) {
+      // The bot's token is refused: no message is at fault, so none is counted as failing; all wait until the token is
+      // put right (review of #160).
+      stalled = 300;
+      later += 1;
+      await retryLater(ctx.pool, "outbox", message, "TELEGRAM_TOKEN_REFUSED", stalled);
+      continue;
+    }
+    if (answer.status === 0 || answer.status >= 500) {
+      stalled = 30;
       if (message.failures + 1 < TELEGRAM_LIMITS.tries) {
         later += 1;
-        await failedOnce(ctx.pool, "outbox", message, tokenRefused ? "TELEGRAM_TOKEN_REFUSED" : "TELEGRAM_UNAVAILABLE", backoffSeconds(message.failures, 30));
+        await failedOnce(ctx.pool, "outbox", message, "TELEGRAM_UNAVAILABLE", backoffSeconds(message.failures, 30));
       } else await setAside(ctx.pool, "outbox", message, "TELEGRAM_GAVE_UP");
       continue;
     }

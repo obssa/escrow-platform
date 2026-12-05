@@ -109,6 +109,18 @@ describe("linking a Telegram account", () => {
     expect((await linkOf(context(), { userId: attacker })).linked).toBe(false);
   });
 
+  it("keeps a code for the first Telegram user who opens it: a link that leaks later cannot be taken (review of #160)", async () => {
+    const owner = person();
+    const code = await codeFor(owner);
+    expect(await handleUpdate(context(), said(`/start ${code}`, 541))).toBe("confirm");
+    // Someone else opens the same link: refused, and the owner's button still works.
+    expect(await handleUpdate(context(), said(`/start ${code}`, 542))).toBe("bad_code");
+    expect(await handleUpdate(context(), pressed(code, 542))).toBe("bad_code");
+    expect(await handleUpdate(context(), said(`/start ${code}`, 541))).toBe("confirm");
+    expect(await handleUpdate(context(), pressed(code, 541))).toBe("linked");
+    expect((await linkOf(context(), { userId: owner })).linked).toBe(true);
+  });
+
   it("refuses an old code, and handles each update once, only in private chats", async () => {
     const who = person();
     const code = await codeFor(who);
@@ -189,7 +201,11 @@ describe("linking a Telegram account", () => {
 
   it("gives a person a few link codes in ten minutes, then refuses (review of #154)", async () => {
     const who = person();
-    for (let n = 0; n < TELEGRAM_LIMITS.codesPerTenMinutes; n += 1) await codeFor(who);
+    // Asked for all at once, still only the limit is given (review of #160).
+    const asked = await Promise.all(
+      Array.from({ length: TELEGRAM_LIMITS.codesPerTenMinutes + 3 }, () => makeLinkCode(context(), { userId: who }, { idempotencyKey: key() })),
+    );
+    expect(asked.filter((each) => each.ok).length).toBe(TELEGRAM_LIMITS.codesPerTenMinutes);
     expect(failure(await makeLinkCode(context(), { userId: who }, { idempotencyKey: key() }))).toEqual({ code: "TOO_MANY_LINK_CODES" });
     clock.now = START + 11 * 60_000;
     expect(await codeFor(who)).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -294,8 +310,13 @@ describe("when Telegram is down, or a message cannot be read", () => {
     await tell(db.owner, context().mode, "831", "Hello");
     bot.answer = () => ({ ok: false, status: 401, retryAfterSeconds: null, description: "Unauthorized" });
     expect(await sendTelegram(context())).toEqual({ sent: 0, later: 1 });
-    const kept = await db.owner.query("SELECT last_error, dead_at FROM app.outbox WHERE payload ->> 'chatId' = '831'");
-    expect(kept.rows).toEqual([{ last_error: "TELEGRAM_TOKEN_REFUSED", dead_at: null }]);
+    const kept = await db.owner.query("SELECT last_error, dead_at, failures FROM app.outbox WHERE payload ->> 'chatId' = '831'");
+    expect(kept.rows).toEqual([{ last_error: "TELEGRAM_TOKEN_REFUSED", dead_at: null, failures: 0 }]);
+    // However long the token stays wrong, no message is counted as failing, so none is ever set aside for it (review of #160).
+    await db.owner.query("UPDATE app.outbox SET available_at = now(), failures = $1 WHERE payload ->> 'chatId' = '831'", [TELEGRAM_LIMITS.tries - 1]);
+    expect(await sendTelegram(context())).toEqual({ sent: 0, later: 1 });
+    const still = await db.owner.query("SELECT dead_at, failures FROM app.outbox WHERE payload ->> 'chatId' = '831'");
+    expect(still.rows).toEqual([{ dead_at: null, failures: TELEGRAM_LIMITS.tries - 1 }]);
   });
 
   it("never sends what it cannot read", async () => {
