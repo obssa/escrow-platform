@@ -69,11 +69,19 @@ export function allowed(staff: Staff, permission: StaffPermission): boolean {
 
 export type RequestHeaders = Readonly<Record<string, string | undefined>>;
 
+/**
+ * How a request uses the session: `quiet` is a page waiting to be told of a change (ADR 0010). It does not count as the
+ * person using the service, so a page left open does not keep an idle session alive (review of #191).
+ */
+export interface Use {
+  readonly quiet?: boolean;
+}
+
 export interface Authenticator {
   /** Modes this authenticator may be used in. */
   readonly modes: readonly Mode[];
   /** The signed-in customer, or null. */
-  user(headers: RequestHeaders): Promise<Actor | null>;
+  user(headers: RequestHeaders, use?: Use): Promise<Actor | null>;
   /** The signed-in staff member, or null. */
   staff(headers: RequestHeaders): Promise<Staff | null>;
 }

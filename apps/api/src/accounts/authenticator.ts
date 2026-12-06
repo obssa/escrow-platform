@@ -10,10 +10,10 @@ import { type AccountContext, sessionFor } from "./account-flow.js";
 export function sessionAuthenticator(ctx: AccountContext): Authenticator {
   return {
     modes: ["test", "live"],
-    user: async (headers) => {
+    user: async (headers, use) => {
       const token = bearer(headers);
       if (token === null) return null;
-      const session = await sessionFor(ctx, token);
+      const session = await sessionFor(ctx, token, { touch: use?.quiet !== true });
       return session === null ? null : { userId: session.accountId, session: { sessionId: session.sessionId, provenAt: session.provenAt } };
     },
     staff: async (headers) => {
@@ -38,7 +38,7 @@ export function either(first: Authenticator, second: Authenticator): Authenticat
     modes: first.modes.filter((mode) => second.modes.includes(mode)),
     // The second (the real session) is tried first: a request that carries one is never taken for the test header
     // beside it.
-    user: async (headers) => (await second.user(headers)) ?? first.user(headers),
+    user: async (headers, use) => (await second.user(headers, use)) ?? first.user(headers, use),
     staff: async (headers) => (await second.staff(headers)) ?? first.staff(headers),
   };
 }

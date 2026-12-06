@@ -36,6 +36,14 @@ groups:
         annotations:
           summary: New payments have been paused for 15 minutes.
           runbook_url: https://github.com/obssa/escrow-platform/blob/main/docs/runbooks.md#funding-paused
+      - alert: NotifyQueueFilling
+        expr: max without (instance) (escrow_notify_queue_usage) > 0.5
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: The database's queue of live-status notices is over half full; once full, payments and payouts fail.
+          runbook_url: https://github.com/obssa/escrow-platform/blob/main/docs/runbooks.md#notify-queue-filling
       - alert: AuditLogProblem
         expr: 'increase(escrow_worker_step_failures_total{step="audit"}[15m]) > 0'
         labels:

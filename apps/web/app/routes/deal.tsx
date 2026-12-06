@@ -22,7 +22,7 @@ import {
 import { birr, bothCalendars, KEY_POINTS_TEXT, problemMessage, status } from "../lib/format.js";
 import { metaMessages, useLang, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
-import { liveUrl, watchDeal } from "../lib/live.js";
+import { liveUrl, rereader, watchDeal } from "../lib/live.js";
 import { labelOf, messagesFor } from "../lib/messages.js";
 import { requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
 
@@ -328,16 +328,32 @@ function useLiveDeal(dealId: string, organisation: string | null) {
   const revalidator = useRevalidator();
   const latest = useRef(revalidator);
   latest.current = revalidator;
-  useEffect(
-    () =>
-      watchDeal(liveUrl(dealId, organisation), {
-        refresh: () => {
-          if (latest.current.state === "idle") void latest.current.revalidate();
-        },
-        open: typeof EventSource === "undefined" ? undefined : (url) => new EventSource(url),
-      }),
-    [dealId, organisation],
-  );
+  // One reader for the page's life: a read owed while busy, hidden or offline is made once it is not (review of #191).
+  const reader = useRef<ReturnType<typeof rereader> | null>(null);
+  reader.current ??= rereader({
+    busy: () => latest.current.state !== "idle",
+    hidden: () => typeof document !== "undefined" && document.hidden,
+    online: () => typeof navigator === "undefined" || navigator.onLine,
+    read: () => void latest.current.revalidate(),
+  });
+  // Each time a read ends: anything heard meanwhile is read now.
+  useEffect(() => {
+    if (revalidator.state === "idle") reader.current?.settle();
+  }, [revalidator.state]);
+  useEffect(() => {
+    const settle = (): void => reader.current?.settle();
+    document.addEventListener("visibilitychange", settle);
+    window.addEventListener("online", settle);
+    const stop = watchDeal(liveUrl(dealId, organisation), {
+      refresh: () => reader.current?.refresh(),
+      open: typeof EventSource === "undefined" ? undefined : (url) => new EventSource(url),
+    });
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", settle);
+      window.removeEventListener("online", settle);
+    };
+  }, [dealId, organisation]);
 }
 
 export default function DealPage() {

@@ -149,6 +149,15 @@ export async function observe(pool: Pool, where: { readonly mode: string; readon
         // A pause answers 409, not a server error, so the error-rate alert never sees it (review of #181).
         { name: "escrow_funding_paused", help: "1 while new payments are paused by a person.", value: on.get("funding_paused") === true ? 1 : 0 },
       );
+
+      // How full PostgreSQL's queue of notices is (live deal status, ADR 0010). A listener that stops reading lets it fill;
+      // full, every write that would notify fails, payments and payouts among them (review of #191).
+      const queue = await tx.query("SELECT pg_notification_queue_usage()::float8 AS used");
+      samples.push({
+        name: "escrow_notify_queue_usage",
+        help: "How full the database's queue of notices for live deal status is, from 0 to 1.",
+        value: (queue.rows[0] as { used: number }).used,
+      });
       return ok(undefined);
     },
     1,

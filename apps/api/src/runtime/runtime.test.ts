@@ -507,6 +507,10 @@ describe("the running service in test mode", () => {
 
   it("tells a page watching a deal each time it changes, and only someone who may read the deal (ADR 0010)", async () => {
     const { buyer, dealId, paymentId } = await agreedDeal();
+    // The feed has heard its own notice, sent through the service's pool, before any stream is opened.
+    const proven = Date.now() + 10_000;
+    while (!reported.info.some(([event]) => event === "live_listening") && Date.now() < proven) await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(reported.info.map(([event]) => event)).toContain("live_listening");
     expect((await http("GET", `/v1/deals/${dealId}/live`, { user: person() })).status).toBe(404);
     expect((await http("GET", `/v1/deals/${dealId}/live`)).status).toBe(401);
     const watching = new AbortController();
@@ -538,7 +542,7 @@ describe("the running service in test mode", () => {
     } finally {
       watching.abort();
     }
-    // The service heard its own notice through the pool at start: nothing to say about it.
+    // Nothing went wrong with live status's connection.
     expect(reported.errors.filter(([where]) => where.startsWith("live"))).toEqual([]);
   });
 

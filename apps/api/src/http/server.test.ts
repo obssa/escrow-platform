@@ -10,13 +10,14 @@ import { ADDRESS_LIMITS, resetAddressLimits } from "../accounts/address-limits.j
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { setPayoutsPaused } from "../deals/release-flow.js";
 import { processInbox, processOutbox } from "../deals/worker.js";
-import { listenForChanges } from "../platform/live.js";
+import { LIVE_CHANNEL, type LiveFeed, listenForChanges } from "../platform/live.js";
+import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
 import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
-import { buildServer, openApi, type Route, routes } from "./server.js";
+import { buildServer, type LiveLimits, openApi, type Route, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
@@ -1513,12 +1514,13 @@ describe("what the API answered here", () => {
 });
 
 describe("live deal status (ADR 0010)", () => {
-  it("is refused when the service has no feed, and to anyone who may not read the deal", async () => {
+  it("is refused when the service has no feed, and to anyone who may not read the deal; a HEAD opens nothing", async () => {
     const { dealId, buyer } = await agreedOverHttp();
     const off = await call("GET", `/v1/deals/${dealId}/live`, { user: buyer });
     expect([off.status, off.body.code]).toEqual([503, "LIVE_UNAVAILABLE"]);
     expect((await call("GET", `/v1/deals/${dealId}/live`, { user: kit.person() })).status).toBe(404);
     expect((await call("GET", `/v1/deals/${dealId}/live`)).status).toBe(401);
+    expect((await app.inject({ method: "HEAD", url: `/v1/deals/${dealId}/live`, headers: { "x-test-user": buyer } })).statusCode).toBe(404);
     // Its description says it answers with events.
     const described = (openApi() as { paths: Record<string, Record<string, { responses: { "2XX": unknown } }>> }).paths;
     expect(described["/v1/deals/{id}/live"]?.["get"]?.responses["2XX"]).toEqual({
@@ -1527,56 +1529,63 @@ describe("live deal status (ADR 0010)", () => {
     });
   });
 
-  it("streams `changed` for real changes only, within its limits, says it is still there, and ends in time", async () => {
-    const live = listenForChanges({ connectionString: db.appUri, report: () => undefined, retryMs: 50 });
-    const server = buildServer({
-      ctx: context(),
-      auth: testAuthenticator(),
-      live,
-      liveLimits: { perProcess: 2, perPerson: 1, lifetimeMs: 1_500, heartbeatMs: 200, settleMs: 20 },
-    });
-    try {
-      const url = await server.listen({ host: "127.0.0.1", port: 0 });
-      const { dealId, buyer, seller } = await agreedOverHttp();
-      const open = (user: string) => fetch(`${url}/v1/deals/${dealId}/live`, { headers: { "x-test-user": user } });
-      const reading = async (response: Response) => {
-        const reader = (response.body as ReadableStream<Uint8Array>).getReader();
-        const decoder = new TextDecoder();
-        const seen = { text: "", ended: false };
-        void (async () => {
-          for (;;) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            seen.text += decoder.decode(value, { stream: true });
-          }
-          seen.ended = true;
-        })().catch(() => {
+  /** A server with its own feed, listening on a port, and a reader for its streams. */
+  async function liveServer(
+    limits: Partial<LiveLimits>,
+    feed: LiveFeed = listenForChanges({ connectionString: db.appUri, report: () => undefined, retryMs: 50 }),
+  ) {
+    const metrics = new Metrics();
+    const server = buildServer({ ctx: context(), auth: testAuthenticator(), live: feed, metrics, liveLimits: limits });
+    const url = await server.listen({ host: "127.0.0.1", port: 0 });
+    const open = (dealId: string, user: string) => fetch(`${url}/v1/deals/${dealId}/live`, { headers: { "x-test-user": user } });
+    const read = (response: Response) => {
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+      const seen = { text: "", ended: false };
+      void (async () => {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          seen.text += decoder.decode(value, { stream: true });
+        }
+      })()
+        .catch(() => undefined)
+        .finally(() => {
           seen.ended = true;
         });
-        return seen;
-      };
-      const until = async (check: () => boolean, what: string) => {
-        const deadline = Date.now() + 5_000;
-        while (!check()) {
-          if (Date.now() > deadline) throw new Error(`not in time: ${what}`);
-          await new Promise((resolve) => setTimeout(resolve, 10));
-        }
-      };
-      while (!live.listening) await new Promise((resolve) => setTimeout(resolve, 10));
+      return seen;
+    };
+    return { server, feed, metrics, open, read };
+  }
+  const until = async (check: () => boolean, what: string) => {
+    const deadline = Date.now() + 10_000;
+    while (!check()) {
+      if (Date.now() > deadline) throw new Error(`not in time: ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
 
-      const buyerStream = await open(buyer);
+  it("streams `changed` for real changes only, within its limits, says it is still there, and is ended when the server stops", async () => {
+    const { server, feed, metrics, open, read } = await liveServer({ perProcess: 2, perPerson: 1, lifetimeMs: 60_000, heartbeatMs: 200, settleMs: 20 });
+    try {
+      await until(() => feed.listening, "listening");
+      const { dealId, buyer, seller } = await agreedOverHttp();
+      const buyerStream = await open(dealId, buyer);
       expect(buyerStream.status).toBe(200);
-      const heard = await reading(buyerStream);
+      const heard = read(buyerStream);
       await until(() => heard.text.includes("event: ready"), "ready");
       // One stream for each person here; then the process is full.
-      const again = await open(buyer);
+      const again = await open(dealId, buyer);
       expect([again.status, ((await again.json()) as { code: string }).code]).toEqual([429, "TOO_MANY_LIVE"]);
-      const sellerStream = await open(seller);
+      const sellerStream = await open(dealId, seller);
       expect(sellerStream.status).toBe(200);
-      const full = await open(buyer);
+      const sellerHeard = read(sellerStream);
+      const full = await open(dealId, buyer);
       expect([full.status, ((await full.json()) as { code: string }).code]).toEqual([503, "LIVE_BUSY"]);
-      expect(live.watching).toBe(2);
+      expect(feed.watching).toBe(2);
       await until(() => heard.text.includes(": still here"), "a heartbeat");
+      // Counted by their own gauge, never among the requests' times.
+      expect(metrics.render()).toContain("escrow_live_streams 2");
 
       // A payment is opened: a change. Bookkeeping on it, and a state written as it was, are not.
       heard.text = "";
@@ -1588,17 +1597,59 @@ describe("live deal status (ADR 0010)", () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(heard.text).not.toContain("event: changed");
 
-      // A stream ends after its lifetime; its place is free again.
-      await until(() => heard.ended, "the end of the stream's lifetime");
-      await until(() => live.watching === 0, "both let go");
-      const later = await open(buyer);
-      expect(later.status).toBe(200);
-      await reading(later);
-      expect(live.watching).toBe(1);
-      // Closing the server ends a stream still open, rather than waiting for it.
+      // Stopping the server ends both streams at once, rather than waiting out their lives.
+      const stopping = Date.now();
+      await server.close();
+      expect(Date.now() - stopping).toBeLessThan(5_000);
+      await until(() => heard.ended && sellerHeard.ended, "both ended");
+      expect(feed.watching).toBe(0);
+      expect(metrics.render()).not.toMatch(/escrow_http_request_duration_seconds_count\{[^}]*live/);
     } finally {
       await server.close();
-      await live.close();
+      await feed.close();
+    }
+  });
+
+  it("ends a stream after its lifetime, and frees its place", async () => {
+    const { server, feed, open, read } = await liveServer({ perPerson: 1, lifetimeMs: 300, heartbeatMs: 60_000, settleMs: 20 });
+    try {
+      await until(() => feed.listening, "listening");
+      const { dealId, buyer } = await agreedOverHttp();
+      const first = read(await open(dealId, buyer));
+      await until(() => first.ended, "the end of the stream's lifetime");
+      await until(() => feed.watching === 0, "let go");
+      const later = await open(dealId, buyer);
+      expect(later.status).toBe(200);
+      read(later);
+    } finally {
+      await server.close();
+      await feed.close();
+    }
+  });
+
+  it("opens no stream while the feed has not proved it hears, and ends those open when it stops hearing", async () => {
+    let deaf = false;
+    const feed = listenForChanges({
+      connectionString: db.appUri,
+      report: () => undefined,
+      retryMs: 50,
+      notify: (payload) => (deaf ? Promise.resolve() : db.app.query("SELECT pg_notify($1, $2)", [LIVE_CHANNEL, payload])),
+      proveEveryMs: 100,
+      proveWithinMs: 200,
+    });
+    const { server, open, read } = await liveServer({ heartbeatMs: 50 }, feed);
+    try {
+      const { dealId, buyer } = await agreedOverHttp();
+      await until(() => feed.listening, "proven");
+      const heard = read(await open(dealId, buyer));
+      await until(() => heard.text.includes("event: ready"), "ready");
+      deaf = true;
+      await until(() => heard.ended, "ended once the feed stopped hearing");
+      const refused = await open(dealId, buyer);
+      expect([refused.status, ((await refused.json()) as { code: string }).code]).toEqual([503, "LIVE_UNAVAILABLE"]);
+    } finally {
+      await server.close();
+      await feed.close();
     }
   });
 });

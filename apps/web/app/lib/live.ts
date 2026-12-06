@@ -44,7 +44,6 @@ export function watchDeal(url: string, options: LiveOptions): () => void {
   let polling: unknown = null;
   let reopening: unknown = null;
   let stopped = false;
-  let readyBefore = false;
 
   const poll = (): void => {
     if (polling === null) polling = every(options.refresh, POLL_MS);
@@ -64,9 +63,9 @@ export function watchDeal(url: string, options: LiveOptions): () => void {
     source = opened;
     opened.addEventListener("ready", () => {
       quiet();
-      // Back after a gap: what changed meanwhile was not heard.
-      if (readyBefore) options.refresh();
-      readyBefore = true;
+      // What changed between reading the deal and the stream opening, or while it was lost, was not heard: read it now
+      // (review of #191).
+      options.refresh();
     });
     opened.addEventListener("changed", options.refresh);
     opened.onerror = () => {
@@ -90,5 +89,40 @@ export function watchDeal(url: string, options: LiveOptions): () => void {
     quiet();
     if (reopening !== null) stopAfter(reopening);
     reopening = null;
+  };
+}
+
+/** What the page says about itself, for `rereader`. */
+export interface Page {
+  /** Already reading the deal. */
+  readonly busy: () => boolean;
+  /** Nobody can see it: another tab, or the screen off. */
+  readonly hidden: () => boolean;
+  readonly online: () => boolean;
+  /** Reads the deal again. */
+  readonly read: () => void;
+}
+
+/**
+ * Reads the deal when told to, one read at a time, and none while nobody looks or the device is offline (review of
+ * #191): a read that is not made then is owed, and made by `settle` once the page is idle, shown and online again. So
+ * a change heard during a read is not lost, a hidden page does not keep its session in use, and an offline one does
+ * not show an error in place of the deal.
+ */
+export function rereader(page: Page): { readonly refresh: () => void; readonly settle: () => void } {
+  let owed = false;
+  const refresh = (): void => {
+    if (page.busy() || page.hidden() || !page.online()) {
+      owed = true;
+      return;
+    }
+    owed = false;
+    page.read();
+  };
+  return {
+    refresh,
+    settle: () => {
+      if (owed) refresh();
+    },
   };
 }

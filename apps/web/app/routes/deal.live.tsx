@@ -12,17 +12,45 @@ import { addressOf, currentCaller } from "../lib/session.server.js";
 
 const quiet = (): Response => new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
 
+/**
+ * The streams this server is passing on. When it is told to stop, they are ended at once: the server would otherwise
+ * wait out each one's life before it stops (review of #191). The browser opens it again on a server still running.
+ */
+const open = new Set<AbortController>();
+let ending = false;
+export function endLiveStreams(): void {
+  ending = true;
+  for (const each of open) each.abort();
+  open.clear();
+}
+for (const signal of ["SIGTERM", "SIGINT"] as const)
+  process.once(signal, () => {
+    endLiveStreams();
+    // The server's own handler stops it (react-router-serve does). Where nothing else listens, as in development, the
+    // signal does what it would have done without this one: it ends the process.
+    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+  });
+
 export async function loader({ request, params }: { request: Request; params: { id?: string } }) {
   const caller = await currentCaller(request);
-  if (caller === null) return quiet();
+  if (caller === null || ending) return quiet();
   const organisation = actingFor(new URL(request.url));
+  const mine = new AbortController();
+  open.add(mine);
+  const forget = (): void => void open.delete(mine);
+  request.signal.addEventListener("abort", forget, { once: true });
+  mine.signal.addEventListener("abort", forget, { once: true });
   const upstream = await apiStream(`/v1/deals/${encodeURIComponent(params.id ?? "")}/live`, {
     user: caller,
     address: addressOf(request),
-    signal: request.signal,
+    // Ended when the browser goes, or when this server stops.
+    signal: AbortSignal.any([request.signal, mine.signal]),
     ...(organisation === null ? {} : { organisation }),
   });
-  if (upstream === null) return quiet();
+  if (upstream === null) {
+    forget();
+    return quiet();
+  }
   return new Response(upstream.body, {
     headers: {
       "content-type": "text/event-stream; charset=utf-8",

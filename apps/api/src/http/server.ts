@@ -1795,7 +1795,7 @@ async function callFor(
   const presented = /^Bearer (esk_\S+)$/.exec(headers["authorization"] ?? "")?.[1];
   if (presented !== undefined) actor = await keyActor(route, ctx, request, headers, presented, address);
   else if (route.access === "user") {
-    const found = await auth.user(headers);
+    const found = await auth.user(headers, route.live === true ? { quiet: true } : {});
     if (found === null) throw new Refusal("UNAUTHENTICATED");
     actor = found;
   }
@@ -2114,8 +2114,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // Each request counted by its route's pattern, never the address it was called on: no id reaches the measurements, and
   // an address that matches no route counts as one series, whatever it was.
   const { metrics } = options;
+  const liveRoutes = new Set(routes.filter((route) => route.live === true).map((route) => route.path));
   if (metrics !== undefined)
     app.addHook("onResponse", async (request, reply) => {
+      // A live stream lasts minutes by design: it is counted by its own gauge, never as a slow read (review of #191).
+      if (request.routeOptions.url !== undefined && liveRoutes.has(request.routeOptions.url)) return;
       const labels = { method: request.method, route: request.routeOptions.url ?? "unmatched" };
       metrics.count("escrow_http_requests_total", "Requests answered, by method, route and status.", { ...labels, status: String(reply.statusCode) });
       metrics.observe("escrow_http_request_duration_seconds", "Time to answer a request, by method and route.", labels, reply.elapsedTime / 1000);
@@ -2143,6 +2146,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     app.route({
       method: route.method,
       url: route.path,
+      // A HEAD of a stream would hold a stream's place for its whole life, with nothing to show for it.
+      ...(route.live === true ? { exposeHeadRoute: false } : {}),
       handler: async (request, reply) => {
         const call = await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) =>
           options.onError?.(error),
@@ -2158,16 +2163,21 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
   }
 
-  // Live streams (ADR 0010): counted per process and per person, each ended when the server stops.
+  // Live streams (ADR 0010): counted per process and per person, each ended when the server stops; none opened after.
   const limits: LiveLimits = { ...LIVE_LIMITS, ...options.liveLimits };
   const streams = new Set<() => void>();
   const perPerson = new Map<string, number>();
+  let closing = false;
+  const counted = (): void => metrics?.set("escrow_live_streams", "Live deal status streams open in this process.", {}, streams.size);
+  counted();
   app.addHook("preClose", async () => {
+    closing = true;
     for (const end of [...streams]) end();
   });
   function stream(request: FastifyRequest, reply: FastifyReply, live: NonNullable<RouteResponse["live"]>): FastifyReply {
     const feed = options.live;
-    if (feed === undefined) throw new Refusal("LIVE_UNAVAILABLE");
+    // A feed that has not proved it hears would tell the page "ready" and then nothing: the page checks by itself instead.
+    if (feed === undefined || !feed.listening || closing) throw new Refusal("LIVE_UNAVAILABLE");
     if (streams.size >= limits.perProcess) throw new Refusal("LIVE_BUSY");
     const held = perPerson.get(live.person) ?? 0;
     if (held >= limits.perPerson) throw new Refusal("TOO_MANY_LIVE");
@@ -2194,8 +2204,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       }, limits.settleMs);
     };
     const stop = feed.watch(live.dealId, changed);
-    const beat = setInterval(() => raw.write(": still here\n\n"), limits.heartbeatMs);
-    const ends = setTimeout(() => end(), limits.lifetimeMs);
+    // A feed that stopped hearing ends the stream: the browser comes back, is refused, and checks by itself meanwhile.
+    const beat = setInterval(() => (feed.listening ? raw.write(": still here\n\n") : end()), limits.heartbeatMs);
+    // Spread, so streams opened together (after a deploy) do not all end, and come back, together.
+    const ends = setTimeout(() => end(), limits.lifetimeMs * (0.8 + Math.random() * 0.4));
     let ended = false;
     const end = (): void => {
       if (ended) return;
@@ -2208,9 +2220,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const left = (perPerson.get(live.person) ?? 1) - 1;
       if (left <= 0) perPerson.delete(live.person);
       else perPerson.set(live.person, left);
+      counted();
       raw.end();
     };
     streams.add(end);
+    counted();
     raw.on("close", end);
     raw.on("error", end);
     // Gone before it was watched: nothing would ever end it.

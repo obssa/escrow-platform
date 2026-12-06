@@ -10,7 +10,7 @@ import { payoutsOnOtherKeys } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
 import { keyFingerprint } from "../platform/key-fingerprint.js";
-import { hearsItself, listenForChanges } from "../platform/live.js";
+import { LIVE_CHANNEL, listenForChanges } from "../platform/live.js";
 import { LoggableError } from "../platform/loggable.js";
 import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -115,7 +115,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   const auditPool = config.auditDatabaseUrl === null ? null : connect({ databaseUrl: config.auditDatabaseUrl, poolSize: 1 }, report, AUDIT_CHECK_LIMITS);
   // The logins are what they should be, or the service does not start (security review, 1 Dec 2026).
   try {
-    await checkLogins(pool, auditPool);
+    await checkLogins(pool, auditPool, config.liveDatabaseUrl ?? null);
   } catch (error) {
     await pool.end();
     await auditPool?.end();
@@ -194,9 +194,22 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   };
 
   // Live deal status (ADR 0010): one connection that listens for deals' changes, for every page this process streams to.
+  // It proves it hears by a notice of its own, sent through the service's pool, at start and every minute; one that does
+  // not hear it (through a pool in transaction mode, or half-open) is dropped, and pages check by themselves meanwhile.
   const live = listenForChanges({
     connectionString: config.liveDatabaseUrl ?? config.databaseUrl,
-    report: (event, error) => (error === undefined ? report.info(event) : report.error(event, error)),
+    notify: (payload) => pool.query("SELECT pg_notify($1, $2)", [LIVE_CHANNEL, payload]),
+    report: (event, error) =>
+      event === "live_deaf"
+        ? report.error(
+            "live",
+            new LoggableError(
+              "a notice sent through DATABASE_URL was not heard: LIVE_DATABASE_URL must reach the same PostgreSQL, not through a pool in transaction mode",
+            ),
+          )
+        : error === undefined
+          ? report.info(event)
+          : report.error(event, error),
   });
   const app = buildServer({
     ctx,
@@ -234,16 +247,6 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     ...(auditPool === null ? {} : { auditChecker: auditPool }),
   });
   report.info("listening", { url, mode: config.mode });
-  // A feed that hears nothing fails quietly: pages would fall back to checking by themselves. Said once, at start.
-  void hearsItself(live, pool, 10_000).then((heard) => {
-    if (!heard)
-      report.error(
-        "live",
-        new LoggableError(
-          "a notice sent through DATABASE_URL was not heard: LIVE_DATABASE_URL must reach the same PostgreSQL, not through a pool in transaction mode",
-        ),
-      );
-  });
   if (metricsServer !== null) report.info("metrics", { port: metricsServer.port });
   // Say how many PINs and staff links were made with another accounts key, while a previous key is kept or whenever
   // there are any: the previous key may be dropped only at zero, and without it they no longer work (review of #99).

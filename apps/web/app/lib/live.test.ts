@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type LiveOptions, liveUrl, POLL_MS, REOPEN_MS, type Source, watchDeal } from "./live.js";
+import { type LiveOptions, liveUrl, POLL_MS, REOPEN_MS, rereader, type Source, watchDeal } from "./live.js";
 
 /** A stand-in EventSource and clock: each test says what the server and the network do. */
 class FakeSource implements Source {
@@ -69,10 +69,11 @@ describe("live deal status in the browser (ADR 0010)", () => {
     const source = opened[0] as FakeSource;
     source.emit("ready");
     expect(intervals.size).toBe(0);
-    expect(refreshed()).toBe(0);
+    // What changed while the stream was opening is read at once.
+    expect(refreshed()).toBe(1);
     source.emit("changed");
     source.emit("changed");
-    expect(refreshed()).toBe(2);
+    expect(refreshed()).toBe(3);
     stop();
     expect(source.closed).toBe(true);
   });
@@ -87,7 +88,7 @@ describe("live deal status in the browser (ADR 0010)", () => {
     expect(timeouts.size).toBe(0);
     source.emit("ready");
     expect(intervals.size).toBe(0);
-    expect(refreshed()).toBe(1);
+    expect(refreshed()).toBe(2);
     expect(opened).toHaveLength(1);
   });
 
@@ -163,5 +164,46 @@ describe("live deal status with the browser's own timers", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("reading the deal again", () => {
+  it("one read at a time, none while hidden or offline; what was owed is read once the page is idle, shown and online", () => {
+    const page = { busy: false, hidden: false, online: true, reads: 0 };
+    const { refresh, settle } = rereader({
+      busy: () => page.busy,
+      hidden: () => page.hidden,
+      online: () => page.online,
+      read: () => {
+        page.reads += 1;
+      },
+    });
+    refresh();
+    expect(page.reads).toBe(1);
+    // A change heard while reading is read after it, once.
+    page.busy = true;
+    refresh();
+    refresh();
+    settle();
+    expect(page.reads).toBe(1);
+    page.busy = false;
+    settle();
+    settle();
+    expect(page.reads).toBe(2);
+    // Hidden: nothing until it is shown; offline: nothing until it is back.
+    page.hidden = true;
+    refresh();
+    settle();
+    expect(page.reads).toBe(2);
+    page.hidden = false;
+    page.online = false;
+    settle();
+    expect(page.reads).toBe(2);
+    page.online = true;
+    settle();
+    expect(page.reads).toBe(3);
+    // Nothing owed: nothing read.
+    settle();
+    expect(page.reads).toBe(3);
   });
 });
