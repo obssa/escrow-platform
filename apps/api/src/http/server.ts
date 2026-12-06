@@ -62,7 +62,7 @@ import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret,
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
-import { miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
+import { MINI_APP_LIMITS, miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
 import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
@@ -938,7 +938,10 @@ export const routes: readonly Route[] = [
     summary: "Inside Telegram: the deals of the person whose linked account Telegram's Mini App data is about, to read only.",
     access: "public",
     body: miniAppBody,
-    handle: async (call) => plain((await miniAppDeals(call.ctx, (call.body as z.infer<typeof miniAppBody>).initData)) as unknown as Result<Json, Failure>),
+    handle: async (call) => {
+      miniAppFrom(call);
+      return plain((await miniAppDeals(call.ctx, (call.body as z.infer<typeof miniAppBody>).initData)) as unknown as Result<Json, Failure>);
+    },
   },
   {
     method: "POST",
@@ -946,8 +949,10 @@ export const routes: readonly Route[] = [
     summary: "Inside Telegram: one of that person's deals, as the web app shows it, to read only. Anything that moves money opens the web app.",
     access: "public",
     body: miniAppBody,
-    handle: async (call) =>
-      plain((await miniAppDeal(call.ctx, (call.body as z.infer<typeof miniAppBody>).initData, id(call))) as unknown as Result<Json, Failure>),
+    handle: async (call) => {
+      miniAppFrom(call);
+      return plain((await miniAppDeal(call.ctx, (call.body as z.infer<typeof miniAppBody>).initData, id(call))) as unknown as Result<Json, Failure>);
+    },
   },
   {
     method: "POST",
@@ -1624,6 +1629,11 @@ function backOfficeOnly(route: Route, mode: string, clients: Clients, headers: R
 /** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */
 function tryFrom(call: Call): void {
   if (call.address !== null && !withinLimit("try", call.address, ADDRESS_LIMITS.triesPerTenMinutes, 10 * 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
+}
+
+/** The Mini App's routes are open to anyone and check a signature each time: limited by address (review of #154). */
+function miniAppFrom(call: Call): void {
+  if (call.address !== null && !withinLimit("mini_app", call.address, MINI_APP_LIMITS.perMinute, 60_000)) throw new Refusal("TOO_MANY_REQUESTS");
 }
 
 /** Counts a challenge or a page asked for, apart from tries, with twice their allowance. */

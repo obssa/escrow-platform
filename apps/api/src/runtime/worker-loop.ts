@@ -13,7 +13,7 @@ import type { WebhookContext } from "../organisations/webhooks.js";
 import { type AuditHead, type AuditWatch, newAuditWatch, watchAudit } from "../platform/audit.js";
 import { forgetOldStaffChallenges } from "../staff/staff-flow.js";
 import { lapseOldChanges } from "../staff/team-flow.js";
-import { sendTelegram, type TelegramContext } from "../telegram/telegram.js";
+import { forgetTelegram, sendTelegram, type TelegramContext } from "../telegram/telegram.js";
 
 /**
  * Runs the background work again and again. See docs/02-architecture.md, section 6.
@@ -101,6 +101,7 @@ export async function round(
     ],
     // What the bot says (ADR 0008), after the steps that move money.
     ["telegram", "telegram" in ctx ? () => sendTelegram(ctx as ReleaseContext & Pick<TelegramContext, "telegram">) : undefined],
+    ["telegram_forget", polling && "telegram" in ctx ? () => forgetTelegram(ctx as ReleaseContext & Pick<TelegramContext, "telegram">) : undefined],
     // Last, after the steps that move money: a slow receiver never holds them up (review of #147).
     [
       "webhooks",

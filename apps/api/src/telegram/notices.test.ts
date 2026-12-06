@@ -1,11 +1,12 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, HOUR, START, terms, value } from "../../test/kit.js";
+import { linkTelegram } from "../../test/telegram.js";
 import { requestTermsChange } from "../deals/agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { acceptDelivery, markDelivered, sendPayout, settlePayout } from "../deals/release-flow.js";
 import { allMigrations } from "../platform/migrations.js";
-import { DEAL_TEXT, handleUpdate, makeLinkCode, OPEN_DEAL, sendTelegram, unlink } from "./telegram.js";
+import { DEAL_TEXT, OPEN_DEAL, sendTelegram, unlink } from "./telegram.js";
 
 /** Telling people of their deals in Telegram (R5 step 3; docs/adr/0008-telegram.md), against a simulated Telegram. */
 
@@ -28,19 +29,14 @@ beforeEach(async () => {
   await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE topic = 'telegram.send' AND done_at IS NULL");
 });
 
-let lastUpdate = 50_000;
 let lastChat = 9_000;
 
-/** Links a person's Telegram, as the bot's /start would, and forgets what the bot said about it. Gives the chat. */
+/** Links a person's Telegram, as /start and "Yes, link" would, and forgets what the bot said about it. Gives the chat. */
 async function link(who: string): Promise<string> {
-  const code = value(await makeLinkCode(context(), { userId: who }, { idempotencyKey: key() })).response.code as string;
-  lastUpdate += 1;
   lastChat += 1;
-  const chat = lastChat;
-  const said = { update_id: lastUpdate, message: { text: `/start ${code}`, from: { id: chat }, chat: { id: chat, type: "private" } } };
-  expect(await handleUpdate(context(), said)).toBe("linked");
+  await linkTelegram(context(), who, lastChat, key());
   await db.owner.query("UPDATE app.outbox SET done_at = now() WHERE topic = 'telegram.send' AND done_at IS NULL");
-  return String(chat);
+  return String(lastChat);
 }
 
 /** The notices waiting, as [person, kind], in the order they were queued. */

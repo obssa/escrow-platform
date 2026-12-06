@@ -148,6 +148,36 @@ Run by a review agent that was given the code and the questions, not my reasonin
 
 Not fixed here: a worker past its lease (see the table below), and a real party directory that queries the database inside these transactions could need a second connection (none does today).
 
+## Sixty-eighth independent review, 6 Dec 2026: #154, #155, #158 and #159 (Telegram)
+
+Run by a review agent given the code, not my reasoning; it read the code only (Docker did not answer). The checks of
+Telegram's data, the secret header, the one-use codes and the triggers held; no Telegram id or token leaks. Nothing
+here moves money. Fixed in #160:
+
+| Severity | Finding                                                                                              | Fix                                                                                                                                    |
+| -------- | ---------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Medium   | Anyone could flood the bot; every message queued an answer, and the flood held up everyone's notices | At most one answer waiting for a chat; a test floods one chat                                                                          |
+| Medium   | A Telegram outage held up the worker's money steps: 25 calls of up to 10 s a round                   | The round stops at the first 429, 5xx or no answer, and after 30 s                                                                     |
+| Medium   | The 60-second lease was shorter than a round could take; a second worker could send twice            | A 120-second lease, beyond the 30-second round and one call                                                                            |
+| Medium   | A link sent by someone else tied a person's Telegram to the sender's account unawares                | `/start` asks first, naming the account by its masked number; only the press for that code links; the chat that loses its link is told |
+| Low      | Two presses at once could fail with a unique violation                                               | Locks on the Telegram user, then the person; a test presses twice at once                                                              |
+| Low      | A refused token (401, 404) threw every waiting message away; "chat not found" kept failing           | A refused token waits and tries again; "chat not found" unlinks like a block                                                           |
+| Low      | Update ids and codes were kept for ever; codes unlimited per person                                  | Forgotten after two days and a day; five codes in ten minutes                                                                          |
+| Low      | Update ids were not kept by mode                                                                     | Kept by mode                                                                                                                           |
+| Low      | Telegram's 30 a second held only at the default worker interval                                      | At least a second between rounds with the bot set up; one a chat per process noted for R6                                              |
+| Low      | The ADR said updates went through the inbox and that Ed25519 was checked first                       | The ADR says what the code does                                                                                                        |
+| Low      | The Mini App's public routes had no limit per address                                                | Sixty a minute per address                                                                                                             |
+
+## Sixty-ninth independent review, 6 Dec 2026: #160 (the fixes of the sixty-eighth)
+
+Run by a review agent given the code, not my reasoning. Nothing that moves money. Fixed in #160 before it merged:
+
+| Severity   | Finding                                                                                                                 | Fix                                                                                                          |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Low-medium | A refused token still counted a failure against each waiting message, so a token wrong for a day set every notice aside | A refused token counts no failure; every message waits until it is put right; a test runs it at the last try |
+| Low        | Anyone who later opened a leaked link code took the confirmation from its first opener                                  | The first Telegram user to open a code keeps it; a test opens it from a second account                       |
+| Low        | Link codes asked for all at once could pass the limit of five together                                                  | Counted one at a time per person; a test asks for eight at once                                              |
+
 ## Sixty-seventh independent review, 3 Dec 2026: #148, #150 and #151 (the developer screens, the SDK, R4's gate)
 
 Run by a review agent given the code, not my reasoning; it ran the web, SDK and type checks, and a throwaway SDK test. Nothing that moves money; no key or secret leaks from the screens. Fixed in #152:
