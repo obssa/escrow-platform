@@ -35,3 +35,24 @@ person's Telegram user id is personal data: never logged, never in an organisati
 
 Ad and channel deals; groups; payments inside Telegram (never: CLAUDE.md, no Telegram Stars); a bot that answers
 questions in free text.
+
+## 5. Build notes
+
+- **Step 2, linking (#154).** Migration 0065 (`app.telegram_link_codes`, `app.telegram_links`, `app.telegram_updates`);
+  `telegram/telegram.ts`; `platform/telegram-client.ts`. Routes: `POST /v1/telegram/link-code` (201, the code and the
+  `t.me` address shown once; a repeat of the request gets `code: null`), `GET /v1/telegram/link` (linked or not, and
+  since when; never the Telegram account), `POST /v1/telegram/unlink`, and `POST /v1/webhooks/telegram`.
+- **The webhook handles an update in the request**, not through the inbox as planned above: handling is a few rows in
+  one transaction, with no call outward (what the bot says is queued in the outbox), so it answers well inside
+  Telegram's wait. The update's `update_id` is kept in the same transaction, so an update sent twice is handled once.
+  Without the right secret header, or with Telegram off, the answer is 404. A body that is not JSON is answered 200,
+  since Telegram would only send it again.
+- **One Telegram account per person and one person per account**: a new link lets go of the old one
+  (`unlinked_by = 'relinked'`); `/stop` (`bot_stop`), the web app (`person`) and a chat that blocks the bot (`blocked`,
+  from Telegram's 403) unlink. Only private chats are answered.
+- **Sending**: the worker's `telegram` step takes at most 25 messages a round, one to a chat (the rest wait a second).
+  A 429 waits as long as Telegram says; no answer or a 5xx waits longer each time and is set aside after 30 tries;
+  any other refusal is set aside at once. Off (no bot settings), nothing is sent and messages wait.
+- **Settings**: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (32 to 256 of Telegram's allowed characters, and not
+  the same as any other secret) and `TELEGRAM_BOT_USERNAME`, all three or none. The token sits in the address of
+  every Bot API call, so a failure is recorded only as Telegram's status, never the address.

@@ -8,10 +8,12 @@ import { settlePayment, startPayment } from "../src/deals/funding-flow.js";
 import type { ReleaseContext } from "../src/deals/release-flow.js";
 import type { Terms } from "../src/deals/terms.js";
 import type { WebhookContext } from "../src/organisations/webhooks.js";
+import type { TelegramAnswer } from "../src/platform/telegram-client.js";
 import type { WebhookAnswer, WebhookRequest } from "../src/platform/webhook-transport.js";
+import type { TelegramContext } from "../src/telegram/telegram.js";
 
 /** Everything the service is given, as the tests give it. */
-export type KitContext = ReleaseContext & AccountContext & Pick<WebhookContext, "webhooks">;
+export type KitContext = ReleaseContext & AccountContext & Pick<WebhookContext, "webhooks"> & Pick<TelegramContext, "telegram">;
 
 /** Shared by the deal-flow tests: a clock the test controls, made-up people, a simulated provider and shortcuts to reach a state. */
 
@@ -50,6 +52,11 @@ export function createKit(db: () => TestDatabase) {
   const destinations = new Map<string, Destination>();
   /** Where a webhook's name leads, when a test says so. */
   const names = new Map<string, readonly string[]>();
+  /** What the bot was asked to do, and how Telegram answers (yes unless a test says otherwise). */
+  const bot: {
+    calls: { method: string; payload: Readonly<Record<string, unknown>> }[];
+    answer: (method: string, payload: Readonly<Record<string, unknown>>) => TelegramAnswer;
+  } = { calls: [], answer: () => ({ ok: true, result: {} }) };
   /** The webhooks sent, and how the receiver answers (200 unless a test says otherwise). */
   const hooks: { sent: WebhookRequest[]; answer: (request: WebhookRequest) => WebhookAnswer } = {
     sent: [],
@@ -83,6 +90,16 @@ export function createKit(db: () => TestDatabase) {
       send: (request: WebhookRequest) => {
         hooks.sent.push(request);
         return Promise.resolve(hooks.answer(request));
+      },
+    },
+    // A bot that is set up, whose calls the tests read and answer.
+    telegram: {
+      botToken: `12345678:${"t".repeat(35)}`,
+      webhookSecret: "s".repeat(40),
+      botUsername: "escrow_test_bot",
+      call: (method: string, payload: Readonly<Record<string, unknown>>) => {
+        bot.calls.push({ method, payload });
+        return Promise.resolve(bot.answer(method, payload));
       },
     },
     passkeys: { origin: "http://localhost:5173", rpID: "localhost", rpName: "Escrow" },
@@ -140,5 +157,5 @@ export function createKit(db: () => TestDatabase) {
       },
     }) as PaymentProvider;
 
-  return { clock, sim, sms, levels, destinations, names, hooks, person, key, context, proposed, agree, agreed, active, providerLike };
+  return { clock, sim, sms, levels, destinations, names, hooks, bot, person, key, context, proposed, agree, agreed, active, providerLike };
 }

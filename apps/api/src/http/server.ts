@@ -62,6 +62,7 @@ import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret,
 import type { Answer, Json } from "../platform/idempotency.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
+import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
 import {
@@ -117,7 +118,7 @@ type Access =
   | "provider";
 
 /** Everything a request may need: the deal and money code's context, and the accounts'. */
-export type ServerContext = ReleaseContext & AccountContext & Pick<WebhookContext, "webhooks">;
+export type ServerContext = ReleaseContext & AccountContext & Pick<WebhookContext, "webhooks"> & Pick<TelegramContext, "telegram">;
 
 export interface Call {
   readonly ctx: ServerContext;
@@ -887,6 +888,47 @@ export const routes: readonly Route[] = [
           code: (call.body as z.infer<typeof handoverBody>).code,
         }),
       ),
+  },
+  {
+    method: "POST",
+    path: "/v1/webhooks/telegram",
+    summary: "Where Telegram sends the bot's updates. Answered only with Telegram's secret header; each update handled once.",
+    access: "provider",
+    handle: async ({ ctx, raw, headers }) => {
+      // Not Telegram, or Telegram is off: nothing is here.
+      if (!fromTelegram(ctx.telegram, headers["x-telegram-bot-api-secret-token"])) throw new Refusal("NOT_FOUND");
+      let update: unknown = null;
+      try {
+        update = JSON.parse(Buffer.from(raw).toString("utf8"));
+      } catch {
+        // Answered all the same: Telegram would only send it again.
+      }
+      await handleUpdate(ctx, update);
+      return { status: 200, body: {} };
+    },
+  },
+  {
+    method: "POST",
+    path: "/v1/telegram/link-code",
+    summary: "A one-use code, and the address that opens the bot with it, to link the person's Telegram. Shown once; ten minutes.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) => answer(await makeLinkCode(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey }), 201),
+  },
+  {
+    method: "GET",
+    path: "/v1/telegram/link",
+    summary: "Whether the person's Telegram is linked, and since when; never the Telegram account itself.",
+    access: "user",
+    handle: async (call) => ({ status: 200, body: (await linkOf(call.ctx, call.actor)) as unknown as Json }),
+  },
+  {
+    method: "POST",
+    path: "/v1/telegram/unlink",
+    summary: "Unlinks the person's Telegram; the bot says so in the chat.",
+    access: "user",
+    idempotent: true,
+    handle: async (call) => answer(await unlink(call.ctx, call.actor, { idempotencyKey: call.idempotencyKey })),
   },
   {
     method: "POST",

@@ -11,6 +11,7 @@ import { buildServer, type ServerContext } from "../http/server.js";
 import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { LoggableError } from "../platform/loggable.js";
 import { allMigrations } from "../platform/migrations.js";
+import { telegramClient } from "../platform/telegram-client.js";
 import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import type { Config } from "./config.js";
@@ -114,6 +115,15 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       ...(config.accountsSecretPrevious === null ? {} : { accountsPrevious: config.accountsSecretPrevious }),
       payoutFingerprint: config.payoutFingerprintSecret,
       ...(config.payoutFingerprintSecretPrevious === null ? {} : { payoutFingerprintPrevious: config.payoutFingerprintSecretPrevious }),
+    },
+    telegram: {
+      botToken: config.telegram?.botToken ?? null,
+      webhookSecret: config.telegram?.webhookSecret ?? null,
+      botUsername: config.telegram?.botUsername ?? null,
+      call:
+        config.telegram === null
+          ? () => Promise.resolve({ ok: false, status: 0, retryAfterSeconds: null, description: "OFF" })
+          : telegramClient(config.telegram.botToken),
     },
     webhooks: {
       secretsKey: config.webhookSecretsKey,
