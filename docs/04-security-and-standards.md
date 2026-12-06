@@ -160,7 +160,7 @@ The system provides the tools; the policies behind them are **[Counsel]**.
 
 - Backups: continuous WAL archive and nightly base backup, encrypted, to a second location in Ethiopia; monthly restore test with a written result.
 - Incident runbooks: suspected double payout, coverage below 100%, provider outage, key leak, data breach, account-takeover wave, clone bot.
-- Kill switches: pause payouts; pause new funding; disable a provider; disable an organisation's keys (#182: back office, Organisation keys).
+- Kill switches: pause payouts; pause new funding (#181: no new payment is opened at the provider; one already open can still be paid, and money that arrives is booked); disable a provider (both pauses together, while there is one provider); disable an organisation's keys (#182: back office, Organisation keys). Back office: Switches. Each change is kept with who made it; switching one on again asks for the staff member's passkey.
 - Before live money: an independent penetration test and a review of money-path code by someone other than the author. After launch: a published way to report vulnerabilities.
 
 ## 10. Standards we design to

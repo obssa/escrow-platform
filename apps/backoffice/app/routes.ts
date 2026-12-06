@@ -4,6 +4,7 @@ export default [
   index("routes/work.tsx"),
   route("deals/:id", "routes/deal.tsx"),
   route("disputes/:id", "routes/dispute.tsx"),
+  route("switches", "routes/switches.tsx"),
   route("payouts", "routes/payouts.tsx"),
   route("team", "routes/team.tsx"),
   route("org-keys", "routes/org-keys.tsx"),
