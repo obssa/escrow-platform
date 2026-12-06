@@ -37,6 +37,8 @@ const PRICE = "50000"; // 500.00 birr: small, so the placeholder launch caps are
 const paymentToFunded = new Trend("payment_to_funded", true);
 const dealsStarted = new Counter("deals_started");
 const dealsReleased = new Counter("deals_released");
+/** Deals that stopped part way (a refusal, or never funded): fail() alone ends the iteration but fails nothing (review of #185). */
+const dealsFailed = new Counter("deals_failed");
 
 export const options = {
   scenarios: {
@@ -58,6 +60,8 @@ export const options = {
       // A deal takes several seconds, most of it waiting for the money to be held.
       preAllocatedVUs: Math.max(5, Math.ceil(DEALS_PER_MINUTE / 4)),
       maxVUs: Math.max(20, DEALS_PER_MINUTE * 2),
+      // A deal started near the end is let finish, so the check afterwards finds every deal finished.
+      gracefulStop: "2m",
     },
   },
   thresholds: {
@@ -66,6 +70,9 @@ export const options = {
     payment_to_funded: ["p(99)<5000"],
     http_req_failed: ["rate<0.001"],
     checks: ["rate>0.999"],
+    deals_failed: ["count==0"],
+    // Fewer started than the model asked for: the load applied was less than claimed.
+    dropped_iterations: ["count==0"],
   },
   summaryTrendStats: ["med", "p(95)", "p(99)", "max", "count"],
   // At 30,000 people, setup makes 200 deals one after another.
@@ -97,10 +104,10 @@ function terms() {
 }
 
 /** One deal agreed by both sides; returns its id. */
-function agreed(buyer, seller, key) {
-  const deal = send("POST", "/v1/deals", buyer, "write", "propose", { side: "buyer", counterpartyId: seller, terms: terms() }, key("propose"));
-  for (const point of POINTS) send("POST", `/v1/deals/${deal.id}/key-points/${point}/confirm`, seller, "write", "confirm point", { version: 1 }, key(point));
-  send("POST", `/v1/deals/${deal.id}/accept`, seller, "write", "accept", { version: 1 }, key("accept"));
+function agreed(buyer, seller, key, kind) {
+  const deal = send("POST", "/v1/deals", buyer, kind, "propose", { side: "buyer", counterpartyId: seller, terms: terms() }, key("propose"));
+  for (const point of POINTS) send("POST", `/v1/deals/${deal.id}/key-points/${point}/confirm`, seller, kind, "confirm point", { version: 1 }, key(point));
+  send("POST", `/v1/deals/${deal.id}/accept`, seller, kind, "accept", { version: 1 }, key("accept"));
   return deal.id;
 }
 
@@ -119,7 +126,8 @@ export function setup() {
   for (let n = 0; n < READ_DEALS; n += 1) {
     const buyer = `${run}_rb${n}`;
     const seller = `${run}_rs${n}`;
-    deals.push({ id: agreed(buyer, seller, (step) => `${run}-r${n}-${step}`), buyer, seller });
+    // Tagged apart: made one after another with nothing else running, they would flatter the writes' times (review of #185).
+    deals.push({ id: agreed(buyer, seller, (step) => `${run}-r${n}-${step}`, "setup"), buyer, seller });
   }
   return { run, deals };
 }
@@ -137,7 +145,21 @@ export function dealing(data) {
   const seller = `${data.run}_s${id}`;
   const key = (step) => `${data.run}-${id}-${step}`;
   dealsStarted.add(1);
-  const dealId = agreed(buyer, seller, key);
+  try {
+    wholeDeal(buyer, seller, key);
+    dealsReleased.add(1);
+  } catch (error) {
+    dealsFailed.add(1);
+    throw error;
+  }
+}
+
+/**
+ * Times from asking to pay until the deal shows funded, as the buyer sees it: the simulated customer's payment and up to
+ * 250 ms of polling included, so it can only overstate docs/02's callback-to-funded time, never hide a miss.
+ */
+function wholeDeal(buyer, seller, key) {
+  const dealId = agreed(buyer, seller, key, "write");
   const began = Date.now();
   const payment = send("POST", `/v1/deals/${dealId}/payments`, buyer, "write", "start payment");
   // The simulated customer pays at the provider: not one of ours, so not a write of ours.
@@ -146,7 +168,6 @@ export function dealing(data) {
   paymentToFunded.add(Date.now() - began);
   send("POST", `/v1/deals/${dealId}/deliver`, seller, "write", "deliver", undefined, key("deliver"));
   send("POST", `/v1/deals/${dealId}/accept-delivery`, buyer, "write", "accept delivery", undefined, key("release"));
-  dealsReleased.add(1);
 }
 
 export function handleSummary(data) {
@@ -162,7 +183,7 @@ export function handleSummary(data) {
     `Reads p95 ${ms(metric("http_req_duration{kind:read}")["p(95)"])} (target 300 ms)`,
     `Writes p95 ${ms(metric("http_req_duration{kind:write}")["p(95)"])} (target 500 ms)`,
     `Payment to funded p99 ${ms(metric("payment_to_funded")["p(99)"])} (target 5000 ms)`,
-    `Deals: ${metric("deals_started").count ?? 0} started, ${metric("deals_released").count ?? 0} released; dropped for want of time: ${metric("dropped_iterations").count ?? 0}`,
+    `Deals: ${metric("deals_started").count ?? 0} started, ${metric("deals_released").count ?? 0} released, ${metric("deals_failed").count ?? 0} failed; dropped for want of time: ${metric("dropped_iterations").count ?? 0}`,
     failed.length === 0 ? "Every target met." : `Missed: ${failed.join(", ")}`,
     "",
   ];
