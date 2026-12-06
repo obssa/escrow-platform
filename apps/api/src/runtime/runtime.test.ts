@@ -768,8 +768,9 @@ describe("the running service in test mode", () => {
     const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });
     expect((await fetch(`${second.url}/readyz`)).status).toBe(200);
     await second.stop();
-    // The worker may seal audit records before it stops, and says the chain's newest hash when it does: not an error.
-    expect(events.filter((event) => event !== "audit_head")).toEqual(["listening", "stopped"]);
+    // The worker may seal audit records before it stops, and says the chain's newest hash when it does; live status's
+    // connection says when it listens, in its own time. Neither is an error.
+    expect(events.filter((event) => event !== "audit_head" && event !== "live_listening")).toEqual(["listening", "stopped"]);
     await expect(fetch(`${second.url}/healthz`)).rejects.toThrow();
   });
 

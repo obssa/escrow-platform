@@ -91,6 +91,7 @@ const ORG_ROUTES: Readonly<Record<string, { readonly body?: unknown; readonly qu
 /** A body each deal route a member may use for an organisation takes. Making a deal is not about another's: left out. */
 const DEAL_ROUTES: Readonly<Record<string, { readonly body?: unknown }>> = {
   "GET /v1/deals/:id": {},
+  "GET /v1/deals/:id/live": {},
   "POST /v1/deals/:id/key-points/:point/confirm": { body: { version: 1 } },
   "POST /v1/deals/:id/accept": { body: { version: 1 } },
   "POST /v1/deals/:id/terms": { body: { terms: terms(), reason: "A better price" } },
