@@ -249,6 +249,7 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `PUT /v1/staff/switches/payouts-paused`              | Staff with the role          | Pause or resume all payouts                                                                    |
 | `GET /v1/staff/switches/funding-paused`              | Staff with the role          | Whether new payments are paused, and who changed it last and when                              |
 | `PUT /v1/staff/switches/funding-paused`              | Staff with the role          | Pause or resume the opening of new payments; payments already open carry on                    |
+| `POST /v1/staff/orgs/{id}/keys/revoke-all`           | Staff with the role          | Revoke every API key of one organisation and the webhooks they added, with a reason            |
 | `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role          | Send a payout again after fixing what stopped it                                               |
 | `POST /v1/staff/refunds/{id}/requeue`                | Staff with the role          | Send a refund again after fixing what stopped it                                               |
 | `POST /v1/staff/payouts/{id}/lift-hold`              | Staff with the role          | Lift a hold once the provider no longer says an earlier attempt was made                       |

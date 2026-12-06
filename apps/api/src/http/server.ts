@@ -41,7 +41,7 @@ import {
   resolvePayoutHoldAsMade,
   switchPayouts,
 } from "../deals/release-flow.js";
-import { type ApiScope, KEY_LIMITS, keyCaller, listKeys, makeKey, revokeKey } from "../organisations/api-keys.js";
+import { type ApiScope, KEY_LIMITS, keyCaller, listKeys, makeKey, revokeAllKeys, revokeKey } from "../organisations/api-keys.js";
 import { DEAL_VIEWS, type DealListView, listOrgDeals, orgSummary } from "../organisations/org-deal-list.js";
 import {
   acceptInvite,
@@ -78,6 +78,7 @@ import {
   disputeBody,
   handledBody,
   handoverBody,
+  keysOffBody,
   linkBuyBody,
   linkCreateBody,
   linkTermsBody,
@@ -1377,6 +1378,23 @@ export const routes: readonly Route[] = [
     idempotent: true,
     staffStepUp: true,
     handle: async (call) => answer(await approvePayout(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/orgs/:id/keys/revoke-all",
+    summary: "Revoke every API key of one organisation at once, with a reason, in an incident. Never delayed by a second check.",
+    access: "staff",
+    permission: "org.keys.revoke",
+    idempotent: true,
+    body: keysOffBody,
+    handle: async ({ ctx, staff, body, idempotencyKey, params }) =>
+      answer(
+        (await revokeAllKeys(ctx, staff.staffId, {
+          idempotencyKey,
+          organisationId: String(params["id"]),
+          reason: (body as z.infer<typeof keysOffBody>).reason,
+        })) as Result<Answer<Json>, Failure>,
+      ),
   },
   {
     method: "GET",

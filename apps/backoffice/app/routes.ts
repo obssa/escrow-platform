@@ -7,6 +7,7 @@ export default [
   route("switches", "routes/switches.tsx"),
   route("payouts", "routes/payouts.tsx"),
   route("team", "routes/team.tsx"),
+  route("org-keys", "routes/org-keys.tsx"),
   route("sign-in", "routes/sign-in.tsx"),
   route("sign-in/passkey", "routes/sign-in.passkey.tsx"),
   route("enrol", "routes/enrol.tsx"),

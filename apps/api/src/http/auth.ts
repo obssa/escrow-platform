@@ -44,6 +44,8 @@ export const STAFF_PERMISSIONS = {
   "payouts.pause": ["administrator", "finance"],
   /** Stop or allow new payments being opened (docs/04, section 9). */
   "funding.pause": ["administrator", "finance"],
+  /** Revoke every API key of one organisation at once, in an incident (docs/04, section 9). */
+  "org.keys.revoke": ["administrator", "compliance"],
   /** Send a payout again after fixing what stopped it. */
   "payout.requeue": ["administrator", "finance"],
   "dispute.decide": ["administrator", "dispute_handler"],
