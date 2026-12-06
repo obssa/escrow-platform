@@ -56,3 +56,12 @@ questions in free text.
 - **Settings**: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` (32 to 256 of Telegram's allowed characters, and not
   the same as any other secret) and `TELEGRAM_BOT_USERNAME`, all three or none. The token sits in the address of
   every Bot API call, so a failure is recorded only as Telegram's status, never the address.
+- **Step 3, telling people of their deals (#155).** Migration 0066: triggers on deal, payout and refund events queue a
+  `telegram.send` notice for each linked side, in the same transaction as the move, so none is missed and none is sent
+  for a move that was undone. Never to the person who made the move; both sides when the system did (both accepted,
+  a payment arrived). Kinds: proposed, changed, agreed, funded, delivered, disputed, decided, released, cancelled,
+  expired, payout_paid (to the seller), refund_paid (to the buyer).
+- **A notice carries only who, what kind and which deal.** The worker writes the words (in Amharic and English: no
+  language is kept for a person yet) and looks up the person's chat when it sends: a person who unlinked in between is
+  not written to. The button opens `<PASSKEY_ORIGIN>/deals/<id>`; a web app not on https (local) gets no button, since
+  Telegram takes only https addresses. Notices name no amounts and no other person.

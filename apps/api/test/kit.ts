@@ -97,6 +97,7 @@ export function createKit(db: () => TestDatabase) {
       botToken: `12345678:${"t".repeat(35)}`,
       webhookSecret: "s".repeat(40),
       botUsername: "escrow_test_bot",
+      webOrigin: "https://escrow.example",
       call: (method: string, payload: Readonly<Record<string, unknown>>) => {
         bot.calls.push({ method, payload });
         return Promise.resolve(bot.answer(method, payload));
