@@ -49,6 +49,14 @@ A payout or refund has waited an hour for a person (`NEEDS_ATTENTION`): the prov
 
 The worker tried a message many times and gave up (`escrow_queue_set_aside` went up). The work queue shows it as `worker.set_aside` with the last error code. Fix the cause (a provider outage, a bad destination), then **Retry** it from the work queue.
 
+## Provider unavailable
+
+The payment provider has not answered for ten minutes: after five calls in a row with no answer, each process stops calling it for 30 seconds, then tries one call (`provider_unavailable` and `provider_answering` in the log). Meanwhile payments cannot start, and payouts, refunds and checks of payments wait; nothing is booked as paid or failed, and each is asked again under its own reference once the provider answers.
+
+1. Check the provider's status page and tell the owner's contact there.
+2. If it lasts, tell customers in the app that payments and payouts are delayed (docs/02, section 12).
+3. Nothing to undo afterwards: the worker catches up by itself. Watch [Transfers backlog](#transfers-backlog) go back to zero.
+
 ## Transfers backlog
 
 A payout or refund that is due has waited five minutes to be sent. Check, in order: is the worker running ([Worker stalled](#worker-stalled))? Are payouts paused (then this is expected)? Is the provider failing (`worker.outbox` errors in the log)? Each transfer has one reference, so a slow send never pays twice.

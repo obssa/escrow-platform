@@ -202,6 +202,7 @@ describe("the service with a measurements port", () => {
     expect(text).not.toContain("no-such-thing");
     expect(text).toContain('escrow_http_request_duration_seconds_bucket{method="GET",route="/readyz",le="+Inf"} 1\n');
     expect(text).toContain("escrow_observe_ok 1\n");
+    expect(text).toContain("escrow_provider_unavailable 0\n");
     expect(text).toContain("escrow_worker_last_round_timestamp_seconds ");
     expect(text).toMatch(/escrow_books_check_ok [01]\n/);
     // Not served where the API is.
