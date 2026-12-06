@@ -55,7 +55,9 @@ export type LinkDealError =
   /** This buyer already has a deal from this link that is not paid yet: that one is paid or cancelled first. */
   | { readonly code: "UNPAID_DEAL_OPEN"; readonly dealId: string }
   /** What the buyer would pay is not what they were shown (the rules changed since): they must read it again. */
-  | { readonly code: "QUOTE_CHANGED" };
+  | { readonly code: "QUOTE_CHANGED" }
+  /** Paying is paused in an incident (docs/04, section 9): no deal is made that could not be paid. */
+  | { readonly code: "FUNDING_PAUSED" };
 
 export async function buyFromLink(
   ctx: Context,
@@ -99,6 +101,9 @@ export async function buyFromLink(
       if (link === undefined) return err({ code: "NOT_FOUND" });
       if (link.disabled) return err({ code: "LINK_UNAVAILABLE", reason: "disabled" });
       if (link.ends_at !== null && Number(link.ends_at) <= now) return err({ code: "LINK_UNAVAILABLE", reason: "ended" });
+      // A deal from a link is made to be paid at once: while paying is paused, none is made, so none waits unpayable.
+      const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'funding_paused'");
+      if ((paused.rows[0] as { is_on: boolean }).is_on) return err({ code: "FUNDING_PAUSED" });
       // Its places are taken by its deals still going: one cancelled or expired gives its place back (review of #118).
       // Counted under the link's row lock, which every deal made from it takes first.
       const going = await tx.query(

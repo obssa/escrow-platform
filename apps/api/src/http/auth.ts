@@ -42,6 +42,8 @@ export const STAFF_PERMISSIONS = {
   "payout.approve": ["administrator", "finance"],
   /** Stop or allow all payouts. */
   "payouts.pause": ["administrator", "finance"],
+  /** Stop or allow new payments being opened (docs/04, section 9). */
+  "funding.pause": ["administrator", "finance"],
   /** Send a payout again after fixing what stopped it. */
   "payout.requeue": ["administrator", "finance"],
   "dispute.decide": ["administrator", "dispute_handler"],

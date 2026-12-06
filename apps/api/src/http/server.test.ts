@@ -417,6 +417,73 @@ describe("who may do what", () => {
     expect([twice.status, twice.body.code, twice.body.state]).toEqual([409, "WRONG_PAYOUT_STATE", "APPROVED"]);
   });
 
+  it("pausing new payments refuses to open one, keeps one already open payable, and books money that arrives (docs/04, section 9)", async () => {
+    const pause = (staff: string, paused: unknown, k: string | null = key()) =>
+      call("PUT", "/v1/staff/switches/funding-paused", { staff, body: { paused }, ...(k === null ? {} : { key: k }) });
+    expect((await pause("staff_2:support", true)).status).toBe(403);
+    expect((await pause("staff_1:finance", "yes")).status).toBe(400);
+    expect((await pause("staff_1:finance", true, null)).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+
+    // A payment opened before the pause; one whose opening got no answer (left CREATED); a link to buy from.
+    const before = await agreedOverHttp();
+    const open = await call("POST", `/v1/deals/${before.dealId}/payments`, { user: before.buyer });
+    expect(open.status).toBe(200);
+    const unanswered = await agreedOverHttp();
+    sim.faults.outages = 1;
+    expect((await call("POST", `/v1/deals/${unanswered.dealId}/payments`, { user: unanswered.buyer })).body.code).toBe("PROVIDER_UNAVAILABLE");
+    const after = await agreedOverHttp();
+    const owner = kit.person();
+    const org = (await call("POST", "/v1/orgs", { user: owner, key: key(), body: { name: "Paused Trading PLC" } })).body.id as string;
+    kit.levels.set(org, "L2");
+    const { delivery: _delivery, ...rest } = terms();
+    const link = await call("POST", `/v1/orgs/${org}/links`, {
+      user: owner,
+      key: key(),
+      body: { terms: { ...rest, delivery: { method: "shipped", hours: 48 } } },
+    });
+    const shown = await call("GET", `/v1/links/${link.body.code}`);
+    const buy = { version: 1, confirmed: [...KEY_POINTS], buyerPays: shown.body.quote.buyerPays };
+
+    try {
+      expect((await pause("staff_1:finance", true)).body).toEqual({ paused: true });
+      const seen = await call("GET", "/v1/staff/switches/funding-paused", { staff: "staff_4:compliance" });
+      expect([seen.status, seen.body.paused, seen.body.changedById]).toEqual([200, true, "staff_1"]);
+      expect((await call("GET", "/v1/staff/switches/funding-paused", { staff: "staff_6:dispute_handler" })).status).toBe(403);
+      // The payouts switch is its own.
+      expect((await call("GET", "/v1/staff/switches/payouts-paused", { staff: "staff_4:compliance" })).body.paused).toBe(false);
+
+      // No new payment is opened, and nothing reaches the provider: not a new one, nor one left unopened.
+      const refused = await call("POST", `/v1/deals/${after.dealId}/payments`, { user: after.buyer });
+      expect([refused.status, refused.body.code]).toEqual([409, "FUNDING_PAUSED"]);
+      expect((await db.app.query("SELECT count(*)::int AS n FROM app.payments WHERE deal_id = $1", [after.dealId])).rows).toEqual([{ n: 0 }]);
+      expect((await call("POST", `/v1/deals/${unanswered.dealId}/payments`, { user: unanswered.buyer })).body.code).toBe("FUNDING_PAUSED");
+      expect((await db.app.query("SELECT state FROM app.payments WHERE deal_id = $1", [unanswered.dealId])).rows).toEqual([{ state: "CREATED" }]);
+      // No deal is made from a link, since it could not be paid.
+      const bought = await call("POST", `/v1/links/${link.body.code}/deals`, { user: kit.person(), key: key(), body: buy });
+      expect([bought.status, bought.body.code]).toEqual([409, "FUNDING_PAUSED"]);
+      // The one already open is still the buyer's to pay, and money paid into it is booked.
+      const again = await call("POST", `/v1/deals/${before.dealId}/payments`, { user: before.buyer });
+      expect([again.status, again.body.paymentId, again.body.checkoutUrl]).toEqual([200, open.body.paymentId, open.body.checkoutUrl]);
+      sim.customerPays(open.body.paymentId);
+      await deliverCallbacks();
+      await processInbox(context(), pass);
+      expect((await db.app.query("SELECT state FROM app.holdings WHERE deal_id = $1", [before.dealId])).rows).toEqual([{ state: "FUNDED" }]);
+
+      // Allowed again (a second check of who it is, as for payouts), paying goes on; every change is kept.
+      expect((await pause("staff_3:administrator", false)).body).toEqual({ paused: false });
+      expect((await call("POST", `/v1/deals/${after.dealId}/payments`, { user: after.buyer })).status).toBe(200);
+      expect((await call("POST", `/v1/links/${link.body.code}/deals`, { user: kit.person(), key: key(), body: buy })).status).toBe(201);
+      const kept = await db.app.query("SELECT is_on, changed_by FROM app.switch_events WHERE name = 'funding_paused' ORDER BY at, id");
+      expect(kept.rows).toEqual([
+        { is_on: true, changed_by: "staff_1" },
+        { is_on: false, changed_by: "staff_3" },
+      ]);
+    } finally {
+      // Never left on for the tests after this one, whatever failed.
+      await db.owner.query("UPDATE app.switches SET is_on = false WHERE name = 'funding_paused'");
+    }
+  });
+
   it("only finance and administrators can requeue a payout or refund, with a reason from the list", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
