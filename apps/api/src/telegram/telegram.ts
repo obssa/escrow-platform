@@ -8,6 +8,7 @@ import { type Pool, transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { backoffSeconds, failedOnce, finish, publish, retryLater, setAside, takeOutbox } from "../platform/queue.js";
 import type { TelegramCall } from "../platform/telegram-client.js";
+import { forgetPaces, type Pacer } from "./pace.js";
 
 /**
  * A person's Telegram (R5 step 2; docs/adr/0008-telegram.md). A signed-in person asks for a one-use link code; the
@@ -33,6 +34,8 @@ export interface TelegramContext {
   readonly mode: Mode;
   readonly now: () => number;
   readonly telegram: TelegramSettings;
+  /** Telegram's limits, kept by every worker together by the database's clock (R6; ADR 0009; pace.ts). */
+  readonly pacer: Pacer;
 }
 
 /** A message Telegram has not taken after `tries` failures (about a day of waiting) is set aside. */
@@ -177,13 +180,13 @@ export async function unlink(
 }
 
 /** Forgets update ids older than two days and codes run out a day ago (review of #154). In the worker's polling rounds. */
-export async function forgetTelegram(ctx: TelegramContext): Promise<{ readonly updates: number; readonly codes: number }> {
+export async function forgetTelegram(ctx: TelegramContext): Promise<{ readonly updates: number; readonly codes: number; readonly paces: number }> {
   const updates = await ctx.pool.query("DELETE FROM app.telegram_updates WHERE mode = $1 AND received_at < now() - interval '2 days' RETURNING 1", [ctx.mode]);
   const codes = await ctx.pool.query(`DELETE FROM app.telegram_link_codes WHERE mode = $1 AND expires_at < ${TS(2)} - interval '1 day' RETURNING 1`, [
     ctx.mode,
     ctx.now(),
   ]);
-  return { updates: updates.rows.length, codes: codes.rows.length };
+  return { updates: updates.rows.length, codes: codes.rows.length, paces: await forgetPaces(ctx.pool) };
 }
 
 /* ---- The bot's webhook ---- */
@@ -448,6 +451,19 @@ export async function sendTelegram(
       continue;
     }
     if (call.chatId !== null) chats.add(call.chatId);
+    // The same limits, kept by every worker together: another worker may have just written to this chat, or used the
+    // turns of all chats (ADR 0009). The turn is taken under both or neither, so a refusal wastes no chat's turn.
+    const turn = await ctx.pacer(ctx.mode, call.chatId);
+    if (!turn.allowed) {
+      later += 1;
+      if (turn.pace === "chat") await retryLater(ctx.pool, "outbox", message, "TELEGRAM_ONE_A_SECOND", turn.waitSeconds);
+      else {
+        // All chats' turns are used for now: the rest of the round waits as long.
+        stalled = turn.waitSeconds;
+        await retryLater(ctx.pool, "outbox", message, "TELEGRAM_WAITING", stalled);
+      }
+      continue;
+    }
     const answer = await ctx.telegram.call(call.method, call.body);
     if (answer.ok) {
       sent += 1;

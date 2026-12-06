@@ -17,11 +17,12 @@ import { databaseLimiter } from "../platform/rate-limits.js";
 import { telegramClient } from "../platform/telegram-client.js";
 import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
+import { databasePacer } from "../telegram/pace.js";
 import type { Config } from "./config.js";
 import { checkLogins } from "./logins.js";
 import { type MetricsServer, scrape, serveMetrics } from "./metrics-server.js";
 import { chapaReport, chapaSandbox, createSandbox } from "./sandbox.js";
-import { runWorker } from "./worker-loop.js";
+import { runWorker, WORKER_STEPS } from "./worker-loop.js";
 
 /**
  * Starts the service: the HTTP server and the background worker, in one process.
@@ -30,6 +31,12 @@ import { runWorker } from "./worker-loop.js";
  * provider and the placeholder rule set. Nothing here can touch real money.
  */
 
+const STEP_FAILURES = "escrow_worker_step_failures_total";
+const STEP_FAILURES_HELP = "Failures in the worker's steps, by step.";
+const LAST_ROUND = "escrow_worker_last_round_timestamp_seconds";
+const LAST_ROUND_HELP = "When the worker last finished a round (the start, before its first).";
+const BOOKS_AT = "escrow_books_last_check_timestamp_seconds";
+const BOOKS_AT_HELP = "When the books were last checked (the start, before the first check).";
 const PROVIDER_DOWN = "escrow_provider_unavailable";
 const PROVIDER_DOWN_HELP = "1 while the payment provider's circuit breaker is open: calls answer unavailable without reaching it.";
 
@@ -64,6 +71,9 @@ export interface Running {
  * Client-side limits, which a pooler in transaction mode allows.
  */
 export const AUDIT_CHECK_LIMITS = { connectMs: 10_000, queryMs: 120_000 } as const;
+
+/** The measurements' own connection: it gives up quickly, and a scrape gives up sooner still (metrics-server.ts). */
+export const OBSERVE_LIMITS = { connectMs: 2_000, queryMs: 5_000 } as const;
 
 /** The application's connection pool. A connection that breaks while idle is reported and replaced; it must never crash the process. */
 export function connect(
@@ -114,17 +124,11 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   const now = (): number => Date.now();
   const metrics = new Metrics();
   const providerChanged = watchProvider(metrics, report);
-  const scraping = scrape(metrics, pool, config.mode, now, report);
-  let metricsServer: MetricsServer | null = null;
-  if (config.metrics !== null)
-    try {
-      metricsServer = await serveMetrics(config.metrics, scraping.render);
-    } catch (error) {
-      scraping.stop();
-      await pool.end();
-      await auditPool?.end();
-      throw error;
-    }
+  // Every series an alert reads exists from the start (review of #173): a counter at 0, so its first failure is an
+  // increase; the worker's and the books' times at the start, so a first round or check that never ends is seen.
+  for (const step of WORKER_STEPS) metrics.count(STEP_FAILURES, STEP_FAILURES_HELP, { step }, 0);
+  metrics.set(LAST_ROUND, LAST_ROUND_HELP, {}, Date.now() / 1000);
+  metrics.set(BOOKS_AT, BOOKS_AT_HELP, {}, Date.now() / 1000);
   if (auditPool === null) report.error("audit_check", new LoggableError("AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked"));
   // Worked out now, not on the first payout sent with the key held under its locks (review of #97).
   for (const key of [config.payoutFingerprintSecret, config.payoutFingerprintSecretPrevious]) if (key !== null) keyFingerprint(key, "payout");
@@ -132,10 +136,26 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   const chapa = chapaSandbox(config, pool);
   const sandbox = createSandbox(now, chapa);
   if (chapa !== null) report.info("payment_provider", chapaReport(chapa));
+  // The database's figures are read on a connection of their own, never one the money steps need (review of #173).
+  const observePool = config.metrics === null ? null : connect({ databaseUrl: config.databaseUrl, poolSize: 1 }, report, OBSERVE_LIMITS);
+  const scraping = scrape(metrics, observePool ?? pool, { mode: config.mode, provider: sandbox.provider.code }, now, report);
+  let metricsServer: MetricsServer | null = null;
+  if (config.metrics !== null)
+    try {
+      metricsServer = await serveMetrics(config.metrics, scraping.render);
+    } catch (error) {
+      scraping.stop();
+      await observePool?.end();
+      await pool.end();
+      await auditPool?.end();
+      throw error;
+    }
   const ctx: ServerContext = {
     pool,
     // Counted in the database, so every process of the service shares the limits (R6).
     limiter: databaseLimiter(pool),
+    // Telegram's limits, kept by every worker together by the database's clock (ADR 0009).
+    pacer: databasePacer(pool),
     ruleSets: [PLACEHOLDER_RULE_SET],
     mode: config.mode,
     now,
@@ -193,13 +213,13 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     booksEveryMs: BOOKS_CHECK_MS,
     signal: stopping.signal,
     onError: (step, error) => {
-      metrics.count("escrow_worker_step_failures_total", "Failures in the worker's steps, by step.", { step });
+      metrics.count(STEP_FAILURES, STEP_FAILURES_HELP, { step });
       report.error(`worker.${step}`, error);
     },
-    onRound: () => metrics.set("escrow_worker_last_round_timestamp_seconds", "When the worker last finished a round.", {}, Date.now() / 1000),
+    onRound: () => metrics.set(LAST_ROUND, LAST_ROUND_HELP, {}, Date.now() / 1000),
     onBooksChecked: (clean) => {
       metrics.set("escrow_books_check_ok", "1 when the books' last check found nothing wrong.", {}, clean ? 1 : 0);
-      metrics.set("escrow_books_last_check_timestamp_seconds", "When the books were last checked.", {}, Date.now() / 1000);
+      metrics.set(BOOKS_AT, BOOKS_AT_HELP, {}, Date.now() / 1000);
     },
     // The audit log's newest hash, into the service's own log: kept outside the database, it shows a rewritten chain.
     onSealed: (head) => report.info("audit_head", { hash: head.hash, seals: head.seals }),
@@ -241,6 +261,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await worker;
       await pool.end();
       await auditPool?.end();
+      await observePool?.end();
       report.info("stopped");
     },
   };
