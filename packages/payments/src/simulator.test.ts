@@ -330,8 +330,8 @@ describe("outages, reports and the name check", () => {
   it("fault: during an outage nothing happens and the caller is told to ask again", async () => {
     sim.faults.outages = 2;
     const input = { reference: "pay_1", amount: birr(100n), description: "", expiresAt: DAY_1 + 1_000 };
-    expect(await sim.createCollection(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
-    expect(await sim.verifyCollection("pay_1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await sim.createCollection(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE", noAnswer: true } });
+    expect(await sim.verifyCollection("pay_1")).toEqual({ ok: false, error: { code: "UNAVAILABLE", noAnswer: true } });
     expect(await sim.verifyCollection("pay_1")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
     expect(sim.faults.outages).toBe(0);
   });
@@ -341,7 +341,7 @@ describe("outages, reports and the name check", () => {
     sim.faults.outages = 1;
     sim.faults.outageAfterEffect = true;
     const input = { reference: "po_1", amount: birr(400n), destination: seller };
-    expect(await sim.createTransfer(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await sim.createTransfer(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE", noAnswer: true } });
     expect(await balance()).toBe(60_000n);
     expect(unwrap(await sim.createTransfer(input)).state).toBe("pending");
     expect(await balance()).toBe(60_000n);
