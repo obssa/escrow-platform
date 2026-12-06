@@ -46,6 +46,8 @@ export const STAFF_PERMISSIONS = {
   "funding.pause": ["administrator", "finance"],
   /** Revoke every API key of one organisation at once, in an incident (docs/04, section 9). */
   "org.keys.revoke": ["administrator", "compliance"],
+  /** End every session of one person and forget their trusted devices, in an account-takeover incident (docs/04, section 9). */
+  "account.sessions.end": ["administrator", "support", "compliance"],
   /** Send a payout again after fixing what stopped it. */
   "payout.requeue": ["administrator", "finance"],
   "dispute.decide": ["administrator", "dispute_handler"],
