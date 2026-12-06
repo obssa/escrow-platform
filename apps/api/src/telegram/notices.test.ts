@@ -1,12 +1,12 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, HOUR, START, terms, value } from "../../test/kit.js";
-import { linkTelegram } from "../../test/telegram.js";
+import { linkTelegram, sendRound } from "../../test/telegram.js";
 import { requestTermsChange } from "../deals/agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { acceptDelivery, markDelivered, sendPayout, settlePayout } from "../deals/release-flow.js";
 import { allMigrations } from "../platform/migrations.js";
-import { DEAL_TEXT, OPEN_DEAL, sendTelegram, unlink } from "./telegram.js";
+import { DEAL_TEXT, OPEN_DEAL, unlink } from "./telegram.js";
 
 /** Telling people of their deals in Telegram (R5 step 3; docs/adr/0008-telegram.md), against a simulated Telegram. */
 
@@ -71,7 +71,7 @@ describe("telling people of their deals", () => {
 
     // What the bot says: the words for the kind, and a button that opens the deal.
     // One to each chat a round: the seller's second waits for the next.
-    expect(await sendTelegram(context())).toEqual({ sent: 2, later: 1 });
+    expect(await sendRound(context())).toEqual({ sent: 2, later: 1 });
     expect(bot.calls.find((call) => call.payload["chat_id"] === sellerChat && call.payload["text"] === DEAL_TEXT["changed"])?.payload).toEqual({
       chat_id: sellerChat,
       text: DEAL_TEXT["changed"],
@@ -106,7 +106,7 @@ describe("telling people of their deals", () => {
     expect(await waiting(made.deal.id)).toEqual([[made.seller, "cancelled"]]);
     value(await unlink(context(), { userId: made.seller }, { idempotencyKey: key() }));
     bot.calls.length = 0;
-    await sendTelegram(context());
+    await sendRound(context());
     // Only "unlinked" goes out; the notice of the deal is dropped.
     expect(bot.calls.map((call) => call.payload["text"])).toEqual([expect.stringContaining("unlinked")]);
     expect(await waiting(made.deal.id)).toEqual([]);
@@ -117,7 +117,7 @@ describe("telling people of their deals", () => {
     await link(made.seller);
     value(await cancelDeal(context(), { userId: made.buyer }, { idempotencyKey: key(), dealId: made.deal.id }));
     const local = context({ telegram: { ...context().telegram, webOrigin: "http://localhost:5173" } });
-    await sendTelegram(local);
+    await sendRound(local);
     expect(bot.calls.at(-1)?.payload).toEqual({ chat_id: expect.any(String), text: DEAL_TEXT["cancelled"] });
 
     const who = person();
@@ -125,7 +125,7 @@ describe("telling people of their deals", () => {
       JSON.stringify({ personId: who, kind: "toString", dealId: made.deal.id }),
       JSON.stringify({ personId: who, kind: "cancelled", dealId: "not-a-deal" }),
     ]);
-    expect(await sendTelegram(context())).toEqual({ sent: 0, later: 0 });
+    expect(await sendRound(context())).toEqual({ sent: 0, later: 0 });
     const unread = await db.owner.query("SELECT count(*)::int AS n FROM app.outbox WHERE last_error = 'TELEGRAM_BAD_MESSAGE' AND payload ->> 'personId' = $1", [
       who,
     ]);

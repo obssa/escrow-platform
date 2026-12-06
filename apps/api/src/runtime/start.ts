@@ -17,6 +17,7 @@ import { databaseLimiter } from "../platform/rate-limits.js";
 import { telegramClient } from "../platform/telegram-client.js";
 import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
+import { databasePacer } from "../telegram/pace.js";
 import type { Config } from "./config.js";
 import { checkLogins } from "./logins.js";
 import { type MetricsServer, scrape, serveMetrics } from "./metrics-server.js";
@@ -44,6 +45,15 @@ export interface Reporter {
   info(event: string, details?: Readonly<Record<string, string | number>>): void;
   /** Something went wrong in the named place. */
   error(where: string, error: unknown): void;
+}
+
+/** What the provider's circuit breaker opening or closing changes: the measurement its alert reads, and a log line. */
+export function watchProvider(metrics: Metrics, report: Pick<Reporter, "info">): (open: boolean) => void {
+  metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, 0);
+  return (open) => {
+    metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, open ? 1 : 0);
+    report.info(open ? "provider_unavailable" : "provider_answering");
+  };
 }
 
 export interface Running {
@@ -113,7 +123,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   // The measurements, and their own port when one is set (docs/02, section 11). A port that cannot be had stops the start.
   const now = (): number => Date.now();
   const metrics = new Metrics();
-  metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, 0);
+  const providerChanged = watchProvider(metrics, report);
   // Every series an alert reads exists from the start (review of #173): a counter at 0, so its first failure is an
   // increase; the worker's and the books' times at the start, so a first round or check that never ends is seen.
   for (const step of WORKER_STEPS) metrics.count(STEP_FAILURES, STEP_FAILURES_HELP, { step }, 0);
@@ -144,19 +154,15 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     pool,
     // Counted in the database, so every process of the service shares the limits (R6).
     limiter: databaseLimiter(pool),
+    // Telegram's limits, kept by every worker together by the database's clock (ADR 0009).
+    pacer: databasePacer(pool),
     ruleSets: [PLACEHOLDER_RULE_SET],
     mode: config.mode,
     now,
     parties: sandbox.parties,
     // Behind a circuit breaker: in an outage, calls answer "unavailable" at once instead of each waiting out its limit.
-    provider: guarded(sandbox.provider, {
-      ...BREAKER_DEFAULTS,
-      now,
-      onChange: (open) => {
-        metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, open ? 1 : 0);
-        report.info(open ? "provider_unavailable" : "provider_answering");
-      },
-    }),
+    // Its wait is timed by a clock that never goes back, whatever is done to the wall clock (review of #175).
+    provider: guarded(sandbox.provider, { ...BREAKER_DEFAULTS, now: () => performance.now(), onChange: providerChanged }),
     destinations: sandbox.destinations,
     sms: sandbox.sms,
     secrets: {
