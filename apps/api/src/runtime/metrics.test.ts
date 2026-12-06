@@ -274,7 +274,8 @@ describe("the service with a measurements port", () => {
     expect((await fetch(`${running.url}/v1/no-such-thing/1234`)).status).toBe(404);
     const metricsAt = `http://127.0.0.1:${running.metricsPort}/metrics`;
     let text = "";
-    for (let tries = 0; tries < 100 && !text.includes("escrow_worker_last_round_timestamp_seconds"); tries += 1) {
+    // The last round's time is there from the start; the books' first check comes after the first round.
+    for (let tries = 0; tries < 100 && !text.includes("escrow_books_check_ok"); tries += 1) {
       text = await (await fetch(metricsAt)).text();
       await new Promise((resolve) => setTimeout(resolve, 50));
     }

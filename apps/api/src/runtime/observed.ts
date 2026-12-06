@@ -89,12 +89,10 @@ export async function observe(pool: Pool, where: { readonly mode: string; readon
       }
 
       for (const queue of ["outbox", "inbox"] as const) {
-        const dead = await tx.query(
-          `SELECT count(*)::int AS n, greatest(0, $1::float8 / 1000 - extract(epoch FROM max(dead_at))::float8) AS newest
-             FROM app.${queue} WHERE dead_at IS NOT NULL`,
-          [nowMs],
-        );
-        const { n, newest } = dead.rows[0] as { n: number; newest: number | null };
+        const dead = await tx.query(`SELECT count(*)::int AS n, extract(epoch FROM max(dead_at))::float8 AS at FROM app.${queue} WHERE dead_at IS NOT NULL`);
+        // Not greatest() in SQL: it skips a null, so an empty queue would read as one set aside just now.
+        const { n, at } = dead.rows[0] as { n: number; at: number | null };
+        const newest = at === null ? null : Math.max(0, nowMs / 1000 - at);
         const labels = { queue };
         samples.push({ name: "escrow_queue_set_aside", help: "Messages the worker gave up on, now set aside for a person.", labels, value: n });
         // Only when there is one: the alert asks whether one was set aside lately (a count goes down when one is retried).
