@@ -54,6 +54,8 @@ export const CHAPA_TEST_KEY = /^CHASECK_TEST-[A-Za-z0-9_-]{8,200}$/;
 type Answer = { readonly status: number; readonly body: Record<string, unknown> | null };
 
 const UNAVAILABLE = { code: "UNAVAILABLE" } as const;
+/** Chapa itself did not answer: not reached, cut off, a server error or a rate limit. */
+const NO_ANSWER = { code: "UNAVAILABLE", noAnswer: true } as const;
 
 /** An amount in birr as Chapa writes it (a number or a string, at most two decimals), as whole santim; null if not exactly that. */
 export function santimOf(value: unknown): bigint | null {
@@ -197,9 +199,9 @@ export class ChapaProvider implements PaymentProvider {
         redirect: "error",
       });
     } catch {
-      return err(UNAVAILABLE);
+      return err(NO_ANSWER);
     }
-    if (response.status >= 500 || response.status === 429 || response.status === 408) return err(UNAVAILABLE);
+    if (response.status >= 500 || response.status === 429 || response.status === 408) return err(NO_ANSWER);
     let parsed: unknown = null;
     try {
       parsed = await response.json();
