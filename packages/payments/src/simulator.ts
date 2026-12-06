@@ -289,7 +289,7 @@ export class Simulator implements PaymentProvider {
     if (this.faults.outages > 0) {
       this.faults.outages -= 1;
       if (this.faults.outageAfterEffect) work();
-      return Promise.resolve(err({ code: "UNAVAILABLE" }));
+      return Promise.resolve(err({ code: "UNAVAILABLE", noAnswer: true }));
     }
     return Promise.resolve(work());
   }

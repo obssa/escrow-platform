@@ -51,7 +51,7 @@ The worker tried a message many times and gave up (`escrow_queue_set_aside` went
 
 ## Provider unavailable
 
-The payment provider has not answered for ten minutes: after five calls in a row with no answer, each process stops calling it for 30 seconds, then tries one call (`provider_unavailable` and `provider_answering` in the log). Meanwhile payments cannot start, and payouts, refunds and checks of payments wait; nothing is booked as paid or failed, and each is asked again under its own reference once the provider answers.
+The payment provider has not answered for ten minutes: after five calls in a row with no answer, each process stops calling it for 30 seconds, then tries one call (`provider_unavailable` and `provider_answering` in the log). Only no answer counts: no connection, a cut-off, a server error or "too many requests". A refusal, an answer outside its transfer hours or one that cannot be read is an answer, and never opens it. Meanwhile payments cannot start, and payouts, refunds and checks of payments wait; nothing is booked as paid or failed, and each is asked again under its own reference once the provider answers.
 
 1. Check the provider's status page and tell the owner's contact there.
 2. If it lasts, tell customers in the app that payments and payouts are delayed (docs/02, section 12).
