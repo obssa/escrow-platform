@@ -8,7 +8,8 @@ import { Back, Outcome, Section } from "../ui.js";
 /**
  * Switching off every API key of one organisation at once, in an incident (docs/04, section 9; docs/incidents.md: a key
  * leaked, abuse). Administrators and compliance, with a reason; never delayed by a second check. The organisation's
- * members see the keys as revoked by staff, and can make new ones.
+ * members see the keys as revoked by staff, with the reason, and can make new ones. Webhook addresses added with the keys
+ * are switched off too (review of #182).
  */
 
 export function meta() {
@@ -31,14 +32,24 @@ export async function action({ request }: { request: Request }) {
   requireSameOrigin(request);
   const staff = await requireStaff(request);
   const form = await request.formData();
-  const organisationId = String(form.get("organisationId") ?? "").trim();
-  const result = await api<{ readonly revoked: readonly string[] }>("POST", `/v1/staff/orgs/${encodeURIComponent(organisationId)}/keys/revoke-all`, staff, {
-    idempotencyKey: String(form.get("idempotencyKey") ?? ""),
-    body: { reason: String(form.get("reason") ?? "") },
-  });
+  const organisationId = String(form.get("organisationId") ?? "")
+    .trim()
+    .toLowerCase();
+  const result = await api<{ readonly revoked: readonly string[]; readonly endpointsOff: readonly string[] }>(
+    "POST",
+    `/v1/staff/orgs/${encodeURIComponent(organisationId)}/keys/revoke-all`,
+    staff,
+    {
+      idempotencyKey: String(form.get("idempotencyKey") ?? ""),
+      body: { reason: String(form.get("reason") ?? "") },
+    },
+  );
   if (!result.ok) return { error: result.problem.title };
   const n = result.value.revoked.length;
-  return { done: n === 0 ? "The organisation had no keys in use. Nothing changed." : `${n} ${n === 1 ? "key was" : "keys were"} switched off.` };
+  const hooks = result.value.endpointsOff.length;
+  if (n === 0) return { done: "The organisation had no keys in use. Nothing changed." };
+  const also = hooks === 0 ? "" : ` ${hooks} ${hooks === 1 ? "webhook address they added was" : "webhook addresses they added were"} switched off too.`;
+  return { done: `${n} ${n === 1 ? "key was" : "keys were"} switched off.${also}` };
 }
 
 export default function OrgKeys() {
@@ -52,8 +63,9 @@ export default function OrgKeys() {
       <Outcome result={result} />
       <Section title="Switch off all of an organisation's keys">
         <p className="muted">
-          Every API key the organisation has in this mode stops working at once. Its members see them as revoked by staff, with the reason, and can make new
-          ones. Use this when a key has leaked or is being abused.
+          Every API key the organisation has in this mode stops working at once, and every webhook address added with one of them is switched off, since it
+          could be an attacker's. Its members see them as switched off by staff, with the reason, and can make new ones. Use this when a key has leaked or is
+          being abused.
         </p>
         {may(staff.role, "org.keys.revoke") ? (
           <Form method="post">

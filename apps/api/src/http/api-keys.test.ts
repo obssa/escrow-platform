@@ -125,8 +125,13 @@ describe("an API key over HTTP", () => {
     const shop = await business("Leaky Shop PLC");
     const other = await business("Bystander PLC");
     const first = await keyFor(shop, ["deals.read"]);
-    const second = await keyFor(shop, ["links.read"]);
+    const second = await keyFor(shop, ["links.read", "webhooks.manage"]);
     const theirs = await keyFor(other, ["deals.read"]);
+    // An address registered with a key that leaked could be the attacker's; one a member registered is theirs.
+    const hook = (by: Record<string, string>, url: string) => call("POST", `/v1/orgs/${shop.id}/webhooks`, by, { url, events: ["deal.funded"] });
+    const byKey = await hook(withKey(second.presented), "https://hooks.example.com/maybe-theirs");
+    const byMember = await hook(as(shop.owner), "https://hooks.example.com/ours");
+    expect([byKey.status, byMember.status]).toEqual([201, 201]);
     const off = (staff: string, body: unknown, org = shop.id, k = key()) =>
       call("POST", `/v1/staff/orgs/${org}/keys/revoke-all`, { "x-test-staff": staff, "idempotency-key": k }, body);
 
@@ -137,7 +142,12 @@ describe("an API key over HTTP", () => {
 
     const once = key();
     const done = await off("staff_2:compliance", { reason: "key_leaked" }, shop.id, once);
-    expect([done.status, done.body]).toEqual([200, { organisationId: shop.id, revoked: [first.id, second.id].sort() }]);
+    expect([done.status, done.body]).toEqual([200, { organisationId: shop.id, revoked: [first.id, second.id].sort(), endpointsOff: [byKey.body.endpoint.id] }]);
+    const endpoints = (await call("GET", `/v1/orgs/${shop.id}/webhooks`, as(shop.owner))).body.endpoints as { id: string; disabledReason: string | null }[];
+    expect(Object.fromEntries(endpoints.map((each) => [each.id, each.disabledReason]))).toEqual({
+      [byKey.body.endpoint.id]: "by_staff",
+      [byMember.body.endpoint.id]: null,
+    });
     // Asked again with the same key: the same answer, recorded once.
     expect((await off("staff_2:compliance", { reason: "key_leaked" }, shop.id, once)).body.revoked).toHaveLength(2);
     for (const gone of [first, second]) expect((await call("GET", `/v1/orgs/${shop.id}/deals`, withKey(gone.presented))).status).toBe(401);
@@ -149,9 +159,16 @@ describe("an API key over HTTP", () => {
       [shop.id],
     );
     expect(told.rows).toEqual([first.id, second.id].sort().map((id) => ({ by_id: "staff:staff_2", key_id: id, reason: "key_leaked" })));
+    const listed = (await call("GET", `/v1/orgs/${shop.id}/keys`, as(shop.owner))).body.keys as { id: string; staffReason: string | null }[];
+    expect(listed.map((each) => each.staffReason)).toEqual(["key_leaked", "key_leaked"]);
     // The members can make a new key; switching off again takes only what is left.
     const fresh = await keyFor(shop, ["deals.read"]);
     expect((await off("staff_3:administrator", { reason: "abuse" })).body.revoked).toEqual([fresh.id]);
+    // A key a member revoked shows no staff reason.
+    const mine = await keyFor(shop, ["deals.read"]);
+    expect((await call("POST", `/v1/orgs/${shop.id}/keys/${mine.id}/revoke`, as(shop.owner))).status).toBe(200);
+    const afterwards = (await call("GET", `/v1/orgs/${shop.id}/keys`, as(shop.owner))).body.keys as { id: string; staffReason: string | null }[];
+    expect(afterwards.find((each) => each.id === mine.id)?.staffReason).toBeNull();
     expect((await off("staff_3:administrator", { reason: "abuse" })).body.revoked).toEqual([]);
   });
 
