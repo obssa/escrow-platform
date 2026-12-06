@@ -88,10 +88,11 @@ How it is built, and what still needs the owner: `docs/adr/0005-sign-in.md`.
 | Rules: limits, fees, timers  | Act           | —       | —                 | —               | View    | View       |
 | Staff and roles              | Act           | —       | —                 | —               | —       | —          |
 | Audit log                    | View          | —       | —                 | —               | —       | View       |
+| Ending a person's sessions   | Act           | Act     | —                 | —               | —       | Act        |
 
 Requeueing a payout or refund that waits for a person is part of "Payouts and the pause switch": administrator and finance, with a reason code and an idempotency key. It never skips an approval the payout needed, and the person who requeued a payout cannot approve it: someone else must. While one person runs the platform alone, such a payout waits for a second person; the launch caps keep these rare. Lifting a hold (the provider said an earlier attempt was made) is part of "Ledger and reconciliation": administrator and finance, and only once the provider no longer says so.
 
-Ending every session of one person and forgetting the devices they trusted (an account-takeover incident) is administrator, support and compliance, with a reason from a list (`POST /v1/staff/accounts/{id}/sessions/end-all`). It is never delayed by a second check, and is kept in the person's sealed sign-in history with the staff member and the reason.
+Ending every session of one person (an account-takeover incident) forgets the devices they trusted, removes their passkeys and unlinks their Telegram, so nothing added during a takeover lets anyone back in; the person signs in again with an SMS code and their PIN (review of #183). It is administrator, support and compliance, with a reason from a list (`POST /v1/staff/accounts/{id}/sessions/end-all`): the one place support acts, because a person who has lost their account calls support first, and ending sessions only takes access away. It is never delayed by a second check, and is kept in the person's sealed sign-in history with the staff member and the reason.
 
 "Second-person approvals" covers manual ledger entries, rule changes, limit overrides, role changes and invitations of new staff (docs/adr/0005-sign-in.md, section 4). Disabling a staff member is not one: an administrator does it alone and at once, because taking access away must never wait. Approving a payout that waits for a person belongs to "Payouts and the pause switch", so it is administrator and finance only; compliance sees it.
 
@@ -161,7 +162,7 @@ The system provides the tools; the policies behind them are **[Counsel]**.
 - Backups: continuous WAL archive and nightly base backup, encrypted, to a second location in Ethiopia; monthly restore test with a written result.
 - Incident runbooks: suspected double payout, coverage below 100%, provider outage, key leak, data breach, account-takeover wave, clone bot.
 - Kill switches: pause payouts; pause new funding; disable a provider; disable an organisation's keys.
-- In an account-takeover wave: staff end every session of one person and forget their trusted devices (#183: back office, Sessions).
+- In an account-takeover wave: staff end every session of one person, forget their trusted devices, remove their passkeys and unlink their Telegram (#183: back office, Sessions).
 - Before live money: an independent penetration test and a review of money-path code by someone other than the author. After launch: a published way to report vulnerabilities.
 
 ## 10. Standards we design to

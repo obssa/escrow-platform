@@ -756,6 +756,23 @@ describe("staff ending a person's sessions in an account-takeover incident (docs
     const accountId = (await db.app.query("SELECT account_id FROM app.sessions WHERE ended_at IS NULL ORDER BY created_at DESC LIMIT 1")).rows[0]
       .account_id as string;
 
+    // What someone who took the account over might have added: a passkey, a linked Telegram account and a link code not yet used.
+    const at = new Date(clock.now);
+    const { mode } = (await db.owner.query("SELECT mode FROM app.accounts WHERE id = $1", [accountId])).rows[0] as { mode: string };
+    await db.owner.query(
+      "INSERT INTO app.passkeys (account_id, credential_id, public_key, backed_up, created_at, last_used_at) VALUES ($1, 'aaaaBBBBccccDDDD0001', '\\x01', false, $2, $2)",
+      [accountId, at],
+    );
+    await db.owner.query("INSERT INTO app.telegram_links (person_id, mode, telegram_user_id, chat_id, linked_at) VALUES ($1, $2, 990001, 990001, $3)", [
+      accountId,
+      mode,
+      at,
+    ]);
+    await db.owner.query(
+      "INSERT INTO app.telegram_link_codes (code_hash, person_id, mode, made_at, expires_at) VALUES (repeat('ab', 32), $1, $2, $3, $3 + interval '10 minutes')",
+      [accountId, mode, at],
+    );
+
     const end = (staff: string, body: unknown, id = accountId, k = key()) => call("POST", `/v1/staff/accounts/${id}/sessions/end-all`, { staff, body, key: k });
     expect((await end("staff_1:finance", { reason: "takeover_suspected" })).status).toBe(403);
     expect((await end("staff_2:support", { reason: "because" })).status).toBe(400);
@@ -763,7 +780,13 @@ describe("staff ending a person's sessions in an account-takeover incident (docs
 
     const once = key();
     const done = await end("staff_2:support", { reason: "takeover_suspected" }, accountId, once);
-    expect([done.status, done.body]).toEqual([200, { accountId, sessionsEnded: 2, devicesForgotten: 1 }]);
+    expect([done.status, done.body]).toEqual([200, { accountId, sessionsEnded: 2, devicesForgotten: 1, passkeysRemoved: 1, telegramUnlinked: 1 }]);
+    // Nothing they added lets them back in (review of #183): a passkey signs in without an SMS code.
+    expect((await db.owner.query("SELECT removed_at IS NOT NULL AS gone FROM app.passkeys WHERE account_id = $1", [accountId])).rows).toEqual([{ gone: true }]);
+    expect((await db.owner.query("SELECT unlinked_by FROM app.telegram_links WHERE person_id = $1", [accountId])).rows).toEqual([{ unlinked_by: "by_staff" }]);
+    expect((await db.owner.query("SELECT used_at IS NOT NULL AS used FROM app.telegram_link_codes WHERE person_id = $1", [accountId])).rows).toEqual([
+      { used: true },
+    ]);
     expect((await end("staff_2:support", { reason: "takeover_suspected" }, accountId, once)).body.sessionsEnded).toBe(2);
     // Signed out everywhere, and the trusted device no longer signs in with the PIN alone.
     for (const headers of bearers) expect((await call("GET", "/v1/auth/sessions", { headers })).status).toBe(401);
@@ -776,7 +799,13 @@ describe("staff ending a person's sessions in an account-takeover incident (docs
     const reproven = await call("POST", `/v1/auth/codes/${again.body.challengeId}/verify`, { body: { code: kit.sms.lastCodeTo(phone) } });
     expect((await call("POST", "/v1/auth/pin", { body: { proof: reproven.body.proof, pin: "583920" } })).status).toBe(200);
     // A second time ends what was opened since.
-    expect((await end("staff_3:administrator", { reason: "person_asked" })).body).toEqual({ accountId, sessionsEnded: 1, devicesForgotten: 1 });
+    expect((await end("staff_3:administrator", { reason: "person_asked" })).body).toEqual({
+      accountId,
+      sessionsEnded: 1,
+      devicesForgotten: 1,
+      passkeysRemoved: 0,
+      telegramUnlinked: 0,
+    });
   });
 });
 

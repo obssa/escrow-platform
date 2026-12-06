@@ -22,3 +22,8 @@ SELECT s.name, (SELECT max(l.version) + 1 FROM audit.layouts l WHERE l.source = 
   FROM audit.sources s
   JOIN LATERAL audit.columns_now(s.name) c ON true
  WHERE s.name = 'app.auth_events';
+
+-- A Telegram account linked during a takeover is unlinked with the rest (review of #183).
+ALTER TABLE app.telegram_links DROP CONSTRAINT telegram_links_unlinked_by_check;
+ALTER TABLE app.telegram_links ADD CONSTRAINT telegram_links_unlinked_by_check
+  CHECK (unlinked_by IN ('person', 'bot_stop', 'relinked', 'blocked', 'by_staff'));
