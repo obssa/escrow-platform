@@ -69,7 +69,7 @@ How it is built, and what still needs the owner: `docs/adr/0005-sign-in.md`.
 
 - Back-office reachable only through a private network. Passkey sign-in required, no fallback.
 - Roles: support, identity reviewer, dispute handler, finance, compliance, administrator. No role can both create and approve a money action.
-- Viewing personal data needs a stated reason; the view is logged.
+- Viewing personal data needs a stated reason; the view is logged. Built (#184): every deal, dispute case and agreement a staff member is shown is recorded first, with who, what and when (`app.staff_views`, only added and sealed into the audit chain); what cannot be recorded is not shown. Asking for the reason is not built yet.
 
 ### Staff roles and permissions
 
