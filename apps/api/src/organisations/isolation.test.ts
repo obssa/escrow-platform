@@ -38,6 +38,7 @@ const THROUGH_DEALS: Readonly<Record<string, string>> = {
   agreement_evidence: "deal_id",
   deal_events: "deal_id",
   decisions: "deal_id",
+  staff_views: "deal_id",
   holdings: "deal_id",
   payments: "deal_id",
   payouts: "deal_id",

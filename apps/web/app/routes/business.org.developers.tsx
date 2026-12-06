@@ -202,7 +202,9 @@ export default function Developers() {
                   <div className="small muted">{each.scopes.map((scope) => t.scope[scope]).join(" · ")}</div>
                   <div className="small muted">
                     {each.revokedAt !== null
-                      ? t.revokedAt(whenText(each.revokedAt, lang))
+                      ? each.staffReason !== null
+                        ? t.revokedByStaff(whenText(each.revokedAt, lang), t.staffWhy[each.staffReason])
+                        : t.revokedAt(whenText(each.revokedAt, lang))
                       : each.lastUsedAt === null
                         ? t.neverUsed
                         : t.lastUsed(whenText(each.lastUsedAt, lang))}
@@ -280,7 +282,9 @@ export default function Developers() {
                     {each.disabledAt !== null
                       ? each.disabledReason === "gone"
                         ? t.hookGone(whenText(each.disabledAt, lang))
-                        : t.hookOff(whenText(each.disabledAt, lang))
+                        : each.disabledReason === "by_staff"
+                          ? t.hookByStaff(whenText(each.disabledAt, lang))
+                          : t.hookOff(whenText(each.disabledAt, lang))
                       : t.since(whenText(each.madeAt, lang))}
                   </div>
                 </div>

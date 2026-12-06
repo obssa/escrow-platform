@@ -11,13 +11,17 @@ import type { WebhookContext } from "../src/organisations/webhooks.js";
 import { memoryLimiter, type RateLimiter } from "../src/platform/rate-limits.js";
 import type { TelegramAnswer } from "../src/platform/telegram-client.js";
 import type { WebhookAnswer, WebhookRequest } from "../src/platform/webhook-transport.js";
+import type { Pacer } from "../src/telegram/pace.js";
 import type { TelegramContext } from "../src/telegram/telegram.js";
+
+/** A pacer that gives every message its turn at once. */
+export const everyTurn: Pacer = () => Promise.resolve({ allowed: true });
 
 /** Everything the service is given, as the tests give it. */
 export type KitContext = ReleaseContext &
   AccountContext &
   Pick<WebhookContext, "webhooks"> &
-  Pick<TelegramContext, "telegram"> & { readonly limiter: RateLimiter };
+  Pick<TelegramContext, "telegram" | "pacer"> & { readonly limiter: RateLimiter };
 
 /** Shared by the deal-flow tests: a clock the test controls, made-up people, a simulated provider and shortcuts to reach a state. */
 
@@ -98,6 +102,8 @@ export function createKit(db: () => TestDatabase) {
     },
     // Limits counted in this process; platform/rate-limits.test.ts tries the shared ones.
     limiter: memoryLimiter(),
+    // Every message its turn: Telegram's paces, by the database's clock, are tried on their own (telegram.test.ts).
+    pacer: everyTurn,
     // A bot that is set up, whose calls the tests read and answer.
     telegram: {
       botToken: `12345678:${"t".repeat(35)}`,

@@ -11,8 +11,12 @@ import type { Money, Result } from "@escrow/domain";
  */
 
 export type ProviderError =
-  /** No answer, or a server error. The outcome is unknown: the request may or may not have been carried out. Ask again with the same reference. */
-  | { readonly code: "UNAVAILABLE" }
+  /**
+   * The outcome is unknown: the request may or may not have been carried out. Ask again with the same reference.
+   * `noAnswer` when the provider itself did not answer (no connection, cut off, a server error, too many requests): only
+   * that tells it may be down (guarded.ts). Without it, the provider answered, or was not asked, but not usably.
+   */
+  | { readonly code: "UNAVAILABLE"; readonly noAnswer?: true }
   | { readonly code: "NOT_FOUND" }
   | { readonly code: "INSUFFICIENT_BALANCE" }
   /** The reference was already used for a different request. */

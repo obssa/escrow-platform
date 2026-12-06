@@ -18,6 +18,7 @@ import {
 } from "../accounts/account-flow.js";
 import { plainAddress } from "../accounts/addresses.js";
 import { addPasskey, listPasskeys, passkeyRegistrationOptions, passkeySignInOptions, removePasskey, signInWithPasskey } from "../accounts/passkey-flow.js";
+import { endAllSessions } from "../accounts/staff-sessions.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
@@ -26,7 +27,7 @@ import { cancelDeal } from "../deals/cancel-flow.js";
 import { appealDispute, decideAppealFinally, decideDispute } from "../deals/case-flow.js";
 import { openDispute } from "../deals/dispute-flow.js";
 import { answerOffer, makeOffer, withdrawOffer } from "../deals/dispute-offer-flow.js";
-import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
+import { fundingSwitch, receiveProviderCallback, startPayment, switchFunding } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
 import { buyFromLink } from "../deals/link-deal-flow.js";
 import { liftRefundHold, requeueRefund, resolveRefundHoldAsMade } from "../deals/refund-flow.js";
@@ -41,7 +42,7 @@ import {
   resolvePayoutHoldAsMade,
   switchPayouts,
 } from "../deals/release-flow.js";
-import { type ApiScope, KEY_LIMITS, keyCaller, listKeys, makeKey, revokeKey } from "../organisations/api-keys.js";
+import { type ApiScope, KEY_LIMITS, keyCaller, listKeys, makeKey, revokeAllKeys, revokeKey } from "../organisations/api-keys.js";
 import { DEAL_VIEWS, type DealListView, listOrgDeals, orgSummary } from "../organisations/org-deal-list.js";
 import {
   acceptInvite,
@@ -63,6 +64,7 @@ import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
+import { recordView, type Viewed } from "../staff/views.js";
 import { miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
 import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
 import { ANSWERS } from "./answers.js";
@@ -76,8 +78,10 @@ import {
   decideBody,
   devicePinBody,
   disputeBody,
+  endSessionsBody,
   handledBody,
   handoverBody,
+  keysOffBody,
   linkBuyBody,
   linkCreateBody,
   linkTermsBody,
@@ -125,7 +129,7 @@ type Access =
 export type ServerContext = ReleaseContext &
   AccountContext &
   Pick<WebhookContext, "webhooks"> &
-  Pick<TelegramContext, "telegram"> & { readonly limiter: RateLimiter };
+  Pick<TelegramContext, "telegram" | "pacer"> & { readonly limiter: RateLimiter };
 
 export interface Call {
   readonly ctx: ServerContext;
@@ -184,6 +188,11 @@ export interface Route {
    * last five minutes (security review, 1 Dec 2026). The test-mode header, which exists only in test mode, is not asked.
    */
   readonly staffStepUp?: boolean | ((body: unknown) => boolean);
+  /**
+   * A staff read that shows a customer's personal data: each successful answer is recorded first, with who and what
+   * (`app.staff_views`; docs/04, section 9). If it cannot be recorded, it is not sent.
+   */
+  readonly records?: Viewed;
   readonly body?: z.ZodType;
   /** The query string's fields, each a string, optional or not. A route without it takes none. */
   readonly query?: z.ZodObject<Record<string, z.ZodType<string | undefined>>>;
@@ -1349,6 +1358,7 @@ export const routes: readonly Route[] = [
     summary: "A dispute case: the agreed terms first, then the statements, offers, decision, appeal and every step, with how the deal was agreed.",
     access: "staff",
     permission: "dispute.read",
+    records: "dispute",
     handle: async (call) => plain(await getDisputeCase(call.ctx, call.staff, id(call))),
   },
   {
@@ -1358,6 +1368,7 @@ export const routes: readonly Route[] = [
       "Everything about one deal's money: holdings, payments, payouts, refunds, disputes, history, decisions, and the ledger for roles with ledger rights.",
     access: "staff",
     permission: "deal.inspect",
+    records: "deal",
     handle: async (call) => plain(await inspectDeal(call.ctx, call.staff, id(call))),
   },
   {
@@ -1366,6 +1377,7 @@ export const routes: readonly Route[] = [
     summary: "For staff handling a case: every version of the terms, every confirmation and acceptance, every state change.",
     access: "staff",
     permission: "agreement.read",
+    records: "agreement",
     handle: async (call) => plain(await agreementFor(call.ctx, call.staff, id(call))),
   },
   {
@@ -1377,6 +1389,40 @@ export const routes: readonly Route[] = [
     idempotent: true,
     staffStepUp: true,
     handle: async (call) => answer(await approvePayout(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/orgs/:id/keys/revoke-all",
+    summary: "Revoke every API key of one organisation at once, with a reason, in an incident. Never delayed by a second check.",
+    access: "staff",
+    permission: "org.keys.revoke",
+    idempotent: true,
+    body: keysOffBody,
+    handle: async ({ ctx, staff, body, idempotencyKey, params }) =>
+      answer(
+        (await revokeAllKeys(ctx, staff.staffId, {
+          idempotencyKey,
+          organisationId: String(params["id"]),
+          reason: (body as z.infer<typeof keysOffBody>).reason,
+        })) as Result<Answer<Json>, Failure>,
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/accounts/:id/sessions/end-all",
+    summary: "End every session of one person and forget the devices they trusted, with a reason. Never delayed by a second check.",
+    access: "staff",
+    permission: "account.sessions.end",
+    idempotent: true,
+    body: endSessionsBody,
+    handle: async ({ ctx, staff, body, idempotencyKey, params }) =>
+      answer(
+        await endAllSessions(ctx, staff.staffId, {
+          idempotencyKey,
+          accountId: String(params["id"]),
+          reason: (body as z.infer<typeof endSessionsBody>).reason,
+        }),
+      ),
   },
   {
     method: "GET",
@@ -1397,6 +1443,26 @@ export const routes: readonly Route[] = [
     staffStepUp: (body) => !(body as z.infer<typeof pauseBody>).paused,
     handle: async ({ ctx, staff, body, idempotencyKey }) =>
       answer(await switchPayouts(ctx, staff.staffId, { idempotencyKey, paused: (body as z.infer<typeof pauseBody>).paused })),
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/switches/funding-paused",
+    summary: "Whether new payments are stopped from being opened, and who last changed the switch and when.",
+    access: "staff",
+    permission: "payouts.read",
+    handle: async ({ ctx }) => ({ status: 200, body: await fundingSwitch(ctx) }),
+  },
+  {
+    method: "PUT",
+    path: "/v1/staff/switches/funding-paused",
+    summary: "Stop new payments from being opened at the provider, or allow them again. Payments already open carry on.",
+    access: "staff",
+    permission: "funding.pause",
+    idempotent: true,
+    body: pauseBody,
+    staffStepUp: (body) => !(body as z.infer<typeof pauseBody>).paused,
+    handle: async ({ ctx, staff, body, idempotencyKey }) =>
+      answer(await switchFunding(ctx, staff.staffId, { idempotencyKey, paused: (body as z.infer<typeof pauseBody>).paused })),
   },
   {
     method: "POST",
@@ -2021,9 +2087,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       method: route.method,
       url: route.path,
       handler: async (request, reply) => {
-        const response = await route.handle(
-          await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) => options.onError?.(error)),
+        const call = await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) =>
+          options.onError?.(error),
         );
+        const response = await route.handle(call);
+        if (route.records !== undefined && response.status === 200) await recordView(ctx, call.staff.staffId, route.records, String(call.params["id"]));
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
         return reply.code(response.status).send(response.body);
       },
