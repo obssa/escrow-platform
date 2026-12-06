@@ -122,6 +122,7 @@ R6's gate: every target in `02-architecture.md` met under load, and the findings
 | 2   | Every answer's body described in the OpenAPI document and checked against it                    | Done (#162)        |
 | 3   | Failure injection: the database, the provider and the worker failing mid-step                   | Done (#163)        |
 | 6   | Measurements on a port of their own, alert rules and a runbook for each alert                   | Done (#173)        |
+| 9   | Incident runbooks (docs/04, section 9)                                                          | Done (#178)        |
 | 4   | Load test at 30,000 users                                                                       | Waits on the owner |
 | 5   | Penetration test                                                                                | Waits on the owner |
 

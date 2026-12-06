@@ -157,7 +157,7 @@ The system provides the tools; the policies behind them are **[Counsel]**.
 ## 9. Operations
 
 - Backups: continuous WAL archive and nightly base backup, encrypted, to a second location in Ethiopia; monthly restore test with a written result.
-- Incident runbooks: suspected double payout, coverage below 100%, provider outage, key leak, data breach, account-takeover wave, clone bot.
+- Incident runbooks (`docs/incidents.md`): suspected double payout, coverage below 100%, provider outage, key leak, data breach, account-takeover wave, clone bot. What to do for each alert: `docs/runbooks.md`.
 - Kill switches: pause payouts; pause new funding; disable a provider; disable an organisation's keys.
 - Before live money: an independent penetration test and a review of money-path code by someone other than the author. After launch: a published way to report vulnerabilities.
 
