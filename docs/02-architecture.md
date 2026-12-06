@@ -325,7 +325,7 @@ What it showed:
 | Recovery time after losing the primary site    | under 1 hour                                          |
 | First page load on a slow 3G phone             | under 3 s; initial JavaScript under 150 KB compressed |
 
-**Proof, not assumption:** nightly k6 load runs against the simulator; race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
+**Proof, not assumption:** the JavaScript budget on every change (`pnpm check:bundle` builds the web app and fails when the scripts any page needs before it works pass 150 KB compressed); nightly k6 load runs against the simulator; race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
 
 **Growth path beyond 30,000:** more API and worker replicas → more read replicas → separate worker pool per provider → reporting moved to its own database → only then consider splitting modules into services.
 
