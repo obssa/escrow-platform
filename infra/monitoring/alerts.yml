@@ -1,0 +1,158 @@
+# Alert rules for the escrow service (docs/02, section 11), for Prometheus. Each rule names its section of
+# docs/runbooks.md; apps/api/src/runtime/alerts.test.ts checks that the section exists and that every measurement a
+# rule reads is one the service writes. severity: page wakes someone; ticket is for the next working hours.
+groups:
+  - name: money
+    rules:
+      - alert: BooksCheckFailed
+        expr: escrow_books_check_ok == 0
+        labels:
+          severity: page
+        annotations:
+          summary: The books' check found something wrong, or could not finish. Payouts and refunds are paused.
+          runbook_url: docs/runbooks.md#books-check-failed
+      - alert: BooksNotChecked
+        expr: time() - escrow_books_last_check_timestamp_seconds > 7200
+        labels:
+          severity: page
+        annotations:
+          summary: The books have not been checked for two hours; they are checked every hour.
+          runbook_url: docs/runbooks.md#books-not-checked
+      - alert: PayoutsPaused
+        expr: escrow_payouts_paused == 1
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: Payouts and refunds have been paused for 15 minutes.
+          runbook_url: docs/runbooks.md#payouts-paused
+      - alert: AuditLogProblem
+        expr: increase(escrow_worker_step_failures_total{step="audit"}[15m]) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: The audit log's watch reported a problem.
+          runbook_url: docs/runbooks.md#audit-log-problem
+      - alert: TransferStuck
+        expr: escrow_transfers_oldest_seconds{state="SUBMITTED"} > 86400
+        labels:
+          severity: page
+        annotations:
+          summary: A payout or refund was sent to the provider more than a day ago and is not confirmed.
+          runbook_url: docs/runbooks.md#transfer-stuck
+      - alert: TransferNeedsAttention
+        expr: escrow_transfers_open{state="NEEDS_ATTENTION"} > 0
+        for: 1h
+        labels:
+          severity: ticket
+        annotations:
+          summary: A payout or refund has waited an hour for a person.
+          runbook_url: docs/runbooks.md#transfer-needs-attention
+      - alert: WorkSetAside
+        expr: increase(escrow_queue_set_aside[1h]) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: The worker gave up on a message and set it aside for a person.
+          runbook_url: docs/runbooks.md#work-set-aside
+  - name: queues
+    rules:
+      - alert: TransfersBacklog
+        expr: escrow_outbox_oldest_due_seconds{topic=~"payout.send|refund.send"} > 300
+        labels:
+          severity: page
+        annotations:
+          summary: A payout or refund that is due has waited five minutes to be sent.
+          runbook_url: docs/runbooks.md#transfers-backlog
+      - alert: CallbacksBacklog
+        expr: escrow_inbox_oldest_due_seconds > 300
+        labels:
+          severity: page
+        annotations:
+          summary: A provider callback that is due has waited five minutes to be handled.
+          runbook_url: docs/runbooks.md#callbacks-backlog
+      - alert: PeopleWorkWaiting
+        expr: escrow_outbox_oldest_seconds{topic!~"payout.send|refund.send|telegram.send"} > 86400
+        labels:
+          severity: ticket
+        annotations:
+          summary: An item in the back office's work queue has waited more than a day.
+          runbook_url: docs/runbooks.md#people-work-waiting
+      - alert: TelegramBacklog
+        expr: escrow_outbox_oldest_due_seconds{topic="telegram.send"} > 900
+        labels:
+          severity: ticket
+        annotations:
+          summary: A Telegram message that is due has waited 15 minutes.
+          runbook_url: docs/runbooks.md#telegram-backlog
+      - alert: WebhooksBacklog
+        expr: escrow_webhook_deliveries_oldest_due_seconds > 3600
+        labels:
+          severity: ticket
+        annotations:
+          summary: A webhook delivery that is due has waited an hour.
+          runbook_url: docs/runbooks.md#webhooks-backlog
+  - name: service
+    rules:
+      - alert: ServiceDown
+        expr: up{job="escrow"} == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: Prometheus cannot read the measurements of one process of the service.
+          runbook_url: docs/runbooks.md#service-down
+      - alert: WorkerStalled
+        expr: time() - escrow_worker_last_round_timestamp_seconds > 120
+        labels:
+          severity: page
+        annotations:
+          summary: A worker has not finished a round for two minutes.
+          runbook_url: docs/runbooks.md#worker-stalled
+      - alert: WorkerStepFailing
+        expr: sum by (step) (increase(escrow_worker_step_failures_total{step!~"audit|books"}[15m])) > 5
+        labels:
+          severity: ticket
+        annotations:
+          summary: One of the worker's steps keeps failing.
+          runbook_url: docs/runbooks.md#worker-step-failing
+      - alert: DatabaseFiguresUnreadable
+        expr: escrow_observe_ok == 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: The service cannot read the database's figures for its measurements.
+          runbook_url: docs/runbooks.md#database-figures-unreadable
+      - alert: ErrorRate
+        expr: sum(rate(escrow_http_requests_total{status=~"5.."}[5m])) / sum(rate(escrow_http_requests_total[5m])) > 0.01
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: More than 1% of requests end in a server error.
+          runbook_url: docs/runbooks.md#error-rate
+      - alert: SlowReads
+        expr: histogram_quantile(0.95, sum by (le) (rate(escrow_http_request_duration_seconds_bucket{method="GET"}[5m]))) > 0.3
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: The slowest 5% of reads take longer than the 300 ms target.
+          runbook_url: docs/runbooks.md#slow-requests
+      - alert: SlowWrites
+        expr: histogram_quantile(0.95, sum by (le) (rate(escrow_http_request_duration_seconds_bucket{method!="GET"}[5m]))) > 0.5
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: The slowest 5% of writes take longer than the 500 ms target.
+          runbook_url: docs/runbooks.md#slow-requests
+      - alert: EventLoopLag
+        expr: escrow_event_loop_delay_p99_seconds > 0.5
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: A process runs what is due more than half a second late.
+          runbook_url: docs/runbooks.md#event-loop-lag

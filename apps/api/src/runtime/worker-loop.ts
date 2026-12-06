@@ -40,6 +40,10 @@ export interface WorkerOptions {
   readonly auditChecker?: Queryable;
   /** Check the books this often (docs/03, section 2.3), and once at the start; pausing payouts on anything wrong. Unset, never. */
   readonly booksEveryMs?: number;
+  /** Told each time a round ends, so a worker that stops making rounds can be seen (docs/02, section 11). */
+  readonly onRound?: () => void;
+  /** Told each time the books are checked: whether nothing was found wrong. */
+  readonly onBooksChecked?: (clean: boolean) => void;
   /** Extra work to do at the start of each round. The sandbox uses it to play the provider's part. */
   readonly beforeRound?: () => Promise<void>;
   /** How to wait. Tests replace it so they do not have to. */
@@ -135,13 +139,26 @@ export async function runWorker(ctx: ReleaseContext, options: WorkerOptions): Pr
     await round(ctx, options, rounds % options.pollEveryRounds === 0, audit);
     if (options.booksEveryMs !== undefined && Date.now() - booksAt >= options.booksEveryMs) {
       booksAt = Date.now();
+      let clean = true;
       try {
-        await watchBooks(ctx, { problem: (error) => options.onError("books", error) }, books);
+        await watchBooks(
+          ctx,
+          {
+            problem: (error) => {
+              clean = false;
+              options.onError("books", error);
+            },
+          },
+          books,
+        );
       } catch (error) {
+        clean = false;
         options.onError("books", error);
       }
+      options.onBooksChecked?.(clean);
     }
     rounds += 1;
+    options.onRound?.();
     await wait(options.intervalMs, options.signal);
   }
   return rounds;

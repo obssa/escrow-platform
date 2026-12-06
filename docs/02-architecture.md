@@ -373,6 +373,15 @@ flowchart TB
 - Alerts page you for: invariant failure, coverage below 100%, reconciliation break older than one day, payout stuck, standby down, queue backlog, error-rate spike.
 - Logs never contain personal data or secrets; a redaction test in CI checks this.
 
+**What is built (R6, #173).** Each process serves its measurements in Prometheus's format on a port of its own (`METRICS_PORT`, listening on `METRICS_HOST`, this machine only unless set), which the load balancer never forwards. Written by hand, with no new dependency:
+
+- Requests: counted by method, route pattern and status, and timed into buckets that include the 300 ms and 500 ms targets. A route is its pattern (`/v1/deals/:id`), never the address called, and anything that matches no route is one series: no id reaches the measurements and no caller can add series.
+- The worker: when it last finished a round, failures by step, whether the books' last check was clean and when it ran.
+- Read from the database at each scrape, in one short transaction with a 5 s limit, through partial indexes on what is still open (migration 0068): messages waiting by topic (for the worker, the bot and the back office's work queue), how long the oldest due one has waited, callbacks waiting, messages set aside, payouts and refunds by unfinished state with the oldest's age, webhook deliveries waiting, and whether payouts are paused. If the database cannot be read, the rest is still served and `escrow_observe_ok` is 0.
+- The process: memory held, and how late it runs what is due.
+
+Alert rules are in `infra/monitoring/alerts.yml`, an example scrape setting in `infra/monitoring/prometheus.yml`, and what to do for each alert in `docs/runbooks.md`; a test checks that every alert reads a measurement the service writes and has its runbook section. Coverage below 100% is part of the books' check, so it alerts through `BooksCheckFailed`. Not yet: traces (OpenTelemetry), reconciliation breaks (reconciliation is not built), the standby's health (the database's own exporter, once there are servers), and customer notices, which wait for an SMS sender. The logs stay as they were: one JSON line per event, an error by its kind and code only.
+
 ## 12. Failure modes
 
 | Failure                   | What users see                     | What the system does                                                    |
