@@ -168,6 +168,16 @@ here moves money. Fixed in #160:
 | Low      | The ADR said updates went through the inbox and that Ed25519 was checked first                       | The ADR says what the code does                                                                                                        |
 | Low      | The Mini App's public routes had no limit per address                                                | Sixty a minute per address                                                                                                             |
 
+## Seventieth independent review, continued: #163 (failure injection)
+
+The same review, of #163. No money-safety bug; the test was widened in #163 before it merged:
+
+| Severity | Finding                                                                                      | Fix                                                                                                     |
+| -------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Medium   | Refunds, and payments settled from the provider's callback through the inbox, were not tried | The same loop for a refund after a cancel by agreement, and for the inbox handling a payment's callback |
+| Low      | "Left our balance once" leans on the provider answering a reused reference with the first    | Said in the test, with the claims it rests on: C5 for payouts, C15 for refunds (still to verify)        |
+| Low      | "More than four points" did not show the step ever died after the provider was asked         | At least three points of each loop die after the provider was asked                                     |
+
 ## Seventieth independent review, 6 Dec 2026: #162 (what each route that takes a key answers)
 
 Run by a review agent given the code, not my reasoning. Nothing that moves money. Fixed in #162 before it merged:
