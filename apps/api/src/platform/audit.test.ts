@@ -70,6 +70,23 @@ describe("the audit log", { timeout: 120_000 }, () => {
     expect(await verifyAudit(db.app)).toEqual([]);
   });
 
+  it("seals what staff were shown into the same chain (review of #184)", async () => {
+    const seen = await db.app.query(
+      "INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at) VALUES ('test', 'staff_v', 'deal', $1, $1::uuid, now()) RETURNING id",
+      ["01900000-0000-7000-8000-0000000000f1"],
+    );
+    const id = seen.rows[0]?.id as string;
+    const sealed = async () => (await db.app.query("SELECT 1 FROM audit.seals WHERE source = 'app.staff_views' AND row_id = $1", [id])).rows.length;
+    const until = Date.now() + 50_000;
+    while ((await sealed()) === 0 && Date.now() < until) {
+      await sealAudit(db.app, 1_000);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(await sealed()).toBe(1);
+    expect(await verifyAudit(db.app)).toEqual([]);
+    expect(await checkAudit(db.app)).toEqual([]);
+  });
+
   it("shows a record changed or deleted afterwards, even by the database's owner", async () => {
     const changed = (await record(db.app, "staff_c")).rows[0]?.id as string;
     const gone = (await record(db.app, "staff_d")).rows[0]?.id as string;

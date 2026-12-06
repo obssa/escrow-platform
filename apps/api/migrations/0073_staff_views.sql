@@ -8,11 +8,17 @@ CREATE TABLE app.staff_views (
   staff_id text NOT NULL CHECK (length(staff_id) BETWEEN 1 AND 100),
   what text NOT NULL CHECK (what IN ('deal', 'dispute', 'agreement')),
   subject_id text NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 100),
+  -- The deal it is about, a dispute's too: "who saw deal X" finds every view of it (review of #184).
+  deal_id uuid NOT NULL,
   at timestamptz NOT NULL,
   created_xid xid8 NOT NULL DEFAULT pg_current_xact_id()
 );
 CREATE INDEX staff_views_by_staff ON app.staff_views (staff_id, at);
 CREATE INDEX staff_views_by_subject ON app.staff_views (subject_id, at);
+CREATE INDEX staff_views_by_deal ON app.staff_views (deal_id, at);
+-- Sealing and the rolling check read in this order, as for every other sealed table (0040): one row per staff read
+-- makes this the largest of them.
+CREATE INDEX staff_views_sealing ON app.staff_views (created_xid, id);
 
 GRANT SELECT, INSERT ON app.staff_views TO escrow_app;
 
