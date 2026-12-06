@@ -59,6 +59,7 @@ import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../orga
 import { getDelivery, listDeliveries, resendDelivery } from "../organisations/webhook-delivery.js";
 import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret, type WebhookContext } from "../organisations/webhooks.js";
 import type { Answer, Json } from "../platform/idempotency.js";
+import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
@@ -1943,6 +1944,8 @@ export interface ServerOptions {
   readonly webClientSecret?: string;
   /** The secret the back office shows (STAFF_CLIENT_SECRET). Set: staff routes answer nothing else. Live mode needs it. */
   readonly officeClientSecret?: string;
+  /** Where each request's answer and time are counted (docs/02, section 11). */
+  readonly metrics?: Metrics;
 }
 
 const BODY_LIMIT = 64 * 1024;
@@ -1984,6 +1987,16 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     const verdict = verdicts.get(request);
     if (verdict !== undefined) for (const [name, value] of Object.entries(rateLimitHeaders(verdict))) reply.header(name, value);
   });
+
+  // Each request counted by its route's pattern, never the address it was called on: no id reaches the measurements, and
+  // an address that matches no route counts as one series, whatever it was.
+  const { metrics } = options;
+  if (metrics !== undefined)
+    app.addHook("onResponse", async (request, reply) => {
+      const labels = { method: request.method, route: request.routeOptions.url ?? "unmatched" };
+      metrics.count("escrow_http_requests_total", "Requests answered, by method, route and status.", { ...labels, status: String(reply.statusCode) });
+      metrics.observe("escrow_http_request_duration_seconds", "Time to answer a request, by method and route.", labels, reply.elapsedTime / 1000);
+    });
 
   app.setNotFoundHandler((_request, reply) => refuse(reply, { code: "NOT_FOUND" }));
   app.setErrorHandler((error, _request, reply) => {

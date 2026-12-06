@@ -24,6 +24,12 @@ const schema = z.object({
     .optional(),
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
+  /**
+   * Where Prometheus reads the measurements (docs/02, section 11), on a port of its own that the load balancer never
+   * forwards. Unset, there is no such port. METRICS_HOST is the address it listens on: this machine only unless set.
+   */
+  METRICS_PORT: z.coerce.number().int().min(0).max(65_535).optional(),
+  METRICS_HOST: z.string().min(1).default("127.0.0.1"),
   MODE: z.enum(["test", "live"]).default("test"),
   /** How long the background worker rests between passes, in milliseconds. */
   WORKER_INTERVAL_MS: z.coerce.number().int().min(10).max(60_000).default(1_000),
@@ -119,6 +125,8 @@ export interface Config {
   readonly auditDatabaseUrl: string | null;
   readonly host: string;
   readonly port: number;
+  /** Where the measurements are served; null for nowhere. */
+  readonly metrics: { readonly host: string; readonly port: number } | null;
   readonly mode: "test";
   readonly workerIntervalMs: number;
   readonly poolSize: number;
@@ -190,6 +198,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     auditDatabaseUrl: value.AUDIT_DATABASE_URL ?? null,
     host: value.HOST,
     port: value.PORT,
+    metrics: value.METRICS_PORT === undefined ? null : { host: value.METRICS_HOST, port: value.METRICS_PORT },
     mode: value.MODE,
     workerIntervalMs: value.WORKER_INTERVAL_MS,
     poolSize: value.DATABASE_POOL_SIZE,
