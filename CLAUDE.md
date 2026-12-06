@@ -32,4 +32,10 @@ This is an escrow platform that holds other people's money. Correctness comes be
 
 ## Current stage
 
-R0 (design) and R1 (core skeleton) are complete. R2's steps that do not need the provider are done; it waits for the payment company's answers and the owner's decisions. R3 (organisations, payment links, hosted checkout, statements), designed in `docs/adr/0006-organisations-and-payment-links.md`, is built on the simulator and passed its gate; like R2, it reaches real money only with the provider's answers and the owner's decisions. See the status tables in `docs/07-build-plan.md`.
+R0 (design) and R1 (core skeleton) are complete. R2's steps that do not need the provider are done; it waits for the payment company's answers and the owner's decisions. Nothing reaches real money before them.
+
+- R3 (organisations, payment links, hosted checkout, statements; `docs/adr/0006-organisations-and-payment-links.md`) and R4 (public API, webhooks, SDK, test mode; `docs/adr/0007-developer-platform.md`) are built on the simulator and passed their gates. R4's commission splits wait on the owner.
+- R5 (Telegram; `docs/adr/0008-telegram.md`) is built against a simulated Telegram. Its gate needs a test bot, which the owner makes.
+- R6 (scale and assurance): shared limits, failure injection, measurements and alerts, the provider's circuit breaker, shared Telegram pacing, incident runbooks, staff incident tools and the k6 load run are built. The 30,000-user run and the penetration test wait on the owner, as does the choice of standby site (`docs/standby-site.md`).
+
+See the status tables in `docs/07-build-plan.md`.
