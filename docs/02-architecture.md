@@ -321,7 +321,7 @@ What it showed:
 | Recovery time after losing the primary site    | under 1 hour                                          |
 | First page load on a slow 3G phone             | under 3 s; initial JavaScript under 150 KB compressed |
 
-**Proof, not assumption:** nightly k6 load runs against the simulator; race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
+**Proof, not assumption:** nightly k6 load runs against the simulator (built, R6: `infra/load/k6/escrow.js` models people as estimated above, one request every 20 seconds and one in ten a write, with the targets above as its thresholds; `.github/workflows/load.yml` runs it every night at 300 people on one runner, then `load-check` waits for every released deal to be paid out and checks the books; `USERS=30000` is the R6 run, which needs production-like servers); race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
 
 **Growth path beyond 30,000:** more API and worker replicas → more read replicas → separate worker pool per provider → reporting moved to its own database → only then consider splitting modules into services.
 

@@ -1,0 +1,81 @@
+name: Load
+
+# The nightly load run against the simulator (docs/02, section 9; docs/07, R6 step 4): the sandbox's API, worker and
+# database on one runner, driven by k6 at a small share of the 30,000-person load. It shows a slowdown or a broken money
+# path the day it lands; it is not the 30,000 proof, which needs production-like servers.
+on:
+  schedule:
+    - cron: "30 1 * * *" # 04:30 in Addis Ababa
+  workflow_dispatch:
+    inputs:
+      users:
+        description: People active at once
+        default: "300"
+      minutes:
+        description: How long
+        default: "5"
+  pull_request:
+    paths:
+      - infra/load/**
+      - apps/api/scripts/load-check.ts
+      - .github/workflows/load.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  load:
+    name: Load run against the simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      USERS: ${{ inputs.users || '300' }}
+      MINUTES: ${{ inputs.minutes || '5' }}
+      RUN: k6_${{ github.run_id }}_${{ github.run_attempt }}
+      K6_VERSION: v2.4.0
+      # From the release's own k6-v2.4.0-checksums.txt.
+      K6_SHA256: 5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Enable pnpm (version pinned in package.json)
+        run: corepack enable
+      - name: Install exactly what the lockfile says
+        run: pnpm install --frozen-lockfile
+      - name: Install k6, checked against its published checksum
+        run: |
+          curl -fsSL -o k6.tar.gz "https://github.com/grafana/k6/releases/download/${K6_VERSION}/k6-${K6_VERSION}-linux-amd64.tar.gz"
+          echo "${K6_SHA256}  k6.tar.gz" | sha256sum -c -
+          tar -xzf k6.tar.gz --strip-components=1 "k6-${K6_VERSION}-linux-amd64/k6"
+          ./k6 version
+      - name: Start the database
+        run: pnpm sandbox:db
+      - name: Start the API and worker (local-only settings)
+        run: |
+          cp .env.example .env
+          echo "WORKER_INTERVAL_MS=200" >> .env
+          nohup pnpm sandbox > sandbox.log 2>&1 &
+          for attempt in $(seq 1 60); do curl -fsS http://127.0.0.1:8080/readyz > /dev/null && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8080/readyz
+      - name: Load run (the targets of docs/02 are its thresholds)
+        run: ./k6 run --quiet infra/load/k6/escrow.js
+      - name: Every released deal paid out, and the books balance
+        if: success() || failure()
+        run: pnpm --filter @escrow/api load-check
+      - name: Keep the summary and the service's log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: load-${{ github.run_id }}
+          path: |
+            k6-summary.json
+            sandbox.log
+          retention-days: 14
