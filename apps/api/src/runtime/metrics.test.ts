@@ -40,6 +40,7 @@ describe("what the database says at a scrape", () => {
     expect(samples.filter((sample) => sample.name === "escrow_transfers_open").every((sample) => sample.value === 0)).toBe(true);
     expect(find(samples, "escrow_transfers_oldest_seconds", { kind: "refund", state: "SUBMITTED" })).toBe(0);
     expect(find(samples, "escrow_payouts_paused")).toBe(0);
+    expect(find(samples, "escrow_funding_paused")).toBe(0);
     expect(find(samples, "escrow_webhook_deliveries_pending")).toBe(0);
     expect(find(samples, "escrow_webhook_deliveries_oldest_seconds")).toBe(0);
     expect(find(samples, "escrow_queue_newest_set_aside_seconds", { queue: "outbox" })).toBeUndefined();
@@ -85,6 +86,10 @@ describe("what the database says at a scrape", () => {
     near90(find(samples, "escrow_queue_newest_set_aside_seconds", { queue: "outbox" }));
     expect(find(samples, "escrow_queue_newest_set_aside_seconds", { queue: "inbox" })).toBeUndefined();
     expect(find(samples, "escrow_payouts_paused")).toBe(1);
+    expect(find(samples, "escrow_funding_paused")).toBe(0);
+    await db.owner.query("UPDATE app.switches SET is_on = true WHERE name = 'funding_paused'");
+    expect(find(await observe(db.app, WHERE, Date.now()), "escrow_funding_paused")).toBe(1);
+    await db.owner.query("UPDATE app.switches SET is_on = false WHERE name = 'funding_paused'");
 
     // A message not yet due has not waited at all.
     await db.owner.query("UPDATE app.outbox SET available_at = now() + interval '1 day' WHERE done_at IS NULL AND topic = 'payout.send'");

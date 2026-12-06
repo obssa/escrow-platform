@@ -124,6 +124,12 @@ R6's gate: every target in `02-architecture.md` met under load, and the findings
 | 6   | Measurements on a port of their own, alert rules and a runbook for each alert                   | Done (#173)        |
 | 7   | A circuit breaker in front of the payment provider                                              | Done (#175)        |
 | 8   | Telegram's limits counted by every worker together                                              | Done (#176)        |
+| 9   | Incident runbooks (docs/04, section 9)                                                          | Done (#177)        |
+| 10  | The 150 KB budget for each web page's first JavaScript, checked on every change                 | Done (#178)        |
+| 11  | Pausing new payments in an incident (docs/04, section 9)                                        | Done (#181)        |
+| 12  | Staff switch off all of an organisation's API keys at once (docs/04, section 9)                 | Done (#182)        |
+| 13  | Staff end every session of one person, with their passkeys and Telegram (docs/04, section 9)    | Done (#183)        |
+| 14  | Every deal, dispute and agreement a staff member is shown, recorded and sealed (docs/04)        | Done (#184)        |
 | 4   | Load test at 30,000 users                                                                       | Waits on the owner |
 | 5   | Penetration test                                                                                | Waits on the owner |
 

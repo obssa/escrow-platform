@@ -452,6 +452,8 @@ fieldset {
   border: 0;
   margin: 0 0 var(--space-4);
   padding: 0;
+  /* A fieldset is by default never narrower than its content; on a phone that pushes the page wider than the screen. */
+  min-width: 0;
 }
 
 /* A fieldset that only groups, to switch its forms off together: no box of its own. */
@@ -732,11 +734,23 @@ main.wide {
 
 .list-row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: var(--space-4);
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--border);
+}
+
+/* Long names and addresses wrap rather than push the row's buttons off a phone's screen; an open fold takes a line of
+   its own. */
+.list-row > * {
+  min-width: 0;
+}
+
+.list-row > .fold[open],
+.list-row > div:has(> .fold[open]) {
+  flex-basis: 100%;
 }
 
 .table {
