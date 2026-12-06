@@ -367,7 +367,7 @@ flowchart TB
 - **Deploys:** rolling, one app VM at a time, with health checks; migrations are backward compatible so old and new code can run together.
 - **Environments:** local (Docker on Windows), staging (same layout, simulator and provider test keys), production.
 - **Hosting providers:** carrier-neutral data centres exist in Addis Ababa (Wingu Africa, Raxio, RedFox). **[Confirmed]** Whether production must be in Ethiopia from day one is **[Counsel]**; the design assumes yes.
-- **Single-site risk:** one data centre is one point of failure. The second-location backup covers data loss; a warm standby site is an R6 decision.
+- **Single-site risk:** one data centre is one point of failure. The second-location backup covers data loss; a standby site is an R6 decision, with the options and a recommendation in `docs/standby-site.md`.
 
 ## 11. Observability
 
