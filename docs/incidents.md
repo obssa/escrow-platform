@@ -36,7 +36,7 @@ The payment provider does not answer (`ProviderUnavailable`) or answers wrongly.
 
 1. Nothing to stop: each process stops calling it for 30 seconds at a time, payments cannot start, and payouts and refunds wait under their own references. Nothing is booked on an unanswered call.
 2. Check the provider's status page; contact them.
-3. If it lasts, say in the app that payments and payouts are delayed. A switch to pause new funding (docs/04, section 9) is **not built yet**; until it is, buyers trying to pay see "try again later".
+3. If it lasts, say in the app that payments and payouts are delayed. To stop new payments, pause funding in the back office (Switches; `PUT /v1/staff/switches/funding-paused`, administrator or finance): no new payment is opened and no deal is made from a payment link, while a payment already open can still be paid. Deals' times to pay keep running while it is on; whether to extend them afterwards is **the owner's decision**. Switching it off again needs the PIN or passkey again.
 4. When it answers again, the worker catches up by itself: watch the backlogs go back to zero, and the next books' check pass.
 
 ## A key leaked
@@ -51,7 +51,7 @@ A secret is in a log, a commit, a chat, or on a machine that was lost.
    - `HANDOVER_CODE_SECRET`: has no previous-key setting; changing it makes the handover codes already given out fail, so sellers ask for new ones.
    - `API_CLIENT_SECRET`, `STAFF_CLIENT_SECRET`: set the new value in the API and the app that holds it at the same time.
    - The provider's keys, the Telegram bot's token: made again at the provider and with BotFather (the owner's accounts).
-3. An organisation's API key: the organisation revokes it in its developer screens (`POST /v1/orgs/:id/keys/:keyId/revoke`). A way for staff to switch off all of one organisation's keys at once (docs/04, section 9) is **not built yet**.
+3. An organisation's API key: the organisation revokes it in its developer screens (`POST /v1/orgs/:id/keys/:keyId/revoke`). If they cannot act fast enough, staff switch off all of the organisation's keys at once in the back office (Organisation keys; `POST /v1/staff/orgs/:id/keys/revoke-all`, administrator or compliance, with a reason). Webhook addresses added with those keys are switched off too; the organisation's members see why, and make new keys.
 4. A webhook endpoint's signing secret: the organisation rotates it in its developer screens.
 5. Check the audit log and the provider's dashboard for anything done with the key while it was out.
 
@@ -61,7 +61,7 @@ Personal data may have been seen or taken by someone who should not have it.
 
 1. Stop the leak: close the access (a staff member disabled with `POST /v1/staff/team/:id/disable`, a key revoked, a server taken off the network).
 2. Keep the evidence, as above.
-3. Find what data, whose, and how many people. The audit log records what staff did; which deals a staff member only looked at is **not recorded yet** (docs/04 asks for it).
+3. Find what data, whose, and how many people. The audit log records what staff did; every deal, dispute case and agreement a staff member was shown is in `app.staff_views` (sealed), found by staff member or by deal.
 4. Tell the owner at once. Whether, when and how to tell the people affected and the authority is **[Counsel]**.
 
 ## Account-takeover wave
@@ -70,7 +70,7 @@ Many people report sign-ins they did not make, or payouts asked to new accounts 
 
 1. Money is guarded by design: an SMS code alone never moves money, a payout waits after a new device is trusted, and changing where money goes needs a passkey or PIN (docs/04, threats 3 and 4). Check those waits are holding: payouts held for a new device show as such on their deals.
 2. If payouts to new accounts look wrong, pause payouts.
-3. A person ends their own sessions in the app (`GET /v1/auth/sessions`, `POST /v1/auth/sessions/:id/end`). A staff tool to end every session of one person is not built; neither is one for everyone at once.
+3. A person ends their own sessions in the app (`GET /v1/auth/sessions`, `POST /v1/auth/sessions/:id/end`). When they cannot, staff end every session of that person in the back office (Sessions; `POST /v1/staff/accounts/:id/sessions/end-all`, administrator, support or compliance, with a reason): their trusted devices are forgotten, their passkeys removed and their Telegram unlinked, and they sign in again with an SMS code and their PIN. A tool for everyone at once is not built.
 4. Look for the common cause (a phishing site, one carrier's SIM swaps) and tell the owner, who decides what to tell customers.
 
 ## Clone bot or look-alike site
