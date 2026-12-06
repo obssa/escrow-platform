@@ -742,6 +742,44 @@ describe("signing in over HTTP (docs/adr/0005-sign-in.md)", () => {
   });
 });
 
+describe("staff ending a person's sessions in an account-takeover incident (docs/04, section 9)", () => {
+  it("signs them out everywhere and forgets their trusted devices, with who and why kept in their sealed history", async () => {
+    resetAddressLimits();
+    clock.now += 3 * 3_600_000;
+    const phone = "+251911606060";
+    const sent = await call("POST", "/v1/auth/codes", { body: { phone } });
+    const proven = await call("POST", `/v1/auth/codes/${sent.body.challengeId}/verify`, { body: { code: kit.sms.lastCodeTo(phone) } });
+    const signedIn = await call("POST", "/v1/auth/pin", { body: { proof: proven.body.proof, pin: "583920" } });
+    const second = await call("POST", "/v1/auth/device", { body: { device: signedIn.body.device, pin: "583920" } });
+    const bearers = [signedIn.body.session, second.body.session].map((session: string) => ({ authorization: `Bearer ${session}` }));
+    for (const headers of bearers) expect((await call("GET", "/v1/auth/sessions", { headers })).status).toBe(200);
+    const accountId = (await db.app.query("SELECT account_id FROM app.sessions WHERE ended_at IS NULL ORDER BY created_at DESC LIMIT 1")).rows[0]
+      .account_id as string;
+
+    const end = (staff: string, body: unknown, id = accountId, k = key()) => call("POST", `/v1/staff/accounts/${id}/sessions/end-all`, { staff, body, key: k });
+    expect((await end("staff_1:finance", { reason: "takeover_suspected" })).status).toBe(403);
+    expect((await end("staff_2:support", { reason: "because" })).status).toBe(400);
+    expect((await end("staff_2:support", { reason: "takeover_suspected" }, "01900000-0000-7000-8000-000000000000")).body.code).toBe("NOT_FOUND");
+
+    const once = key();
+    const done = await end("staff_2:support", { reason: "takeover_suspected" }, accountId, once);
+    expect([done.status, done.body]).toEqual([200, { accountId, sessionsEnded: 2, devicesForgotten: 1 }]);
+    expect((await end("staff_2:support", { reason: "takeover_suspected" }, accountId, once)).body.sessionsEnded).toBe(2);
+    // Signed out everywhere, and the trusted device no longer signs in with the PIN alone.
+    for (const headers of bearers) expect((await call("GET", "/v1/auth/sessions", { headers })).status).toBe(401);
+    expect((await call("POST", "/v1/auth/device", { body: { device: signedIn.body.device, pin: "583920" } })).status).toBe(401);
+    const kept = await db.app.query("SELECT event, by_staff, reason FROM app.auth_events WHERE account_id = $1 AND event = 'ended_by_staff'", [accountId]);
+    expect(kept.rows).toEqual([{ event: "ended_by_staff", by_staff: "staff_2", reason: "takeover_suspected" }]);
+    // With the SMS code and the PIN, the person signs in again.
+    clock.now += 2 * 60_000;
+    const again = await call("POST", "/v1/auth/codes", { body: { phone } });
+    const reproven = await call("POST", `/v1/auth/codes/${again.body.challengeId}/verify`, { body: { code: kit.sms.lastCodeTo(phone) } });
+    expect((await call("POST", "/v1/auth/pin", { body: { proof: reproven.body.proof, pin: "583920" } })).status).toBe(200);
+    // A second time ends what was opened since.
+    expect((await end("staff_3:administrator", { reason: "person_asked" })).body).toEqual({ accountId, sessionsEnded: 1, devicesForgotten: 1 });
+  });
+});
+
 describe("review of #65 and #66: the PIN before every money action, and limits by address", () => {
   /** A person signed in for real whose PIN was given more than five minutes ago. */
   async function staleSession(): Promise<Record<string, string>> {

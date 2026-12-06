@@ -18,6 +18,7 @@ import {
 } from "../accounts/account-flow.js";
 import { plainAddress } from "../accounts/addresses.js";
 import { addPasskey, listPasskeys, passkeyRegistrationOptions, passkeySignInOptions, removePasskey, signInWithPasskey } from "../accounts/passkey-flow.js";
+import { endAllSessions } from "../accounts/staff-sessions.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
 import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
@@ -76,6 +77,7 @@ import {
   decideBody,
   devicePinBody,
   disputeBody,
+  endSessionsBody,
   handledBody,
   handoverBody,
   linkBuyBody,
@@ -1377,6 +1379,23 @@ export const routes: readonly Route[] = [
     idempotent: true,
     staffStepUp: true,
     handle: async (call) => answer(await approvePayout(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, payoutId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/accounts/:id/sessions/end-all",
+    summary: "End every session of one person and forget the devices they trusted, with a reason. Never delayed by a second check.",
+    access: "staff",
+    permission: "account.sessions.end",
+    idempotent: true,
+    body: endSessionsBody,
+    handle: async ({ ctx, staff, body, idempotencyKey, params }) =>
+      answer(
+        await endAllSessions(ctx, staff.staffId, {
+          idempotencyKey,
+          accountId: String(params["id"]),
+          reason: (body as z.infer<typeof endSessionsBody>).reason,
+        }),
+      ),
   },
   {
     method: "GET",

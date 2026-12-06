@@ -1,5 +1,6 @@
 import { CATEGORIES, FEE_PAYERS, KEY_POINTS } from "@escrow/domain";
 import { z } from "zod";
+import { END_SESSIONS_REASONS } from "../accounts/staff-sessions.js";
 import { DECISION_REASONS } from "../deals/case-flow.js";
 import { DISPUTE_REASONS, DISPUTE_TERMS } from "../deals/dispute-flow.js";
 import { REQUEUE_REASONS } from "../deals/sending.js";
@@ -52,6 +53,8 @@ export const proposeBody = z
 export const changeTermsBody = z.object({ terms, reason: z.string().max(500) }).strict();
 
 export const pauseBody = z.object({ paused: z.boolean() }).strict();
+
+export const endSessionsBody = z.object({ reason: z.enum(END_SESSIONS_REASONS) }).strict();
 
 /** The handover code the seller enters: exactly six digits. */
 export const handoverBody = z.object({ code: z.string().regex(/^\d{6}$/, "six digits") }).strict();

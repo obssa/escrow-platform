@@ -42,6 +42,8 @@ export const STAFF_PERMISSIONS = {
   "payout.approve": ["administrator", "finance"],
   /** Stop or allow all payouts. */
   "payouts.pause": ["administrator", "finance"],
+  /** End every session of one person and forget their trusted devices, in an account-takeover incident (docs/04, section 9). */
+  "account.sessions.end": ["administrator", "support", "compliance"],
   /** Send a payout again after fixing what stopped it. */
   "payout.requeue": ["administrator", "finance"],
   "dispute.decide": ["administrator", "dispute_handler"],
