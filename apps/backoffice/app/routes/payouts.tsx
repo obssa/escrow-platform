@@ -4,3 +4,8 @@ import { redirect } from "react-router";
 export function loader() {
   return redirect("/switches");
 }
+
+/** A form still open at the old address is sent to the new page, without acting: it is sent again from there. */
+export function action() {
+  return redirect("/switches");
+}

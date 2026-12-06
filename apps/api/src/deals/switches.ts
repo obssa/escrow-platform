@@ -23,7 +23,8 @@ export type SwitchView = {
 
 /**
  * Sets a switch and records who did it. Taking the switch's row lock waits for any transaction that read it with
- * FOR SHARE and has not finished, so once this commits, nothing that checks it that way starts.
+ * FOR SHARE and has not finished (handing a payout or refund over), so once this commits, nothing that checks it that way
+ * starts. Starting a payment reads it without FOR SHARE: a start already past its check may still open its payment.
  */
 export async function writeSwitch(tx: Queryable, ctx: Context, name: SwitchName, operatorId: string, on: boolean): Promise<null> {
   await tx.query(`UPDATE app.switches SET is_on = $2, changed_by = $3, changed_at = ${TS(4)} WHERE name = $1`, [name, on, operatorId, ctx.now()]);
