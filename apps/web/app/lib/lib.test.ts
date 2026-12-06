@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { TERMS_CHECK_CODES } from "@escrow/domain";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./api.server.js";
+import { api, apiStream } from "./api.server.js";
 import { readWebConfig } from "./config.server.js";
 import {
   aboutText,
@@ -463,6 +463,30 @@ describe("calls to the API", () => {
     });
     vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
     expect(await api("GET", "/v1/deals/x", { user: ALMAZ })).toMatchObject({ ok: false, problem: { code: "API_UNAVAILABLE", status: 503 } });
+  });
+
+  it("hands a deal's live stream on as it comes, for the organisation too, and nothing else (ADR 0010)", async () => {
+    const seen: { url: string; init: RequestInit }[] = [];
+    const READY = "event: ready\ndata: {}\n\n";
+    const stream = () => new Response(READY, { headers: { "content-type": "text/event-stream; charset=utf-8" } });
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+      seen.push({ url, init });
+      return Promise.resolve(stream());
+    });
+    const leaving = new AbortController();
+    const opened = await apiStream("/v1/deals/d1/live", { user: ALMAZ, organisation: "o1", signal: leaving.signal });
+    expect(await opened?.text()).toBe(READY);
+    expect(seen[0]?.url).toBe("http://127.0.0.1:8080/v1/deals/d1/live");
+    expect(seen[0]?.init).toMatchObject({ headers: { accept: "text/event-stream", "x-test-user": "almaz", "x-escrow-organisation": "o1" }, redirect: "error" });
+    // Ends when the browser goes: the request's own signal, with no time limit of its own.
+    expect(seen[0]?.init.signal).toBe(leaving.signal);
+    // A refusal, an answer that is not a stream, or no answer at all: nothing to hand on.
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(JSON.stringify({ code: "LIVE_BUSY" }), { status: 503 })));
+    expect(await apiStream("/v1/deals/d1/live", { user: ALMAZ, signal: leaving.signal })).toBeNull();
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response("{}", { status: 200, headers: { "content-type": "application/json" } })));
+    expect(await apiStream("/v1/deals/d1/live", { user: ALMAZ, signal: leaving.signal })).toBeNull();
+    vi.stubGlobal("fetch", () => Promise.reject(new Error("connection refused")));
+    expect(await apiStream("/v1/deals/d1/live", { user: ALMAZ, signal: leaving.signal })).toBeNull();
   });
 });
 

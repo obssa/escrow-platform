@@ -47,8 +47,9 @@ export interface CallOptions {
 
 const UNAVAILABLE: Problem = { status: 503, code: "API_UNAVAILABLE", title: "The service could not be reached. Try again in a moment." };
 
-export async function api<T>(method: "GET" | "POST", path: string, options: CallOptions): Promise<ApiResult<T>> {
-  const headers: Record<string, string> = { accept: "application/json" };
+/** Who is asking, as the API reads it: the same for every call. */
+function headersFor(accept: string, options: CallOptions): Record<string, string> {
+  const headers: Record<string, string> = { accept };
   if (options.user?.kind === "account") headers["authorization"] = `Bearer ${options.user.token}`;
   if (options.user?.kind === "test") headers["x-test-user"] = options.user.userId;
   // The API believes the address only with the shared secret; without it, it counts this server's own address.
@@ -58,6 +59,11 @@ export async function api<T>(method: "GET" | "POST", path: string, options: Call
   if (options.idempotencyKey !== undefined) headers["idempotency-key"] = options.idempotencyKey;
   if (options.organisation !== undefined) headers["x-escrow-organisation"] = options.organisation;
   if (options.body !== undefined) headers["content-type"] = "application/json";
+  return headers;
+}
+
+export async function api<T>(method: "GET" | "POST", path: string, options: CallOptions): Promise<ApiResult<T>> {
+  const headers = headersFor("application/json", options);
   let response: Response;
   try {
     response = await fetch(`${webConfig().apiUrl}${path}`, {
@@ -86,13 +92,7 @@ export async function apiStream(
   path: string,
   options: Omit<CallOptions, "body" | "idempotencyKey"> & { readonly signal: AbortSignal },
 ): Promise<Response | null> {
-  const headers: Record<string, string> = { accept: "text/event-stream" };
-  if (options.user?.kind === "account") headers["authorization"] = `Bearer ${options.user.token}`;
-  if (options.user?.kind === "test") headers["x-test-user"] = options.user.userId;
-  const secret = webConfig().apiClientSecret;
-  if (secret !== null) headers["x-escrow-client"] = secret;
-  if (secret !== null && options.address !== undefined && options.address !== "direct") headers["x-client-address"] = options.address;
-  if (options.organisation !== undefined) headers["x-escrow-organisation"] = options.organisation;
+  const headers = headersFor("text/event-stream", options);
   try {
     const response = await fetch(`${webConfig().apiUrl}${path}`, { headers, redirect: "error", signal: options.signal });
     if (response.ok && (response.headers.get("content-type") ?? "").startsWith("text/event-stream") && response.body !== null) return response;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type LiveOptions, liveUrl, POLL_MS, REOPEN_MS, type Source, watchDeal } from "./live.js";
 
 /** A stand-in EventSource and clock: each test says what the server and the network do. */
@@ -117,5 +117,51 @@ describe("live deal status in the browser (ADR 0010)", () => {
     expect(refreshed()).toBe(1);
     stop();
     expect(intervals.size).toBe(0);
+  });
+});
+
+describe("live deal status with the browser's own timers", () => {
+  it("checks every 15 seconds while there is no stream, and stops when the page goes", () => {
+    vi.useFakeTimers();
+    try {
+      let refreshed = 0;
+      const stop = watchDeal("/deals/d/live", {
+        refresh: () => {
+          refreshed += 1;
+        },
+        open: undefined,
+      });
+      vi.advanceTimersByTime(POLL_MS * 2);
+      expect(refreshed).toBe(2);
+      stop();
+      vi.advanceTimersByTime(POLL_MS * 2);
+      expect(refreshed).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens a refused stream again after a minute, and not once the page has gone", () => {
+    vi.useFakeTimers();
+    try {
+      const opened: FakeSource[] = [];
+      const stop = watchDeal("/deals/d/live", {
+        refresh: () => undefined,
+        open: (url) => {
+          const source = new FakeSource(url);
+          opened.push(source);
+          return source;
+        },
+      });
+      (opened[0] as FakeSource).fail(true);
+      vi.advanceTimersByTime(REOPEN_MS);
+      expect(opened).toHaveLength(2);
+      (opened[1] as FakeSource).fail(true);
+      stop();
+      vi.advanceTimersByTime(REOPEN_MS);
+      expect(opened).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
