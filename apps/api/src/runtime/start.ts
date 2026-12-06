@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { PLACEHOLDER_RULE_SET } from "@escrow/domain";
 import { migrate } from "@escrow/ledger";
+import { BREAKER_DEFAULTS, guarded } from "@escrow/payments";
 import pg from "pg";
 import { pinsOnOtherKeys } from "../accounts/account-flow.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
@@ -28,6 +29,9 @@ import { runWorker } from "./worker-loop.js";
  * Only test mode exists so far. It runs against a real database, with the simulated payment
  * provider and the placeholder rule set. Nothing here can touch real money.
  */
+
+const PROVIDER_DOWN = "escrow_provider_unavailable";
+const PROVIDER_DOWN_HELP = "1 while the payment provider's circuit breaker is open: calls answer unavailable without reaching it.";
 
 export interface Reporter {
   /** Something worth knowing happened, such as "listening". Never personal data. */
@@ -100,6 +104,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   // The measurements, and their own port when one is set (docs/02, section 11). A port that cannot be had stops the start.
   const now = (): number => Date.now();
   const metrics = new Metrics();
+  metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, 0);
   const scraping = scrape(metrics, pool, config.mode, now, report);
   let metricsServer: MetricsServer | null = null;
   if (config.metrics !== null)
@@ -126,7 +131,15 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     mode: config.mode,
     now,
     parties: sandbox.parties,
-    provider: sandbox.provider,
+    // Behind a circuit breaker: in an outage, calls answer "unavailable" at once instead of each waiting out its limit.
+    provider: guarded(sandbox.provider, {
+      ...BREAKER_DEFAULTS,
+      now,
+      onChange: (open) => {
+        metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, open ? 1 : 0);
+        report.info(open ? "provider_unavailable" : "provider_answering");
+      },
+    }),
     destinations: sandbox.destinations,
     sms: sandbox.sms,
     secrets: {
