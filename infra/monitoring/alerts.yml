@@ -55,6 +55,14 @@ groups:
         annotations:
           summary: The worker gave up on a message and set it aside for a person.
           runbook_url: docs/runbooks.md#work-set-aside
+      - alert: ProviderUnavailable
+        expr: escrow_provider_unavailable == 1
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: The payment provider has not answered for ten minutes; its circuit breaker is open.
+          runbook_url: docs/runbooks.md#provider-unavailable
   - name: queues
     rules:
       - alert: TransfersBacklog
