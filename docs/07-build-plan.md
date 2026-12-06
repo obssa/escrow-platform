@@ -97,6 +97,20 @@ Designed in `docs/adr/0007-developer-platform.md`. R4's gate: contract tests pas
 | 7   | Commission splits, once the owner has answered ADR 0007, section 5                                                         | Waits on the owner                                                                                                                                            |
 | 8   | The gate: contract tests; the OWASP API Security Top 10 checklist                                                          | Done: the contract with a key against the OpenAPI document, the SDK against the real API (#150), the OWASP API Security Top 10 in docs/money-review.md (#151) |
 
+## R5 steps (on a simulated Telegram until the owner makes a test bot)
+
+Designed in `docs/adr/0008-telegram.md`. R5's gate: Telegram tests pass on a test bot, which waits on the owner.
+
+| #   | Step                                                                                    | Status             |
+| --- | --------------------------------------------------------------------------------------- | ------------------ |
+| 1   | The plan: ADR 0008                                                                      | Done (#153)        |
+| 2   | Linking a Telegram account: link codes, the bot's webhook, `/start` and `/stop`         | To do              |
+| 3   | Telling people of their deals in Telegram, through the outbox, within Telegram's limits | To do              |
+| 4   | The Mini App: `initData` checked, a linked person's deals to read inside Telegram       | To do              |
+| 5   | Web screens: link and unlink Telegram                                                   | To do              |
+| 6   | Ad and channel deals, after the technical tests on a real bot                           | Waits on the owner |
+| 7   | The gate: the tests on a real test bot                                                  | Waits on the owner |
+
 ## Technical tests that gate later features
 
 | Question                                                                                                                                                                                         | Needed for                 | When      |
