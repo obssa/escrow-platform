@@ -143,11 +143,11 @@ See `questions-for-payment-company.md`. R1 does not depend on any of it. R2 cann
 
 ## Risks
 
-| Risk                                                           | Effect                                 | Response                                                                            |
-| -------------------------------------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------- |
-| Provider will not allow funds to be held for days              | The custody model fails                | Ask first; keep the provider interface so a bank or another provider can replace it |
-| Regulator requires a licence or sandbox entry before any pilot | Launch delayed                         | Build continues on the simulator; pilot scope set by the regulator's answer         |
-| Wallet limits make large deals impractical                     | "Any deal size" is limited in practice | Multi-part funding and bank transfer; caps shown before agreement                   |
-| One operator is a single point of failure                      | Disputes and approvals stall           | Caps, automation of provable cases, staff roles ready to switch on                  |
-| A money bug written by an agent                                | Loss of customer funds                 | Ledger checks, reconciliation, caps, payout pause, owner reads every money diff     |
-| Single data centre                                             | Outage or data loss                    | Second-location backups from day one; standby site decided in R6                    |
+| Risk                                                           | Effect                                 | Response                                                                             |
+| -------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------ |
+| Provider will not allow funds to be held for days              | The custody model fails                | Ask first; keep the provider interface so a bank or another provider can replace it  |
+| Regulator requires a licence or sandbox entry before any pilot | Launch delayed                         | Build continues on the simulator; pilot scope set by the regulator's answer          |
+| Wallet limits make large deals impractical                     | "Any deal size" is limited in practice | Multi-part funding and bank transfer; caps shown before agreement                    |
+| One operator is a single point of failure                      | Disputes and approvals stall           | Caps, automation of provable cases, staff roles ready to switch on                   |
+| A money bug written by an agent                                | Loss of customer funds                 | Ledger checks, reconciliation, caps, payout pause, owner reads every money diff      |
+| Single data centre                                             | Outage or data loss                    | Second-location backups from day one; standby site decided in R6 (`standby-site.md`) |
