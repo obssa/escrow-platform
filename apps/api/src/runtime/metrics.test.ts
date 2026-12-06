@@ -7,10 +7,10 @@ import type { Pool } from "../platform/db.js";
 import { Metrics, type Sample } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
 import type { Config } from "./config.js";
-import { scrape, serveMetrics } from "./metrics-server.js";
+import { OBSERVE_FRESH_MS, scrape, serveMetrics } from "./metrics-server.js";
 import { observe } from "./observed.js";
 import { start } from "./start.js";
-import { runWorker } from "./worker-loop.js";
+import { round, runWorker } from "./worker-loop.js";
 
 /** The measurements (R6; docs/02, section 11): what the database says at a scrape, the port they are served on, the worker's own. */
 
@@ -31,16 +31,18 @@ const find = (samples: readonly Sample[], name: string, labels: Readonly<Record<
   samples.find((sample) => sample.name === name && Object.entries(labels).every(([label, value]) => sample.labels?.[label] === value))?.value;
 
 const noReport = { info: () => undefined, error: () => undefined };
+const WHERE = { mode: "test", provider: "simulator" } as const;
 
 describe("what the database says at a scrape", () => {
   it("counts nothing open on a new database, with every unfinished state of a payout or refund at zero", async () => {
-    const samples = await observe(db.app, "test", Date.now());
+    const samples = await observe(db.app, WHERE, Date.now());
     expect(samples.filter((sample) => sample.name === "escrow_transfers_open")).toHaveLength(10);
     expect(samples.filter((sample) => sample.name === "escrow_transfers_open").every((sample) => sample.value === 0)).toBe(true);
     expect(find(samples, "escrow_transfers_oldest_seconds", { kind: "refund", state: "SUBMITTED" })).toBe(0);
     expect(find(samples, "escrow_payouts_paused")).toBe(0);
     expect(find(samples, "escrow_webhook_deliveries_pending")).toBe(0);
-    expect(find(samples, "escrow_webhook_deliveries_oldest_due_seconds")).toBe(0);
+    expect(find(samples, "escrow_webhook_deliveries_oldest_seconds")).toBe(0);
+    expect(find(samples, "escrow_queue_newest_set_aside_seconds", { queue: "outbox" })).toBeUndefined();
     expect(find(samples, "escrow_queue_set_aside", { queue: "outbox" })).toBe(0);
     expect(find(samples, "escrow_queue_set_aside", { queue: "inbox" })).toBe(0);
     expect(samples.some((sample) => sample.name === "escrow_outbox_waiting" || sample.name === "escrow_inbox_waiting")).toBe(false);
@@ -55,14 +57,15 @@ describe("what the database says at a scrape", () => {
     // One callback due now and one only later; one message set aside.
     await db.owner.query(
       `INSERT INTO app.inbox (provider, event_id, kind, reference, raw_body, available_at)
-       VALUES ('simulator', 'due', 'collection', 'ref-1', '\\x00', now()), ('simulator', 'later', 'collection', 'ref-2', '\\x00', now() + interval '1 hour')`,
+       VALUES ('simulator', 'due', 'collection', 'ref-1', '\\x00', now()), ('simulator', 'later', 'collection', 'ref-2', '\\x00', now() + interval '1 hour'),
+              ('elsewhere', 'other', 'collection', 'ref-3', '\\x00', now() - interval '1 day')`,
     );
     await db.owner.query("INSERT INTO app.outbox (mode, topic, payload, done_at, dead_at) VALUES ('test', 'payout.send', '{}', now(), now())");
     // A notice for a customer, which nothing sends yet (SMS waits on the owner): not measured.
     await db.owner.query("INSERT INTO app.outbox (mode, topic, payload) VALUES ('test', 'deal.cancelled', '{}')");
     await setPayoutsPaused(context(), "staff_1", true);
 
-    const samples = await observe(db.app, "test", Date.now() + 90_000);
+    const samples = await observe(db.app, WHERE, Date.now() + 90_000);
     const near90 = (seconds: number | undefined): void => {
       expect(seconds).toBeGreaterThanOrEqual(89);
       expect(seconds).toBeLessThan(150);
@@ -75,15 +78,29 @@ describe("what the database says at a scrape", () => {
     near90(find(samples, "escrow_outbox_oldest_due_seconds", { topic: "payout.send" }));
     expect(find(samples, "escrow_outbox_waiting", { topic: "deal.cancelled" })).toBeUndefined();
     expect(find(samples, "escrow_inbox_waiting", { provider: "simulator" })).toBe(2);
+    // Another provider's callbacks are another process's to take, and to measure.
+    expect(find(samples, "escrow_inbox_waiting", { provider: "elsewhere" })).toBeUndefined();
     near90(find(samples, "escrow_inbox_oldest_due_seconds", { provider: "simulator" }));
     expect(find(samples, "escrow_queue_set_aside", { queue: "outbox" })).toBe(1);
+    near90(find(samples, "escrow_queue_newest_set_aside_seconds", { queue: "outbox" }));
+    expect(find(samples, "escrow_queue_newest_set_aside_seconds", { queue: "inbox" })).toBeUndefined();
     expect(find(samples, "escrow_payouts_paused")).toBe(1);
 
     // A message not yet due has not waited at all.
     await db.owner.query("UPDATE app.outbox SET available_at = now() + interval '1 day' WHERE done_at IS NULL AND topic = 'payout.send'");
-    expect(find(await observe(db.app, "test", Date.now()), "escrow_outbox_oldest_due_seconds", { topic: "payout.send" })).toBe(0);
+    expect(find(await observe(db.app, WHERE, Date.now()), "escrow_outbox_oldest_due_seconds", { topic: "payout.send" })).toBe(0);
 
+    // Sent ten minutes later: the time it has been with the provider counts from then, not from when it was made.
     await setPayoutsPaused(context(), "staff_1", false);
+    await db.owner.query("UPDATE app.outbox SET available_at = now() WHERE done_at IS NULL AND topic = 'payout.send'");
+    clock.now = Date.now() + 600_000;
+    await round(context(), { pass: { limit: 50, leaseSeconds: 60, retrySeconds: 0 }, onError: () => undefined }, false);
+    const sent = await observe(db.app, WHERE, Date.now() + 630_000);
+    expect(find(sent, "escrow_transfers_open", { kind: "payout", state: "SUBMITTED" })).toBe(1);
+    const inState = find(sent, "escrow_transfers_oldest_seconds", { kind: "payout", state: "SUBMITTED" }) as number;
+    expect(inState).toBeGreaterThanOrEqual(29);
+    expect(inState).toBeLessThan(90);
+
     await db.owner.query("UPDATE app.inbox SET done_at = now() WHERE done_at IS NULL");
     clock.now = START;
   });
@@ -93,13 +110,55 @@ describe("a scrape", () => {
   it("still answers when the database cannot be read, and says so", async () => {
     const errors: string[] = [];
     const broken = { connect: () => Promise.reject(new Error("the database is down")) } as unknown as Pool;
-    const scraping = scrape(new Metrics(), broken, "test", Date.now, { info: () => undefined, error: (where) => void errors.push(where) });
+    const scraping = scrape(new Metrics(), broken, WHERE, Date.now, { info: () => undefined, error: (where) => void errors.push(where) });
     const text = await scraping.render();
     scraping.stop();
     expect(text).toContain("escrow_observe_ok 0\n");
     expect(text).toMatch(/escrow_process_resident_memory_bytes \d+\n/);
     expect(text).toMatch(/escrow_event_loop_delay_p99_seconds [\d.e-]+\n/);
     expect(errors).toEqual(["metrics"]);
+  });
+
+  it("reads the database once at a time and once in a while, waits for it only so long, and serves the last figures when it cannot", async () => {
+    const at = { now: 0 };
+    const state = { connects: 0, mode: "up" as "up" | "down" | "hung" };
+    const counted = {
+      connect: () => {
+        state.connects += 1;
+        if (state.mode === "down") return Promise.reject(new Error("the database is down"));
+        if (state.mode === "hung") return new Promise(() => undefined);
+        return db.app.connect();
+      },
+    } as unknown as Pool;
+    const errors: string[] = [];
+    const scraping = scrape(new Metrics(), counted, WHERE, () => at.now, { info: () => undefined, error: (where) => void errors.push(where) }, 200);
+    // Two scrapes at once: one reading.
+    const [first, second] = await Promise.all([scraping.render(), scraping.render()]);
+    expect(state.connects).toBe(1);
+    for (const text of [first, second]) expect(text).toContain("escrow_observe_ok 1\n");
+    // Soon after: the same figures, not read again.
+    at.now = OBSERVE_FRESH_MS - 1;
+    expect(await scraping.render()).toContain("escrow_payouts_paused ");
+    expect(state.connects).toBe(1);
+    // Later, with the database down: the last figures, marked as not read.
+    at.now = OBSERVE_FRESH_MS;
+    state.mode = "down";
+    const stale = await scraping.render();
+    expect(state.connects).toBe(2);
+    expect(stale).toContain("escrow_observe_ok 0\n");
+    expect(stale).toContain("escrow_payouts_paused ");
+    expect(errors).toEqual(["metrics"]);
+    scraping.stop();
+
+    // A database that never answers holds a scrape only until the deadline.
+    const hung = scrape(new Metrics(), counted, WHERE, () => at.now, noReport, 50);
+    state.mode = "hung";
+    const began = Date.now();
+    const text = await hung.render();
+    expect(Date.now() - began).toBeLessThan(2_000);
+    expect(text).toContain("escrow_observe_ok 0\n");
+    expect(text).not.toContain("escrow_payouts_paused");
+    hung.stop();
   });
 
   it("is served on a port of its own at /metrics only, with a 500 when it cannot be made, and a port taken stops it", async () => {
@@ -156,6 +215,29 @@ describe("the worker's own measurements", () => {
     expect((await twoRounds(context({ pool: broken }))).checked).toEqual([false, false]);
     await setPayoutsPaused(context(), "staff_1", false);
   });
+
+  it("goes on with its rounds when a measurement fails, and says so", async () => {
+    const stopping = new AbortController();
+    const failed: string[] = [];
+    let rounds = 0;
+    await runWorker(context(), {
+      pass,
+      intervalMs: 1,
+      pollEveryRounds: 1,
+      signal: stopping.signal,
+      onError: (step) => void failed.push(step),
+      onRound: () => {
+        rounds += 1;
+        throw new Error("a measurement broke");
+      },
+      sleep: () => {
+        if (rounds === 2) stopping.abort();
+        return Promise.resolve();
+      },
+    });
+    expect(rounds).toBe(2);
+    expect(failed.filter((step) => step === "measurements")).toEqual(["measurements", "measurements"]);
+  });
 });
 
 describe("the service with a measurements port", () => {
@@ -203,6 +285,9 @@ describe("the service with a measurements port", () => {
     expect(text).toContain('escrow_http_request_duration_seconds_bucket{method="GET",route="/readyz",le="+Inf"} 1\n');
     expect(text).toContain("escrow_observe_ok 1\n");
     expect(text).toContain("escrow_provider_unavailable 0\n");
+    // Every step's failures counted from zero, so the first one is an increase an alert sees.
+    expect(text).toContain('escrow_worker_step_failures_total{step="audit"} 0\n');
+    expect(text).toContain("escrow_books_last_check_timestamp_seconds ");
     expect(text).toContain("escrow_worker_last_round_timestamp_seconds ");
     expect(text).toMatch(/escrow_books_check_ok [01]\n/);
     // Not served where the API is.

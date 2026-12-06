@@ -64,6 +64,30 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * The names the worker reports its steps' failures by: each step of a round, and the books' check. Every one is counted
+ * from zero at start-up, so the first failure after a restart is an increase an alert can see (review of #173).
+ */
+export const WORKER_STEPS = [
+  "before_round",
+  "inbox",
+  "outbox",
+  "poll_payments",
+  "poll_payouts",
+  "poll_refunds",
+  "expire_deals",
+  "disputes",
+  "elapsed_inspections",
+  "audit",
+  "forget_codes",
+  "telegram",
+  "telegram_forget",
+  "webhooks",
+  "books",
+  "measurements",
+] as const;
+export type WorkerStep = (typeof WORKER_STEPS)[number];
+
 /** Does every kind of background work once. `polling` adds the steps that ask the provider about open payments and payouts. */
 export async function round(
   ctx: ReleaseContext,
@@ -71,7 +95,7 @@ export async function round(
   polling: boolean,
   audit: AuditWatch = newAuditWatch(),
 ): Promise<void> {
-  const steps: readonly [name: string, run: (() => Promise<unknown>) | undefined][] = [
+  const steps: readonly [name: WorkerStep, run: (() => Promise<unknown>) | undefined][] = [
     ["before_round", options.beforeRound],
     ["inbox", () => processInbox(ctx, { ...options.pass, onError: (error) => options.onError("inbox", error) })],
     ["outbox", () => processOutbox(ctx, { ...options.pass, onError: (error) => options.onError("outbox", error) })],
@@ -135,6 +159,14 @@ export async function runWorker(ctx: ReleaseContext, options: WorkerOptions): Pr
   const audit = newAuditWatch();
   let booksAt = Number.NEGATIVE_INFINITY;
   const books = newBooksWatch();
+  // A measurement that fails is said, and never stops the steps that move money (review of #173).
+  const measure = (tell: () => void): void => {
+    try {
+      tell();
+    } catch (error) {
+      options.onError("measurements", error);
+    }
+  };
   while (!options.signal.aborted) {
     await round(ctx, options, rounds % options.pollEveryRounds === 0, audit);
     if (options.booksEveryMs !== undefined && Date.now() - booksAt >= options.booksEveryMs) {
@@ -155,10 +187,10 @@ export async function runWorker(ctx: ReleaseContext, options: WorkerOptions): Pr
         clean = false;
         options.onError("books", error);
       }
-      options.onBooksChecked?.(clean);
+      measure(() => options.onBooksChecked?.(clean));
     }
     rounds += 1;
-    options.onRound?.();
+    measure(() => options.onRound?.());
     await wait(options.intervalMs, options.signal);
   }
   return rounds;

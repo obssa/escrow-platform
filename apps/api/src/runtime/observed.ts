@@ -8,14 +8,15 @@ import type { Sample } from "../platform/metrics.js";
 /**
  * What the database says at the moment of a scrape (docs/02, section 11: the money dashboards): the queues, payouts and
  * refunds on their way, webhook deliveries, and whether payouts are paused. Counts and ages only, by fixed names (a
- * topic, a state, a provider), never by id. Read in one short transaction that may see every organisation's rows
- * (deliveries are kept apart by organisation), with a time limit so a slow database never holds a scrape up.
+ * topic, a state, a provider), never by id. Read in one short, read-only transaction that may see every organisation's
+ * rows (deliveries are kept apart by organisation), each statement with a time limit; the scrape puts a limit on the
+ * whole (metrics-server.ts). Only this process's mode, and callbacks of its own provider, which no other process takes.
  *
  * Every query reads through a partial index on what is still open (migration 0068), never a whole table.
  */
 
-/** How long the reading may take before the database stops it. */
-export const OBSERVE_LIMIT_MS = 5_000;
+/** How long one statement of the reading may take before the database stops it. */
+export const OBSERVE_STATEMENT_MS = 2_000;
 
 /**
  * The outbox's topics that something takes: the worker (payouts, refunds), the bot, and people (the back office's work
@@ -25,7 +26,7 @@ export const OBSERVE_LIMIT_MS = 5_000;
 export const MEASURED_TOPICS: readonly string[] = [...WORKER_TOPICS, "telegram.send", ...Object.keys(WORK_TOPICS)];
 
 /** The states of a payout or refund that is not yet finished. */
-const OPEN_STATES = ["QUEUED", "AWAITING_APPROVAL", "APPROVED", "SUBMITTED", "NEEDS_ATTENTION"] as const;
+export const OPEN_STATES: readonly string[] = ["QUEUED", "AWAITING_APPROVAL", "APPROVED", "SUBMITTED", "NEEDS_ATTENTION"];
 
 interface Row {
   readonly n: number;
@@ -40,19 +41,24 @@ const AGE = (column: string, filter = "true"): string =>
 /** Of a time column: only the rows whose time has come, so their wait counts and a later retry's does not. */
 const DUE = (column: string): string => AGE(column, `${column} <= to_timestamp($1::float8 / 1000)`);
 
-export async function observe(pool: Pool, mode: string, nowMs: number): Promise<Sample[]> {
+/** Seconds a payout or refund has been in its current state: since the last event that put it there, else since made. */
+const IN_STATE = (kind: "payout" | "refund"): string =>
+  `coalesce(greatest(0, $1::float8 / 1000 - extract(epoch FROM min(coalesce(
+     (SELECT max(e.at) FROM app.${kind}_events e WHERE e.${kind}_id = t.id AND e.to_state = t.state), t.created_at)))::float8), 0)::float8`;
+
+export async function observe(pool: Pool, where: { readonly mode: string; readonly provider: string }, nowMs: number): Promise<Sample[]> {
   const samples: Sample[] = [];
   await transactFor(
     pool,
     "*",
     async (tx: Queryable) => {
-      await tx.query(`SET LOCAL statement_timeout = ${OBSERVE_LIMIT_MS}`);
+      await tx.query(`SET TRANSACTION READ ONLY; SET LOCAL statement_timeout = ${OBSERVE_STATEMENT_MS}`);
 
       const outbox = await tx.query(
         `SELECT topic, count(*)::int AS n, ${AGE("created_at")} AS oldest,
                 ${DUE("available_at")} AS due
            FROM app.outbox WHERE done_at IS NULL AND mode = $2 AND topic = ANY($3::text[]) GROUP BY topic ORDER BY topic`,
-        [nowMs, mode, MEASURED_TOPICS],
+        [nowMs, where.mode, MEASURED_TOPICS],
       );
       for (const row of outbox.rows as (Row & { topic: string })[]) {
         const labels = { topic: row.topic };
@@ -61,7 +67,7 @@ export async function observe(pool: Pool, mode: string, nowMs: number): Promise<
           { name: "escrow_outbox_oldest_seconds", help: "Age of the oldest message not yet done, by topic.", labels, value: row.oldest },
           {
             name: "escrow_outbox_oldest_due_seconds",
-            help: "How long the oldest message that is due has waited to be taken, by topic.",
+            help: "How long the oldest message that is due has waited to be taken, by topic: since it was last put off, so it grows only while nothing takes it.",
             labels,
             value: row.due,
           },
@@ -71,8 +77,8 @@ export async function observe(pool: Pool, mode: string, nowMs: number): Promise<
       const inbox = await tx.query(
         `SELECT provider, count(*)::int AS n, ${AGE("created_at")} AS oldest,
                 ${DUE("available_at")} AS due
-           FROM app.inbox WHERE done_at IS NULL GROUP BY provider ORDER BY provider`,
-        [nowMs],
+           FROM app.inbox WHERE done_at IS NULL AND provider = $2 GROUP BY provider`,
+        [nowMs, where.provider],
       );
       for (const row of inbox.rows as (Row & { provider: string })[]) {
         const labels = { provider: row.provider };
@@ -82,25 +88,29 @@ export async function observe(pool: Pool, mode: string, nowMs: number): Promise<
         );
       }
 
-      const dead = await tx.query(
-        `SELECT (SELECT count(*)::int FROM app.outbox WHERE dead_at IS NOT NULL) AS outbox,
-                (SELECT count(*)::int FROM app.inbox WHERE dead_at IS NOT NULL) AS inbox`,
-      );
-      const { outbox: deadOut, inbox: deadIn } = dead.rows[0] as { outbox: number; inbox: number };
-      samples.push(
-        {
-          name: "escrow_queue_set_aside",
-          help: "Messages the worker gave up on and set aside for a person, ever.",
-          labels: { queue: "outbox" },
-          value: deadOut,
-        },
-        { name: "escrow_queue_set_aside", help: "Messages the worker gave up on and set aside for a person, ever.", labels: { queue: "inbox" }, value: deadIn },
-      );
+      for (const queue of ["outbox", "inbox"] as const) {
+        const dead = await tx.query(
+          `SELECT count(*)::int AS n, greatest(0, $1::float8 / 1000 - extract(epoch FROM max(dead_at))::float8) AS newest
+             FROM app.${queue} WHERE dead_at IS NOT NULL`,
+          [nowMs],
+        );
+        const { n, newest } = dead.rows[0] as { n: number; newest: number | null };
+        const labels = { queue };
+        samples.push({ name: "escrow_queue_set_aside", help: "Messages the worker gave up on, now set aside for a person.", labels, value: n });
+        // Only when there is one: the alert asks whether one was set aside lately (a count goes down when one is retried).
+        if (newest !== null)
+          samples.push({
+            name: "escrow_queue_newest_set_aside_seconds",
+            help: "How long ago the newest message set aside was set aside.",
+            labels,
+            value: newest,
+          });
+      }
 
       for (const kind of ["payout", "refund"] as const) {
         const open = await tx.query(
-          `SELECT state, count(*)::int AS n, ${AGE("created_at")} AS oldest
-             FROM app.${kind}s WHERE state = ANY($2::text[]) GROUP BY state`,
+          `SELECT t.state, count(*)::int AS n, ${IN_STATE(kind)} AS oldest
+             FROM app.${kind}s t WHERE t.state = ANY($2::text[]) GROUP BY t.state`,
           [nowMs, OPEN_STATES],
         );
         const found = new Map((open.rows as (Row & { state: string })[]).map((row) => [row.state, row]));
@@ -110,20 +120,24 @@ export async function observe(pool: Pool, mode: string, nowMs: number): Promise<
           const labels = { kind, state };
           samples.push(
             { name: "escrow_transfers_open", help: "Payouts and refunds not yet finished, by state.", labels, value: row?.n ?? 0 },
-            { name: "escrow_transfers_oldest_seconds", help: "Age of the oldest payout or refund in each unfinished state.", labels, value: row?.oldest ?? 0 },
+            {
+              name: "escrow_transfers_oldest_seconds",
+              help: "How long the longest-waiting payout or refund has been in each unfinished state.",
+              labels,
+              value: row?.oldest ?? 0,
+            },
           );
         }
       }
 
       const deliveries = await tx.query(
-        `SELECT count(*)::int AS n, ${DUE("next_at")} AS due
-           FROM app.webhook_deliveries WHERE state = 'pending'`,
-        [nowMs],
+        `SELECT count(*)::int AS n, ${AGE("made_at")} AS oldest FROM app.webhook_deliveries WHERE state = 'pending' AND mode = $2`,
+        [nowMs, where.mode],
       );
       const pending = deliveries.rows[0] as Row;
       samples.push(
         { name: "escrow_webhook_deliveries_pending", help: "Webhook deliveries not yet delivered or given up.", value: pending.n },
-        { name: "escrow_webhook_deliveries_oldest_due_seconds", help: "How long the oldest due webhook delivery has waited.", value: pending.due },
+        { name: "escrow_webhook_deliveries_oldest_seconds", help: "Age of the oldest webhook delivery not yet delivered or given up.", value: pending.oldest },
       );
 
       const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused'");
