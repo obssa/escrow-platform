@@ -51,6 +51,24 @@ jobs:
       - name: Web app in a real browser against the real API, worker and database
         run: pnpm --filter @escrow/web test:e2e
 
+  images:
+    name: Production images build and start
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the API, web and back-office images
+        run: |
+          docker build -f infra/docker/api.Dockerfile -t escrow-api:ci .
+          docker build -f infra/docker/web.Dockerfile --build-arg APP=web -t escrow-web:ci .
+          docker build -f infra/docker/web.Dockerfile --build-arg APP=backoffice -t escrow-backoffice:ci .
+      - name: Start them against a fresh database, each answering
+        run: bash infra/docker/smoke.sh
+      - name: Their sizes
+        run: docker images --format '{{.Repository}} {{.Size}}' | grep escrow
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-24.04
