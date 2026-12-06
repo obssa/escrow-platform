@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router";
-import { toneOf } from "./lib/staff.js";
+import { Form, Link } from "react-router";
+import { toneOf, VIEW_REASONS } from "./lib/staff.js";
 
 /** Small pieces every back-office page uses. Colours, type and spacing come from the design tokens only. */
 
@@ -73,5 +73,32 @@ export function Id({ id }: { readonly id: unknown }) {
     <span className="mono" title={value}>
       {value.length > 13 ? `${value.slice(0, 8)}…` : value}
     </span>
+  );
+}
+
+/**
+ * Asked before a deal or a dispute case is shown: why it is being opened. The answer goes in the address, the API
+ * records it with the view, and nothing is looked up until it is given (docs/04, section 9). A plain GET form, so it
+ * works without JavaScript.
+ */
+export function AskWhy({ what }: { readonly what: string }) {
+  return (
+    <Section title="Why are you opening it?">
+      <p>{what} holds people's personal details. Say why you are opening it: your answer is kept with the record of who looked at it and when.</p>
+      <Form method="get" className="ask-why">
+        <fieldset className="field">
+          <legend>Reason</legend>
+          {VIEW_REASONS.map(({ value, label }) => (
+            <label key={value} className="choice">
+              <input type="radio" name="reason" value={value} required />
+              <span>{label}</span>
+            </label>
+          ))}
+        </fieldset>
+        <button type="submit" className="btn btn-primary">
+          Open it
+        </button>
+      </Form>
+    </Section>
   );
 }

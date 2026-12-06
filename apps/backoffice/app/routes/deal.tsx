@@ -3,8 +3,8 @@ import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-r
 import { api } from "../lib/api.server.js";
 import { birr, text, when } from "../lib/format.js";
 import { requireSameOrigin, requireStaff } from "../lib/session.server.js";
-import { may, REQUEUE_REASONS, type Tool, toolsFor } from "../lib/staff.js";
-import { Back, Id, Outcome, Section, State, Table } from "../ui.js";
+import { may, REQUEUE_REASONS, type Tool, toolsFor, viewReasonIn } from "../lib/staff.js";
+import { AskWhy, Back, Id, Outcome, Section, State, Table } from "../ui.js";
 
 /**
  * The deal inspector (docs/03, section 9.2): where one deal's money is and what moved it. Read only, except for the
@@ -33,12 +33,15 @@ interface Inspection {
 export async function loader({ request, params }: { request: Request; params: { id?: string } }) {
   const staff = await requireStaff(request);
   const id = params.id ?? "";
-  const found = await api<Inspection>("GET", `/v1/staff/deals/${encodeURIComponent(id)}`, staff);
+  // Nothing is looked up until the staff member has said why they are opening it (docs/04, section 9).
+  const reason = viewReasonIn(request.url);
+  if (reason === null) return { staff, id, reason, error: null, inspection: null };
+  const found = await api<Inspection>("GET", `/v1/staff/deals/${encodeURIComponent(id)}?reason=${reason}`, staff);
   if (!found.ok && found.problem.status === 404) throw new Response("Not found", { status: 404 });
-  if (!found.ok) return { staff, id, error: found.problem.title, inspection: null };
+  if (!found.ok) return { staff, id, reason, error: found.problem.title, inspection: null };
   // A fresh key for each tool on the page, so sending one twice does it once.
   const keyed = (rows: readonly Row[] | null) => rows?.map((row) => ({ ...row, key: randomUUID() })) ?? null;
-  return { staff, id, error: null, inspection: { ...found.value, payouts: keyed(found.value.payouts), refunds: keyed(found.value.refunds) } };
+  return { staff, id, reason, error: null, inspection: { ...found.value, payouts: keyed(found.value.payouts), refunds: keyed(found.value.refunds) } };
 }
 
 const PATH: Readonly<Record<Tool, string>> = { approve: "approve", requeue: "requeue", lift: "lift-hold", resolve: "resolve-hold" };
@@ -194,9 +197,18 @@ function Transfers({
 }
 
 export default function Deal() {
-  const { staff, id, error, inspection } = useLoaderData<typeof loader>();
+  const { staff, id, reason, error, inspection } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== "idle";
+  if (reason === null)
+    return (
+      <main className="wide">
+        <Back />
+        <h1>Deal</h1>
+        <p className="mono">{id}</p>
+        <AskWhy what="This deal" />
+      </main>
+    );
   if (inspection === null)
     return (
       <main className="wide">
@@ -306,7 +318,9 @@ export default function Deal() {
         <Table head={["Dispute", "State", "Opened by", "Reason", "Outcome", "Opened"]} empty={inspection.disputes.length === 0}>
           {inspection.disputes.map((row) => (
             <tr key={String(row["id"])}>
-              <td>{may(staff.role, "dispute.read") ? <Link to={`/disputes/${String(row["id"])}`}>Open the case</Link> : <Id id={row["id"]} />}</td>
+              <td>
+                {may(staff.role, "dispute.read") ? <Link to={`/disputes/${String(row["id"])}?reason=${reason}`}>Open the case</Link> : <Id id={row["id"]} />}
+              </td>
               <td>
                 <State state={row["state"]} />
               </td>

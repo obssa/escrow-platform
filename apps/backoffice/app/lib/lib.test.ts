@@ -26,6 +26,8 @@ import {
   toneOf,
   toolsFor,
   topicOf,
+  VIEW_REASONS,
+  viewReasonIn,
 } from "./staff.js";
 
 /** A list of words written as a TypeScript array in an API source file, for checking the pages use the same. */
@@ -46,11 +48,19 @@ describe("what the pages offer matches what the API allows", () => {
     expect(DECISION_REASONS.map((reason) => reason.value)).toEqual(apiList("deals/case-flow.ts", "DECISION_REASONS = ["));
     expect(REQUEUE_REASONS.map((reason) => reason.value)).toEqual(apiList("deals/sending.ts", "REQUEUE_REASONS = ["));
     expect(Object.keys(TERM_LABEL)).toEqual(apiList("deals/dispute-flow.ts", "DISPUTE_TERMS = ["));
+    expect(VIEW_REASONS.map((reason) => reason.value)).toEqual(apiList("staff/views.ts", "VIEW_REASONS = ["));
+  });
+
+  it("asks why before a deal or a case is opened, unless the address already says, once, with a reason on the list", () => {
+    expect(viewReasonIn("http://localhost:5174/deals/d1?reason=incident")).toBe("incident");
+    expect(viewReasonIn("/disputes/x1.data?reason=work_queue")).toBe("work_queue");
+    for (const address of ["/deals/d1", "/deals/d1?reason=", "/deals/d1?reason=curious", "/deals/d1?reason=incident&reason=dispute", "/deals/d1?why=incident"])
+      expect(viewReasonIn(address), address).toBeNull();
   });
 
   it("links a work item to its dispute case or deal, only for roles that may open it", () => {
-    expect(pageFor("dispute_handler", { dealId: "d1", disputeId: "x/1" })).toBe("/disputes/x%2F1");
-    expect(pageFor("finance", { dealId: "d1", disputeId: "x1" })).toBe("/deals/d1");
+    expect(pageFor("dispute_handler", { dealId: "d1", disputeId: "x/1" })).toBe("/disputes/x%2F1?reason=work_queue");
+    expect(pageFor("finance", { dealId: "d1", disputeId: "x1" })).toBe("/deals/d1?reason=work_queue");
     expect(pageFor("identity_reviewer", { dealId: "d1" })).toBeNull();
     expect(pageFor("finance", { rowId: "r1" })).toBeNull();
     // The invitation rides in the fragment, never in a request line.

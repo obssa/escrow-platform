@@ -171,13 +171,15 @@
   background: var(--danger-soft);
 }
 
-.decide fieldset {
+.decide fieldset,
+.ask-why fieldset {
   border: 0;
   padding: 0;
   margin: 0 0 var(--space-4);
 }
 
-.decide legend {
+.decide legend,
+.ask-why legend {
   font-weight: 600;
   margin-bottom: var(--space-2);
 }

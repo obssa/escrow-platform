@@ -14,7 +14,7 @@ import { allMigrations } from "../platform/migrations.js";
 import { inviteStaff } from "../staff/staff-flow.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
-import { buildServer, openApi, routes } from "./server.js";
+import { buildServer, openApi, type Route, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
@@ -345,12 +345,12 @@ describe("who may do what", () => {
 
   it("the deal inspector and the dispute case need a role that may read them; ledger lines need ledger rights", async () => {
     const { dealId } = await agreedOverHttp();
-    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_4:identity_reviewer" })).status).toBe(403);
-    const seen = await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_1:finance" });
+    expect((await call("GET", `/v1/staff/deals/${dealId}?reason=work_queue`, { staff: "staff_4:identity_reviewer" })).status).toBe(403);
+    const seen = await call("GET", `/v1/staff/deals/${dealId}?reason=work_queue`, { staff: "staff_1:finance" });
     expect([seen.status, seen.body.deal.state, Array.isArray(seen.body.ledger)]).toEqual([200, "AGREED", true]);
-    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_2:support" })).body.ledger).toBeNull();
-    expect((await call("GET", `/v1/staff/disputes/${crypto.randomUUID()}`, { staff: "staff_1:finance" })).status).toBe(403);
-    expect((await call("GET", `/v1/staff/disputes/${crypto.randomUUID()}`, { staff: "staff_2:support" })).status).toBe(404);
+    expect((await call("GET", `/v1/staff/deals/${dealId}?reason=work_queue`, { staff: "staff_2:support" })).body.ledger).toBeNull();
+    expect((await call("GET", `/v1/staff/disputes/${crypto.randomUUID()}?reason=work_queue`, { staff: "staff_1:finance" })).status).toBe(403);
+    expect((await call("GET", `/v1/staff/disputes/${crypto.randomUUID()}?reason=work_queue`, { staff: "staff_2:support" })).status).toBe(404);
   });
 
   it("either side cancels a deal not yet paid, once; a stranger cannot", async () => {
@@ -365,7 +365,7 @@ describe("who may do what", () => {
 
   it("staff endpoints need a staff member with the right role", async () => {
     const { dealId } = await agreedOverHttp();
-    const url = `/v1/staff/deals/${dealId}/agreement`;
+    const url = `/v1/staff/deals/${dealId}/agreement?reason=customer_contact`;
     expect((await call("GET", url)).status).toBe(401);
     expect((await call("GET", url, { user: "user_1" })).status).toBe(401);
     for (const bad of ["staff_1", "staff_1:owner", "staff_1:finance:extra", ":finance"]) expect((await call("GET", url, { staff: bad })).status).toBe(401);
@@ -376,7 +376,7 @@ describe("who may do what", () => {
     expect(support.status).toBe(200);
     expect(support.body.versions).toHaveLength(1);
     expect(support.body.evidence.map((e: { action: string }) => e.action)).toEqual(["proposed", ...KEY_POINTS.map(() => "confirmed_point"), "accepted"]);
-    expect((await call("GET", "/v1/staff/deals/nope/agreement", { staff: "staff_2:support" })).status).toBe(404);
+    expect((await call("GET", "/v1/staff/deals/nope/agreement?reason=work_queue", { staff: "staff_2:support" })).status).toBe(404);
   });
 
   it("only finance and administrators can pause payouts or approve one, each with an idempotency key", async () => {
@@ -486,13 +486,22 @@ describe("who may do what", () => {
 
   it("records each deal, dispute and agreement a staff member is shown, before showing it, in records only added (docs/04, section 9)", async () => {
     const { dealId, buyer } = await agreedOverHttp();
-    const views = async () => (await db.app.query("SELECT staff_id, what, subject_id FROM app.staff_views WHERE deal_id = $1 ORDER BY at, id", [dealId])).rows;
+    const views = async () =>
+      (await db.app.query("SELECT staff_id, what, subject_id, reason FROM app.staff_views WHERE deal_id = $1 ORDER BY at, id", [dealId])).rows;
     expect(await views()).toEqual([]);
-    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_7:compliance" })).status).toBe(200);
-    expect((await call("GET", `/v1/staff/deals/${dealId}/agreement`, { staff: "staff_8:support" })).status).toBe(200);
+    // Why it is opened is said first: without a reason from the list, nothing is looked up, shown or recorded.
+    for (const query of ["", "?reason=", "?reason=curious", "?reason=work_queue&reason=incident", "?reason=work_queue&note=x"]) {
+      const refused = await call("GET", `/v1/staff/deals/${dealId}${query}`, { staff: "staff_7:compliance" });
+      expect([refused.status, refused.body.code], query).toEqual([400, query.includes("&") ? "INVALID_REQUEST" : "VIEW_REASON_NEEDED"]);
+    }
+    expect((await call("GET", `/v1/staff/deals/${dealId}/agreement`, { staff: "staff_8:support" })).body.code).toBe("VIEW_REASON_NEEDED");
+    expect((await call("GET", `/v1/staff/disputes/${dealId}`, { staff: "staff_7:compliance" })).body.code).toBe("VIEW_REASON_NEEDED");
+    expect(await views()).toEqual([]);
+    expect((await call("GET", `/v1/staff/deals/${dealId}?reason=compliance_review`, { staff: "staff_7:compliance" })).status).toBe(200);
+    expect((await call("GET", `/v1/staff/deals/${dealId}/agreement?reason=customer_contact`, { staff: "staff_8:support" })).status).toBe(200);
     // Refused or not found: nothing was shown, so nothing is recorded.
-    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_9:identity_reviewer" })).status).toBe(403);
-    expect((await call("GET", `/v1/staff/disputes/${dealId}`, { staff: "staff_7:compliance" })).status).toBe(404);
+    expect((await call("GET", `/v1/staff/deals/${dealId}?reason=work_queue`, { staff: "staff_9:identity_reviewer" })).status).toBe(403);
+    expect((await call("GET", `/v1/staff/disputes/${dealId}?reason=work_queue`, { staff: "staff_7:compliance" })).status).toBe(404);
     // A dispute's case is found by its deal too (review of #184): it shows the deal's terms.
     const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
     sim.customerPays(payment.body.paymentId);
@@ -504,18 +513,32 @@ describe("who may do what", () => {
       body: { reason: "NOT_DELIVERED", term: "delivery", statement: "Nothing came." },
     });
     const disputeId = opened.body.dispute.id as string;
-    expect((await call("GET", `/v1/staff/disputes/${disputeId}`, { staff: "staff_7:compliance" })).status).toBe(200);
+    expect((await call("GET", `/v1/staff/disputes/${disputeId}?reason=work_queue`, { staff: "staff_7:compliance" })).status).toBe(200);
     expect(await views()).toEqual([
-      { staff_id: "staff_7", what: "deal", subject_id: dealId },
-      { staff_id: "staff_8", what: "agreement", subject_id: dealId },
-      { staff_id: "staff_7", what: "dispute", subject_id: disputeId },
+      { staff_id: "staff_7", what: "deal", subject_id: dealId, reason: "compliance_review" },
+      { staff_id: "staff_8", what: "agreement", subject_id: dealId, reason: "customer_contact" },
+      { staff_id: "staff_7", what: "dispute", subject_id: disputeId, reason: "work_queue" },
     ]);
+    // A view is never recorded without a reason, even by a write straight into the table.
+    await expect(
+      db.app.query("INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at) VALUES ('test', 'staff_7', 'deal', $1, $1, now())", [dealId]),
+    ).rejects.toThrow(/staff_views_reason_given/);
+    await expect(
+      db.app.query(
+        "INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at, reason) VALUES ('test', 'staff_7', 'deal', $1, $1, now(), 'curious')",
+        [dealId],
+      ),
+    ).rejects.toThrow();
     await expect(db.owner.query("UPDATE app.staff_views SET staff_id = 'someone_else' WHERE deal_id = $1", [dealId])).rejects.toThrow();
     await expect(db.owner.query("DELETE FROM app.staff_views WHERE deal_id = $1", [dealId])).rejects.toThrow();
     // Every staff read of a deal, a dispute or an agreement is one that records.
     for (const route of routes)
       if (route.access === "staff" && route.method === "GET" && /\/v1\/staff\/(deals|disputes)\//.test(route.path))
         expect(route.records, route.path).toBeDefined();
+    // And a route that records but does not ask why is refused when the server is built.
+    const recording = routes.find((route) => route.records === "deal") as Route;
+    const asksNothing: Route = { method: "GET", path: "/v1/test/staff/views", summary: "-", access: "staff", records: "deal", handle: recording.handle };
+    expect(() => buildServer({ ctx: context(), auth: testAuthenticator(), testRoutes: [asksNothing] })).toThrow(/does not ask why/);
   });
 
   it("only finance and administrators can requeue a payout or refund, with a reason from the list", async () => {
@@ -1196,7 +1219,7 @@ describe("staff sign-in over HTTP (docs/adr/0005-sign-in.md, section 4)", () => 
     // The real session is believed over a test header beside it.
     expect((await call("GET", "/v1/staff-auth/me", { headers: bearer, staff: "someone:administrator" })).body.role).toBe("finance");
     // Finance may not decide disputes, whatever the header says.
-    expect((await call("GET", "/v1/staff/disputes/00000000-0000-7000-8000-000000000000", { headers: bearer })).status).toBe(403);
+    expect((await call("GET", "/v1/staff/disputes/00000000-0000-7000-8000-000000000000?reason=work_queue", { headers: bearer })).status).toBe(403);
     // A staff session is no customer's.
     expect((await call("GET", "/v1/auth/sessions", { headers: bearer })).status).toBe(401);
 

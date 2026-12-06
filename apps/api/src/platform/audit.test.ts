@@ -72,7 +72,7 @@ describe("the audit log", { timeout: 120_000 }, () => {
 
   it("seals what staff were shown into the same chain (review of #184)", async () => {
     const seen = await db.app.query(
-      "INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at) VALUES ('test', 'staff_v', 'deal', $1, $2, now()) RETURNING id",
+      "INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at, reason) VALUES ('test', 'staff_v', 'deal', $1, $2, now(), 'incident') RETURNING id",
       ["01900000-0000-7000-8000-0000000000f1", "01900000-0000-7000-8000-0000000000f1"],
     );
     const id = seen.rows[0]?.id as string;

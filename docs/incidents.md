@@ -61,7 +61,7 @@ Personal data may have been seen or taken by someone who should not have it.
 
 1. Stop the leak: close the access (a staff member disabled with `POST /v1/staff/team/:id/disable`, a key revoked, a server taken off the network).
 2. Keep the evidence, as above.
-3. Find what data, whose, and how many people. The audit log records what staff did; every deal, dispute case and agreement a staff member was shown is in `app.staff_views` (sealed), found by staff member or by deal.
+3. Find what data, whose, and how many people. The audit log records what staff did; every deal, dispute case and agreement a staff member was shown is in `app.staff_views` (sealed), with the reason they gave, found by staff member or by deal.
 4. Tell the owner at once. Whether, when and how to tell the people affected and the authority is **[Counsel]**.
 
 ## Account-takeover wave

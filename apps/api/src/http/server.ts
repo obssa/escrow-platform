@@ -64,7 +64,7 @@ import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
-import { recordView, type Viewed } from "../staff/views.js";
+import { recordView, type Viewed, viewReasonOf } from "../staff/views.js";
 import { miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
 import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
 import { ANSWERS } from "./answers.js";
@@ -189,8 +189,9 @@ export interface Route {
    */
   readonly staffStepUp?: boolean | ((body: unknown) => boolean);
   /**
-   * A staff read that shows a customer's personal data: each successful answer is recorded first, with who and what
-   * (`app.staff_views`; docs/04, section 9). If it cannot be recorded, it is not sent.
+   * A staff read that shows a customer's personal data: the staff member says why first (`?reason=`, one of
+   * VIEW_REASONS), and each successful answer is recorded before it is sent, with who, what and why (`app.staff_views`;
+   * docs/04, section 9). If it cannot be recorded, it is not sent. Such a route takes `viewQuery` as its query.
    */
   readonly records?: Viewed;
   readonly body?: z.ZodType;
@@ -220,6 +221,8 @@ const statementQuery = z.object({ from: z.string().max(10), to: z.string().max(1
 const exportBody = z.object({ kind: z.enum(EXPORT_KINDS), from: z.string().max(10), to: z.string().max(10) }).strict();
 /** A list's page: `after` is the previous page's `next`. */
 const pageQuery = z.object({ after: z.string().max(60).optional() });
+/** A staff read that records: why it is opened, checked against the list by `viewReasonOf`, so a missing one gets its own code. */
+const viewQuery = z.object({ reason: z.string().max(40).optional() });
 const webhookBody = z.object({ url: z.string().min(1).max(500), events: z.array(z.string().max(40)).min(1).max(10) }).strict();
 const keyBody = z.object({ name: z.string().min(1).max(KEY_LIMITS.nameLength), scopes: z.array(z.string().max(30)).min(1).max(6) }).strict();
 
@@ -1359,6 +1362,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "dispute.read",
     records: "dispute",
+    query: viewQuery,
     handle: async (call) => plain(await getDisputeCase(call.ctx, call.staff, id(call))),
   },
   {
@@ -1369,6 +1373,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "deal.inspect",
     records: "deal",
+    query: viewQuery,
     handle: async (call) => plain(await inspectDeal(call.ctx, call.staff, id(call))),
   },
   {
@@ -1378,6 +1383,7 @@ export const routes: readonly Route[] = [
     access: "staff",
     permission: "agreement.read",
     records: "agreement",
+    query: viewQuery,
     handle: async (call) => plain(await agreementFor(call.ctx, call.staff, id(call))),
   },
   {
@@ -2027,6 +2033,9 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   for (const route of routes)
     if (route.apiKey !== undefined && route.actsFor === undefined && !route.path.startsWith("/v1/orgs/:id/"))
       throw new Error(`${route.method} ${route.path} takes an API key but acts for no organisation`);
+  // A read that records a view asks why first (docs/04, section 9).
+  for (const route of [...routes, ...(options.testRoutes ?? [])])
+    if (route.records !== undefined && route.query !== viewQuery) throw new Error(`${route.method} ${route.path} records a view but does not ask why`);
 
   const refuse = (reply: unknown, error: Failure): unknown => {
     const { status, body } = problem(error);
@@ -2090,8 +2099,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         const call = await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) =>
           options.onError?.(error),
         );
+        // Why it is opened is said before anything is looked up.
+        const reason = route.records === undefined ? null : viewReasonOf(call.query);
         const response = await route.handle(call);
-        if (route.records !== undefined && response.status === 200) await recordView(ctx, call.staff.staffId, route.records, String(call.params["id"]));
+        if (route.records !== undefined && reason !== null && response.status === 200)
+          await recordView(ctx, call.staff.staffId, route.records, String(call.params["id"]), reason);
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
         return reply.code(response.status).send(response.body);
       },

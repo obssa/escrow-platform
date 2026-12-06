@@ -69,7 +69,7 @@ How it is built, and what still needs the owner: `docs/adr/0005-sign-in.md`.
 
 - Back-office reachable only through a private network. Passkey sign-in required, no fallback.
 - Roles: support, identity reviewer, dispute handler, finance, compliance, administrator. No role can both create and approve a money action.
-- Viewing personal data needs a stated reason; the view is logged. Built (#184): every deal, dispute case and agreement a staff member is shown is recorded first, with who, what, which deal (a dispute's too, so every view of one deal is found together) and when (`app.staff_views`, only added and sealed into the audit chain); what cannot be recorded is not shown. Asking for the reason is not built yet.
+- Viewing personal data needs a stated reason; the view is logged. Built (#184): every deal, dispute case and agreement a staff member is shown is recorded first, with who, what, which deal (a dispute's too, so every view of one deal is found together) and when (`app.staff_views`, only added and sealed into the audit chain); what cannot be recorded is not shown. The reason is asked first: each of those reads takes `?reason=` from a fixed list (work queue, the customer contacted us, a dispute, a money check, a compliance review, an incident), and is refused with `VIEW_REASON_NEEDED` before anything is looked up without one. The reason is kept with the view; the column is set on every new row by a check in the database. It is a code, never free text, so the record holds nothing typed about a customer. The back office asks "Why are you opening it?" before a deal or a case is shown; opened from the work queue, the queue item is the reason, and moving between a case and its deal carries the reason along. Views recorded before this was built (#184) have no reason.
 
 ### Staff roles and permissions
 
@@ -104,7 +104,7 @@ Rules that hold for every role, including Administrator:
 
 - Nobody can approve an action they created.
 - Large payouts, dispute decisions above the threshold, manual ledger entries, rule changes, limit overrides and role changes need a second person.
-- Viewing unmasked personal data needs a stated reason and is recorded.
+- Viewing personal data needs a stated reason, and the reason is recorded with the view.
 - The audit log's records refuse changes and deletions; an edit to a sealed record or its seal made by switching the guards off shows, as the worker goes over the whole log again and again (docs/03, section 9, says what shows and what does not).
 - Permissions are enforced in the API for every request; hiding a button is never the control.
 

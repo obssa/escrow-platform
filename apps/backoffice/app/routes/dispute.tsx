@@ -3,8 +3,8 @@ import { Form, Link, useActionData, useLoaderData, useNavigation } from "react-r
 import { api } from "../lib/api.server.js";
 import { birrOf, text, when } from "../lib/format.js";
 import { requireSameOrigin, requireStaff } from "../lib/session.server.js";
-import { DECISION_REASONS, decidingChoice, decidingText, may, OUTCOME_LABEL, readDeciding, reasonText, TERM_LABEL } from "../lib/staff.js";
-import { Back, Id, Outcome, Section, State, Table } from "../ui.js";
+import { DECISION_REASONS, decidingChoice, decidingText, may, OUTCOME_LABEL, readDeciding, reasonText, TERM_LABEL, viewReasonIn } from "../lib/staff.js";
+import { AskWhy, Back, Id, Outcome, Section, State, Table } from "../ui.js";
 
 /**
  * A dispute case (docs/03, sections 8 and 9.2): the agreed terms first, plain to see before anything either side said,
@@ -41,9 +41,12 @@ interface DisputeCase {
 export async function loader({ request, params }: { request: Request; params: { id?: string } }) {
   const staff = await requireStaff(request);
   const id = params.id ?? "";
-  const found = await api<DisputeCase>("GET", `/v1/staff/disputes/${encodeURIComponent(id)}`, staff);
+  // Nothing is looked up until the staff member has said why they are opening it (docs/04, section 9).
+  const reason = viewReasonIn(request.url);
+  if (reason === null) return { staff, id, reason, error: null, found: null, key: randomUUID() };
+  const found = await api<DisputeCase>("GET", `/v1/staff/disputes/${encodeURIComponent(id)}?reason=${reason}`, staff);
   if (!found.ok && found.problem.status === 404) throw new Response("Not found", { status: 404 });
-  return { staff, id, error: found.ok ? null : found.problem.title, found: found.ok ? found.value : null, key: randomUUID() };
+  return { staff, id, reason, error: found.ok ? null : found.problem.title, found: found.ok ? found.value : null, key: randomUUID() };
 }
 
 export async function action({ request, params }: { request: Request; params: { id?: string } }) {
@@ -174,9 +177,18 @@ function DecideForm({ intent, terms, chosen, keyValue, busy }: { intent: "decide
 }
 
 export default function DisputePage() {
-  const { staff, id, error, found, key } = useLoaderData<typeof loader>();
+  const { staff, id, reason, error, found, key } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== "idle";
+  if (reason === null)
+    return (
+      <main className="wide">
+        <Back />
+        <h1>Dispute case</h1>
+        <p className="mono">{id}</p>
+        <AskWhy what="This case" />
+      </main>
+    );
   if (found === null)
     return (
       <main className="wide">
@@ -198,7 +210,7 @@ export default function DisputePage() {
       </div>
       <p className="mono">{id}</p>
       <p>
-        <Link to={`/deals/${String(dispute["dealId"])}`}>Open the deal</Link>
+        <Link to={`/deals/${String(dispute["dealId"])}?reason=${reason}`}>Open the deal</Link>
       </p>
       <Outcome result={result} />
 

@@ -96,8 +96,9 @@ export function may(role: Role, permission: Permission): boolean {
 /** The page about a work item's subject, if this role may open it: the dispute case first, else the deal, else staff. */
 export function pageFor(role: Role, payload: Readonly<Record<string, unknown>>): string | null {
   const { disputeId, dealId, changeId } = payload;
-  if (typeof disputeId === "string" && may(role, "dispute.read")) return `/disputes/${encodeURIComponent(disputeId)}`;
-  if (typeof dealId === "string" && may(role, "deal.inspect")) return `/deals/${encodeURIComponent(dealId)}`;
+  // Opened from the queue, the item is why: the page records it as the reason (docs/04, section 9).
+  if (typeof disputeId === "string" && may(role, "dispute.read")) return `/disputes/${encodeURIComponent(disputeId)}?reason=work_queue`;
+  if (typeof dealId === "string" && may(role, "deal.inspect")) return `/deals/${encodeURIComponent(dealId)}?reason=work_queue`;
   if (typeof changeId === "string" && may(role, "staff.approve")) return "/team";
   return null;
 }
@@ -163,6 +164,28 @@ export const TERM_LABEL: Readonly<Record<string, string>> = {
   included: "What comes with it",
   delivery: "The delivery",
 };
+
+/**
+ * Why a staff member opens a deal or a dispute case, asked before anything is shown and recorded with the view
+ * (apps/api/src/staff/views.ts, VIEW_REASONS; docs/04, section 9).
+ */
+export const VIEW_REASONS = [
+  { value: "work_queue", label: "An item in the work queue" },
+  { value: "customer_contact", label: "The customer contacted us about it" },
+  { value: "dispute", label: "Handling or reviewing a dispute" },
+  { value: "money_check", label: "Checking a payout, a refund or the books" },
+  { value: "compliance_review", label: "A compliance or risk review" },
+  { value: "incident", label: "An incident" },
+] as const;
+
+export type ViewReason = (typeof VIEW_REASONS)[number]["value"];
+
+/** The reason a page address gives, if it is one on the list; otherwise the page asks first. */
+export function viewReasonIn(address: string): ViewReason | null {
+  const given = new URL(address, "http://office.invalid").searchParams.getAll("reason");
+  if (given.length !== 1) return null;
+  return VIEW_REASONS.find((reason) => reason.value === given[0])?.value ?? null;
+}
 
 /** Why a payout or refund is sent again (apps/api/src/deals/sending.ts, REQUEUE_REASONS). */
 export const REQUEUE_REASONS = [
