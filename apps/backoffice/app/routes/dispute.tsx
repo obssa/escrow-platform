@@ -43,7 +43,9 @@ export async function loader({ request, params }: { request: Request; params: { 
   const id = params.id ?? "";
   // Nothing is looked up until the staff member has said why they are opening it (docs/04, section 9).
   const reason = viewReasonIn(request.url);
-  if (reason === null) return { staff, id, reason, error: null, found: null, key: randomUUID() };
+  // A reason was given in the address, but not one on the list: asked again, saying so.
+  const again = new URL(request.url).searchParams.has("reason");
+  if (reason === null) return { staff, id, reason, again, error: null, found: null, key: randomUUID() };
   const found = await api<DisputeCase>("GET", `/v1/staff/disputes/${encodeURIComponent(id)}?reason=${reason}`, staff);
   if (!found.ok && found.problem.status === 404) throw new Response("Not found", { status: 404 });
   return { staff, id, reason, error: found.ok ? null : found.problem.title, found: found.ok ? found.value : null, key: randomUUID() };
@@ -177,7 +179,7 @@ function DecideForm({ intent, terms, chosen, keyValue, busy }: { intent: "decide
 }
 
 export default function DisputePage() {
-  const { staff, id, reason, error, found, key } = useLoaderData<typeof loader>();
+  const { staff, id, reason, again, error, found, key } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const busy = useNavigation().state !== "idle";
   if (reason === null)
@@ -186,7 +188,7 @@ export default function DisputePage() {
         <Back />
         <h1>Dispute case</h1>
         <p className="mono">{id}</p>
-        <AskWhy what="This case" />
+        <AskWhy what="This case" again={again} />
       </main>
     );
   if (found === null)

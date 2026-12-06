@@ -233,6 +233,9 @@ describe("signing in (test mode)", () => {
     const { requireStaff, safeBack } = await import("./session.server.js");
     const thrown = await requireStaff(new Request("http://bo/deals/x")).catch((error: unknown) => error);
     expect((thrown as Response).headers.get("location")).toBe("/sign-in?back=%2Fdeals%2Fx");
+    // The page as it was asked for, its reason for opening it too, even when asked for as the page's data.
+    const withReason = await requireStaff(new Request("http://bo/deals/x.data?reason=work_queue")).catch((error: unknown) => error);
+    expect((withReason as Response).headers.get("location")).toBe("/sign-in?back=%2Fdeals%2Fx%3Freason%3Dwork_queue");
     expect([safeBack(null), safeBack("/work?x=1#a"), safeBack("//evil.example"), safeBack("https://evil.example")]).toEqual(["/", "/work?x=1#a", "/", "/"]);
     // Spellings a browser reads as another site: a backslash for a slash, a tab or line break inside "//".
     for (const bad of ["/\\evil.example", "/\\/evil.example", "/\t/evil.example", "/\n/evil.example", "//[", "work"]) expect(safeBack(bad)).toBe("/");

@@ -159,6 +159,11 @@ test("a large payout waits for finance, who approves it from the deal page; othe
   await support.goto(`${BACKOFFICE_URL}${deal}`);
   await expect(support.getByRole("region", { name: "Why are you opening it?" })).toBeVisible();
   await expect(support.getByRole("region", { name: "Payouts" })).toHaveCount(0);
+  await expect(support.getByRole("alert")).toHaveCount(0);
+  // A reason not on the list is asked again, saying so.
+  await support.goto(`${BACKOFFICE_URL}${deal}?reason=curious`);
+  await expect(support.getByRole("alert")).toHaveText("Choose one reason from the list.");
+  await expect(support.getByRole("region", { name: "Payouts" })).toHaveCount(0);
   await fitsScreen(support);
   await shot(support, "bo-ask-why");
   await support.getByRole("radio", { name: "The customer contacted us about it" }).check();

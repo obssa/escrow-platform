@@ -4,8 +4,20 @@
 
 ALTER TABLE app.staff_views
   ADD COLUMN reason text CHECK (reason IN ('work_queue', 'customer_contact', 'dispute', 'money_check', 'compliance_review', 'incident'));
--- Checked for rows added from now on only: the sealed rows before it are never changed.
-ALTER TABLE app.staff_views ADD CONSTRAINT staff_views_reason_given CHECK (reason IS NOT NULL) NOT VALID;
+
+-- Every new row says why. A trigger, not a table check (review of #190): a restore copies the rows recorded before this,
+-- which have none, by pg_restore or by logical replication (docs/03, section 9). Neither fires an ordinary trigger, and
+-- both would be refused by a check, which the copy on a new server always applies. While old copies of the service are
+-- still running during a deploy, their staff reads fail closed with this error until they are replaced.
+CREATE FUNCTION app.staff_view_has_reason() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NEW.reason IS NULL THEN
+    RAISE EXCEPTION 'a staff view needs its reason' USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER staff_view_has_reason BEFORE INSERT ON app.staff_views FOR EACH ROW EXECUTE FUNCTION app.staff_view_has_reason();
 
 -- A sealed table whose columns change needs a new layout (0041): the seals before keep the columns they were made with.
 INSERT INTO audit.layouts (source, version, columns, types)

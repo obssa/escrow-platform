@@ -64,7 +64,7 @@ import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
-import { recordView, type Viewed, viewReasonOf } from "../staff/views.js";
+import { recordView, VIEW_REASONS, type Viewed, viewReasonOf } from "../staff/views.js";
 import { miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
 import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
 import { ANSWERS } from "./answers.js";
@@ -1899,8 +1899,14 @@ export function openApi(): Json {
       required: true,
       schema: { type: "string" },
     }));
+    // A read that records a view always needs its reason, one of the list; the schema leaves it optional only so that a
+    // missing one is refused with its own code.
     for (const [name, field] of Object.entries(route.query?.shape ?? {}))
-      parameters.push({ name, in: "query", required: !field.safeParse(undefined).success, schema: { type: "string" } });
+      parameters.push(
+        route.records !== undefined && name === "reason"
+          ? { name, in: "query", required: true, schema: { type: "string", enum: [...VIEW_REASONS] } }
+          : { name, in: "query", required: !field.safeParse(undefined).success, schema: { type: "string" } },
+      );
     if (route.idempotent === true)
       parameters.push({ name: "Idempotency-Key", in: "header", required: true, schema: { type: "string", minLength: 1, maxLength: 200 } });
     const operation: Record<string, Json> = {
@@ -2099,11 +2105,10 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         const call = await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) =>
           options.onError?.(error),
         );
-        // Why it is opened is said before anything is looked up.
-        const reason = route.records === undefined ? null : viewReasonOf(call.query);
+        // Why it is opened is said before anything is looked up, and every answer it gets is recorded with it.
+        const viewed = route.records === undefined ? null : { what: route.records, reason: viewReasonOf(call.query) };
         const response = await route.handle(call);
-        if (route.records !== undefined && reason !== null && response.status === 200)
-          await recordView(ctx, call.staff.staffId, route.records, String(call.params["id"]), reason);
+        if (viewed !== null && response.status === 200) await recordView(ctx, call.staff.staffId, viewed.what, String(call.params["id"]), viewed.reason);
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
         return reply.code(response.status).send(response.body);
       },

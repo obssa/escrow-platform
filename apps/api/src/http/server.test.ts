@@ -12,6 +12,7 @@ import { setPayoutsPaused } from "../deals/release-flow.js";
 import { processInbox, processOutbox } from "../deals/worker.js";
 import { allMigrations } from "../platform/migrations.js";
 import { inviteStaff } from "../staff/staff-flow.js";
+import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
 import { buildServer, openApi, type Route, routes } from "./server.js";
@@ -525,7 +526,7 @@ describe("who may do what", () => {
         dealId,
         dealId,
       ]),
-    ).rejects.toThrow(/staff_views_reason_given/);
+    ).rejects.toThrow(/a staff view needs its reason/);
     await expect(
       db.app.query(
         "INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at, reason) VALUES ('test', 'staff_7', 'deal', $1, $2, now(), 'curious')",
@@ -542,6 +543,18 @@ describe("who may do what", () => {
     const recording = routes.find((route) => route.records === "deal") as Route;
     const asksNothing: Route = { method: "GET", path: "/v1/test/staff/views", summary: "-", access: "staff", records: "deal", handle: recording.handle };
     expect(() => buildServer({ ctx: context(), auth: testAuthenticator(), testRoutes: [asksNothing] })).toThrow(/does not ask why/);
+    // The description says so too: the reason is required, and one of the list.
+    const described = (openApi() as { paths: Record<string, Record<string, { parameters: { name: string; required: boolean; schema: unknown }[] }>> }).paths;
+    for (const path of ["/v1/staff/deals/{id}", "/v1/staff/deals/{id}/agreement", "/v1/staff/disputes/{id}"])
+      expect(
+        described[path]?.["get"]?.parameters.find((parameter) => parameter.name === "reason"),
+        path,
+      ).toEqual({
+        name: "reason",
+        in: "query",
+        required: true,
+        schema: { type: "string", enum: [...VIEW_REASONS] },
+      });
   });
 
   it("only finance and administrators can requeue a payout or refund, with a reason from the list", async () => {

@@ -81,9 +81,14 @@ export function Id({ id }: { readonly id: unknown }) {
  * records it with the view, and nothing is looked up until it is given (docs/04, section 9). A plain GET form, so it
  * works without JavaScript.
  */
-export function AskWhy({ what }: { readonly what: string }) {
+export function AskWhy({ what, again }: { readonly what: string; readonly again: boolean }) {
   return (
     <Section title="Why are you opening it?">
+      {again ? (
+        <div className="banner danger" role="alert">
+          <span>Choose one reason from the list.</span>
+        </div>
+      ) : null}
       <p>{what} holds people's personal details. Say why you are opening it: your answer is kept with the record of who looked at it and when.</p>
       <Form method="get" className="ask-why">
         <fieldset className="field">
