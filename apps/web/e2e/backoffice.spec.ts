@@ -220,34 +220,51 @@ test("a dispute nobody settled is decided from its case, agreed terms first; sup
   await expect(handler.locator("[data-topic='dispute.review_needed']").filter({ hasText: dealId })).toHaveCount(0);
 });
 
-test("finance pauses every payout and allows them again; support sees the switch but cannot touch it", async ({ browser, request }) => {
+test("finance pauses every payout, and new payments, and allows them again; support sees the switches but cannot touch them", async ({ browser, request }) => {
   const finance = await staffIn(browser, name("finance"), "finance");
   try {
-    await finance.getByRole("link", { name: "Payouts" }).click();
-    const switchNote = finance.locator("[data-paused]");
+    await finance.getByRole("link", { name: "Switches" }).click();
+    const switchNote = finance.getByRole("region", { name: "Payouts" }).locator("[data-paused]");
     await expect(switchNote).toHaveAttribute("data-paused", "false");
     await finance.getByRole("button", { name: "Pause all payouts" }).click();
     await expect(finance.getByRole("status")).toHaveText("Payouts are paused. Nothing more is sent until they are allowed again.");
     await expect(switchNote).toHaveAttribute("data-paused", "true");
 
     const support = await staffIn(browser, name("support"), "support");
-    await support.getByRole("link", { name: "Payouts" }).click();
-    await expect(support.locator("[data-paused]")).toHaveAttribute("data-paused", "true");
+    await support.getByRole("link", { name: "Switches" }).click();
+    await expect(support.getByRole("region", { name: "Payouts" }).locator("[data-paused]")).toHaveAttribute("data-paused", "true");
     await expect(support.getByRole("button", { name: /Pause|Allow/ })).toHaveCount(0);
-    // A dispute handler does not see payouts at all.
+    // A dispute handler does not see the switches at all.
     const handler = await staffIn(browser, name("handler"), "dispute_handler");
-    await expect(handler.getByRole("link", { name: "Payouts" })).toHaveCount(0);
+    await expect(handler.getByRole("link", { name: "Switches" })).toHaveCount(0);
 
     await finance.getByRole("button", { name: "Allow payouts again" }).click();
     await expect(finance.getByRole("status")).toHaveText("Payouts are allowed again.");
     await expect(switchNote).toHaveAttribute("data-paused", "false");
+
+    // New payments have their own switch beside it.
+    const fundingNote = finance.getByRole("region", { name: "New payments" }).locator("[data-paused]");
+    await expect(fundingNote).toHaveAttribute("data-paused", "false");
+    await finance.getByRole("button", { name: "Pause new payments" }).click();
+    await expect(finance.getByRole("status")).toHaveText("New payments are paused. Buyers are told to try again later.");
+    await expect(fundingNote).toHaveAttribute("data-paused", "true");
+    await expect(switchNote).toHaveAttribute("data-paused", "false");
+    await finance.getByRole("button", { name: "Allow new payments again" }).click();
+    await expect(fundingNote).toHaveAttribute("data-paused", "false");
   } finally {
     // Never leave the shared stack paused for the tests after this one.
-    const allowed = await request.put(`${API_URL}/v1/staff/switches/payouts-paused`, {
-      headers: { "x-test-staff": "e2e_cleanup:finance", "x-escrow-office": OFFICE_SECRET, "idempotency-key": randomUUID(), "content-type": "application/json" },
-      data: { paused: false },
-    });
-    expect(allowed.status()).toBe(200);
+    for (const which of ["payouts-paused", "funding-paused"]) {
+      const allowed = await request.put(`${API_URL}/v1/staff/switches/${which}`, {
+        headers: {
+          "x-test-staff": "e2e_cleanup:finance",
+          "x-escrow-office": OFFICE_SECRET,
+          "idempotency-key": randomUUID(),
+          "content-type": "application/json",
+        },
+        data: { paused: false },
+      });
+      expect(allowed.status()).toBe(200);
+    }
   }
 });
 
@@ -282,8 +299,8 @@ test("a staff member makes their passkey on a one-time invitation, then signs in
   await page.getByRole("button", { name: "Make my passkey" }).click();
   await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
   await expect(page.getByText("Hana Tesfaye · Finance")).toBeVisible();
-  // Finance sees payouts, as its role allows.
-  await expect(page.getByRole("link", { name: "Payouts" })).toBeVisible();
+  // Finance sees the switches (pausing payouts and new payments), as its role allows.
+  await expect(page.getByRole("link", { name: "Switches" })).toBeVisible();
 
   // The invitation works once.
   await page.goto(`${BACKOFFICE_URL}/enrol#invite=${invite}`);
@@ -302,14 +319,14 @@ test("a staff member makes their passkey on a one-time invitation, then signs in
   await expect(page.getByText("Hana Tesfaye · Finance")).toBeVisible();
 
   // Pausing payouts is never delayed; allowing them again asks for the passkey once more, then works for five minutes.
-  await page.getByRole("link", { name: "Payouts" }).click();
+  await page.getByRole("link", { name: "Switches" }).click();
   try {
     await page.getByRole("button", { name: "Pause all payouts" }).click();
     await expect(page.getByRole("button", { name: "Allow payouts again" })).toBeVisible();
     await page.getByRole("button", { name: "Allow payouts again" }).click();
     await expect(page.getByRole("heading", { name: "Confirm it is you" })).toBeVisible();
     await page.getByRole("button", { name: "Confirm with your passkey" }).click();
-    await expect(page).toHaveURL(/\/payouts$/);
+    await expect(page).toHaveURL(/\/switches$/);
     await page.getByRole("button", { name: "Allow payouts again" }).click();
     await expect(page.getByRole("button", { name: "Pause all payouts" })).toBeVisible();
   } finally {

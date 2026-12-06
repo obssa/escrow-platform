@@ -247,6 +247,10 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/staff/payouts/{id}/approve`                | Staff with the role          | Approve a payout that is waiting for a person                                                  |
 | `GET /v1/staff/switches/payouts-paused`              | Staff with the role          | Whether payouts are paused, and who changed it last and when                                   |
 | `PUT /v1/staff/switches/payouts-paused`              | Staff with the role          | Pause or resume all payouts                                                                    |
+| `GET /v1/staff/switches/funding-paused`              | Staff with the role          | Whether new payments are paused, and who changed it last and when                              |
+| `PUT /v1/staff/switches/funding-paused`              | Staff with the role          | Pause or resume the opening of new payments; payments already open carry on                    |
+| `POST /v1/staff/orgs/{id}/keys/revoke-all`           | Staff with the role          | Revoke every API key of one organisation and the webhooks they added, with a reason            |
+| `POST /v1/staff/accounts/{id}/sessions/end-all`      | Staff with the role          | End every session of one person and forget their trusted devices, with a reason                |
 | `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role          | Send a payout again after fixing what stopped it                                               |
 | `POST /v1/staff/refunds/{id}/requeue`                | Staff with the role          | Send a refund again after fixing what stopped it                                               |
 | `POST /v1/staff/payouts/{id}/lift-hold`              | Staff with the role          | Lift a hold once the provider no longer says an earlier attempt was made                       |
@@ -321,7 +325,7 @@ What it showed:
 | Recovery time after losing the primary site    | under 1 hour                                          |
 | First page load on a slow 3G phone             | under 3 s; initial JavaScript under 150 KB compressed |
 
-**Proof, not assumption:** nightly k6 load runs against the simulator; race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
+**Proof, not assumption:** the JavaScript budget on every change (`pnpm check:bundle` builds the web app and fails when the scripts any page needs before it works pass 150 KB compressed); nightly k6 load runs against the simulator; race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
 
 **Growth path beyond 30,000:** more API and worker replicas → more read replicas → separate worker pool per provider → reporting moved to its own database → only then consider splitting modules into services.
 

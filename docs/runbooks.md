@@ -29,6 +29,10 @@ No check of the books for two hours. The worker checks them once at start and th
 
 Payouts and refunds have been paused for 15 minutes. If a person paused them, confirm it is still meant. If the books' check paused them (`changed_by` is `system:books` in the back office), follow [Books check failed](#books-check-failed).
 
+## Funding paused
+
+New payments have been paused for 15 minutes (back office, Switches). Buyers cannot start paying and no deal is made from a payment link; a payment already open can still be paid. Confirm it is still meant, and say in the app why paying waits. Deals' times to pay keep running while it is on: look at the deals waiting for payment, and tell the owner, who decides whether to extend them when paying is allowed again. See [docs/incidents.md](incidents.md).
+
 ## Audit log problem
 
 The audit log's watch reported a problem: a record changed, a gap in the chain, a seal that does not match, or the audit check could not run. Read the `worker.audit` lines in the log; these errors are written in full. A changed record is an incident: keep a copy of the database and of the logged `audit_head` hashes, and follow the restore procedure (`pnpm drill:restore` shows how) only after the copy is safe.
