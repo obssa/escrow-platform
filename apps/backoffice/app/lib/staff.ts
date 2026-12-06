@@ -77,6 +77,8 @@ export const MAY = {
   "dispute.decide": ["administrator", "dispute_handler"],
   "payout.approve": ["administrator", "finance"],
   "payouts.pause": ["administrator", "finance"],
+  "funding.pause": ["administrator", "finance"],
+  "org.keys.revoke": ["administrator", "compliance"],
   "account.sessions.end": ["administrator", "support", "compliance"],
   "payout.requeue": ["administrator", "finance"],
   "refund.requeue": ["administrator", "finance"],

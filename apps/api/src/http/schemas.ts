@@ -5,6 +5,7 @@ import { DECISION_REASONS } from "../deals/case-flow.js";
 import { DISPUTE_REASONS, DISPUTE_TERMS } from "../deals/dispute-flow.js";
 import { REQUEUE_REASONS } from "../deals/sending.js";
 import { DELIVERY_METHODS, LIMITS, RETURN_RULES } from "../deals/terms.js";
+import { KEYS_OFF_REASONS } from "../organisations/api-keys.js";
 
 /**
  * The shape of each request body. Anything not listed here is refused, so a typo in a field name
@@ -54,6 +55,7 @@ export const changeTermsBody = z.object({ terms, reason: z.string().max(500) }).
 
 export const pauseBody = z.object({ paused: z.boolean() }).strict();
 
+export const keysOffBody = z.object({ reason: z.enum(KEYS_OFF_REASONS) }).strict();
 export const endSessionsBody = z.object({ reason: z.enum(END_SESSIONS_REASONS) }).strict();
 
 /** The handover code the seller enters: exactly six digits. */
