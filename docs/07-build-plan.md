@@ -112,6 +112,18 @@ Designed in `docs/adr/0008-telegram.md`. R5's gate: Telegram tests pass on a tes
 | 6   | Ad and channel deals, after the technical tests on a real bot                           | Waits on the owner |
 | 7   | The gate: the tests on a real test bot                                                  | Waits on the owner |
 
+## R6 steps
+
+R6's gate: every target in `02-architecture.md` met under load, and the findings of an outside penetration test closed. The load test needs a place to run that is like production, and the penetration test an outside firm: both wait on the owner. The steps below do not.
+
+| #   | Step                                                                                            | Status             |
+| --- | ----------------------------------------------------------------------------------------------- | ------------------ |
+| 1   | Limits shared by every process, unknown keys limited per address, `RateLimit` headers: ADR 0009 | In review (#161)   |
+| 2   | Every answer's body described in the OpenAPI document and checked against it                    | Next               |
+| 3   | Failure injection: the database, the provider and the worker failing mid-step                   | Next               |
+| 4   | Load test at 30,000 users                                                                       | Waits on the owner |
+| 5   | Penetration test                                                                                | Waits on the owner |
+
 ## Technical tests that gate later features
 
 | Question                                                                                                                                                                                         | Needed for                 | When      |

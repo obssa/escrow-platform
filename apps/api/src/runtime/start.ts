@@ -11,6 +11,7 @@ import { buildServer, type ServerContext } from "../http/server.js";
 import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { LoggableError } from "../platform/loggable.js";
 import { allMigrations } from "../platform/migrations.js";
+import { databaseLimiter } from "../platform/rate-limits.js";
 import { telegramClient } from "../platform/telegram-client.js";
 import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
@@ -102,6 +103,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   if (chapa !== null) report.info("payment_provider", chapaReport(chapa));
   const ctx: ServerContext = {
     pool,
+    // Counted in the database, so every process of the service shares the limits (R6).
+    limiter: databaseLimiter(pool),
     ruleSets: [PLACEHOLDER_RULE_SET],
     mode: config.mode,
     now,

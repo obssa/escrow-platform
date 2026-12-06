@@ -8,12 +8,16 @@ import { settlePayment, startPayment } from "../src/deals/funding-flow.js";
 import type { ReleaseContext } from "../src/deals/release-flow.js";
 import type { Terms } from "../src/deals/terms.js";
 import type { WebhookContext } from "../src/organisations/webhooks.js";
+import { memoryLimiter, type RateLimiter } from "../src/platform/rate-limits.js";
 import type { TelegramAnswer } from "../src/platform/telegram-client.js";
 import type { WebhookAnswer, WebhookRequest } from "../src/platform/webhook-transport.js";
 import type { TelegramContext } from "../src/telegram/telegram.js";
 
 /** Everything the service is given, as the tests give it. */
-export type KitContext = ReleaseContext & AccountContext & Pick<WebhookContext, "webhooks"> & Pick<TelegramContext, "telegram">;
+export type KitContext = ReleaseContext &
+  AccountContext &
+  Pick<WebhookContext, "webhooks"> &
+  Pick<TelegramContext, "telegram"> & { readonly limiter: RateLimiter };
 
 /** Shared by the deal-flow tests: a clock the test controls, made-up people, a simulated provider and shortcuts to reach a state. */
 
@@ -92,6 +96,8 @@ export function createKit(db: () => TestDatabase) {
         return Promise.resolve(hooks.answer(request));
       },
     },
+    // Limits counted in this process; platform/rate-limits.test.ts tries the shared ones.
+    limiter: memoryLimiter(),
     // A bot that is set up, whose calls the tests read and answer.
     telegram: {
       botToken: `12345678:${"t".repeat(35)}`,
