@@ -769,7 +769,7 @@ describe("staff ending a person's sessions in an account-takeover incident (docs
       at,
     ]);
     await db.owner.query(
-      "INSERT INTO app.telegram_link_codes (code_hash, person_id, mode, made_at, expires_at) VALUES (repeat('ab', 32), $1, $2, $3, $3 + interval '10 minutes')",
+      "INSERT INTO app.telegram_link_codes (code_hash, person_id, mode, made_at, expires_at) VALUES (repeat('ab', 32), $1, $2, $3::timestamptz, $3::timestamptz + interval '10 minutes')",
       [accountId, mode, at],
     );
 
