@@ -133,7 +133,7 @@ const endpointView = z.object({
   madeAt: instant,
   secretRotatedAt: instant.nullable(),
   disabledAt: instant.nullable(),
-  disabledReason: z.enum(["by_member", "gone"]).nullable(),
+  disabledReason: z.enum(["by_member", "gone", "by_staff"]).nullable(),
 });
 
 /** A new endpoint, with its signing secret: null when the request is a repeat, since the secret is shown once. */

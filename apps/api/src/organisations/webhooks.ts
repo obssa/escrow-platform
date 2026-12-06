@@ -127,7 +127,7 @@ export type EndpointView = {
   readonly madeAt: number;
   readonly secretRotatedAt: number | null;
   readonly disabledAt: number | null;
-  readonly disabledReason: "by_member" | "gone" | null;
+  readonly disabledReason: "by_member" | "gone" | "by_staff" | null;
 };
 
 type EndpointRow = {
@@ -138,7 +138,7 @@ type EndpointRow = {
   made_at: string;
   secret_rotated_at: string | null;
   disabled_at: string | null;
-  disabled_reason: "by_member" | "gone" | null;
+  disabled_reason: "by_member" | "gone" | "by_staff" | null;
 };
 
 const ENDPOINT_COLUMNS = `id, url, events, made_by, ${MS("made_at")} AS made_at, ${MS("secret_rotated_at")} AS secret_rotated_at,
