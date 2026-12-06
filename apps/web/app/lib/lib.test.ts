@@ -137,6 +137,10 @@ describe("every refusal a customer can meet has its own words", () => {
     "PROVIDER_HAS_NO_RECORD",
     "STAFF_STEP_UP_NEEDED",
     "VIEW_REASON_NEEDED",
+    // Live updates: the page falls back to checking by itself, and never shows these.
+    "LIVE_UNAVAILABLE",
+    "LIVE_BUSY",
+    "TOO_MANY_LIVE",
     "NOT_APPEALED",
     "NOT_IN_REVIEW",
     "ALREADY_HANDLED",

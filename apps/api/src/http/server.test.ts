@@ -10,6 +10,7 @@ import { ADDRESS_LIMITS, resetAddressLimits } from "../accounts/address-limits.j
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { setPayoutsPaused } from "../deals/release-flow.js";
 import { processInbox, processOutbox } from "../deals/worker.js";
+import { listenForChanges } from "../platform/live.js";
 import { allMigrations } from "../platform/migrations.js";
 import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
@@ -1508,5 +1509,96 @@ describe("what the API answered here", () => {
   it("is what its document says, field for field (R6 step 2)", () => {
     expect(answers.wrong).toEqual([]);
     expect(missingFrom(answers, "server.test.ts")).toEqual([]);
+  });
+});
+
+describe("live deal status (ADR 0010)", () => {
+  it("is refused when the service has no feed, and to anyone who may not read the deal", async () => {
+    const { dealId, buyer } = await agreedOverHttp();
+    const off = await call("GET", `/v1/deals/${dealId}/live`, { user: buyer });
+    expect([off.status, off.body.code]).toEqual([503, "LIVE_UNAVAILABLE"]);
+    expect((await call("GET", `/v1/deals/${dealId}/live`, { user: kit.person() })).status).toBe(404);
+    expect((await call("GET", `/v1/deals/${dealId}/live`)).status).toBe(401);
+    // Its description says it answers with events.
+    const described = (openApi() as { paths: Record<string, Record<string, { responses: { "2XX": unknown } }>> }).paths;
+    expect(described["/v1/deals/{id}/live"]?.["get"]?.responses["2XX"]).toEqual({
+      description: "Server-sent events",
+      content: { "text/event-stream": { schema: { type: "string" } } },
+    });
+  });
+
+  it("streams `changed` for real changes only, within its limits, says it is still there, and ends in time", async () => {
+    const live = listenForChanges({ connectionString: db.appUri, report: () => undefined, retryMs: 50 });
+    const server = buildServer({
+      ctx: context(),
+      auth: testAuthenticator(),
+      live,
+      liveLimits: { perProcess: 2, perPerson: 1, lifetimeMs: 1_500, heartbeatMs: 200, settleMs: 20 },
+    });
+    try {
+      const url = await server.listen({ host: "127.0.0.1", port: 0 });
+      const { dealId, buyer, seller } = await agreedOverHttp();
+      const open = (user: string) => fetch(`${url}/v1/deals/${dealId}/live`, { headers: { "x-test-user": user } });
+      const reading = async (response: Response) => {
+        const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+        const decoder = new TextDecoder();
+        const seen = { text: "", ended: false };
+        void (async () => {
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            seen.text += decoder.decode(value, { stream: true });
+          }
+          seen.ended = true;
+        })().catch(() => {
+          seen.ended = true;
+        });
+        return seen;
+      };
+      const until = async (check: () => boolean, what: string) => {
+        const deadline = Date.now() + 5_000;
+        while (!check()) {
+          if (Date.now() > deadline) throw new Error(`not in time: ${what}`);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      };
+      while (!live.listening) await new Promise((resolve) => setTimeout(resolve, 10));
+
+      const buyerStream = await open(buyer);
+      expect(buyerStream.status).toBe(200);
+      const heard = await reading(buyerStream);
+      await until(() => heard.text.includes("event: ready"), "ready");
+      // One stream for each person here; then the process is full.
+      const again = await open(buyer);
+      expect([again.status, ((await again.json()) as { code: string }).code]).toEqual([429, "TOO_MANY_LIVE"]);
+      const sellerStream = await open(seller);
+      expect(sellerStream.status).toBe(200);
+      const full = await open(buyer);
+      expect([full.status, ((await full.json()) as { code: string }).code]).toEqual([503, "LIVE_BUSY"]);
+      expect(live.watching).toBe(2);
+      await until(() => heard.text.includes(": still here"), "a heartbeat");
+
+      // A payment is opened: a change. Bookkeeping on it, and a state written as it was, are not.
+      heard.text = "";
+      await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+      await until(() => heard.text.includes("event: changed"), "changed");
+      heard.text = "";
+      await db.owner.query("UPDATE app.payments SET watch_asked_at = now() WHERE deal_id = $1", [dealId]);
+      await db.owner.query("UPDATE app.payments SET state = state WHERE deal_id = $1", [dealId]);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(heard.text).not.toContain("event: changed");
+
+      // A stream ends after its lifetime; its place is free again.
+      await until(() => heard.ended, "the end of the stream's lifetime");
+      await until(() => live.watching === 0, "both let go");
+      const later = await open(buyer);
+      expect(later.status).toBe(200);
+      await reading(later);
+      expect(live.watching).toBe(1);
+      // Closing the server ends a stream still open, rather than waiting for it.
+    } finally {
+      await server.close();
+      await live.close();
+    }
   });
 });

@@ -11,6 +11,7 @@ export default [
   route("language", "routes/language.tsx"),
   route("deals/new", "routes/deals.new.tsx"),
   route("deals/:id", "routes/deal.tsx"),
+  route("deals/:id/live", "routes/deal.live.tsx"),
   route("l/:code", "routes/link.tsx"),
   route("business", "routes/business.tsx"),
   route("business/join", "routes/business.join.tsx"),

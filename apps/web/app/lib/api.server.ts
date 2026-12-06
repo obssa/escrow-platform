@@ -76,3 +76,29 @@ export async function api<T>(method: "GET" | "POST", path: string, options: Call
   if (typeof body === "object" && body !== null && "code" in body) return { ok: false, problem: { ...(body as Problem), status: response.status } };
   return { ok: false, problem: { status: response.status, code: "UNEXPECTED", title: "Something went wrong. Try again." } };
 }
+
+/**
+ * Opens a deal's live stream at the API (ADR 0010) and hands it on as it comes: `changed` events only, never the deal.
+ * It has no time limit of its own; it ends when the browser goes away (the request's signal) or the API ends it. Any
+ * answer but a stream is null: the page then checks for changes by itself.
+ */
+export async function apiStream(
+  path: string,
+  options: Omit<CallOptions, "body" | "idempotencyKey"> & { readonly signal: AbortSignal },
+): Promise<Response | null> {
+  const headers: Record<string, string> = { accept: "text/event-stream" };
+  if (options.user?.kind === "account") headers["authorization"] = `Bearer ${options.user.token}`;
+  if (options.user?.kind === "test") headers["x-test-user"] = options.user.userId;
+  const secret = webConfig().apiClientSecret;
+  if (secret !== null) headers["x-escrow-client"] = secret;
+  if (secret !== null && options.address !== undefined && options.address !== "direct") headers["x-client-address"] = options.address;
+  if (options.organisation !== undefined) headers["x-escrow-organisation"] = options.organisation;
+  try {
+    const response = await fetch(`${webConfig().apiUrl}${path}`, { headers, redirect: "error", signal: options.signal });
+    if (response.ok && (response.headers.get("content-type") ?? "").startsWith("text/event-stream") && response.body !== null) return response;
+    await response.body?.cancel();
+    return null;
+  } catch {
+    return null;
+  }
+}

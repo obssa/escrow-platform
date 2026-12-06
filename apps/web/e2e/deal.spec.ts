@@ -70,9 +70,12 @@ test("a deal sent by courier is marked delivered by the seller, then accepted by
   const { buyer, seller } = await paidDeal(browser, "Sent by courier or post");
   await seller.getByRole("button", { name: "I have delivered it" }).click();
   await expect(chip(seller)).toHaveText("Buyer is checking");
-  await buyer.reload();
+  // The buyer's page hears of it by itself, without a reload, well before its 15-second check (ADR 0010).
+  await expect(chip(buyer)).toHaveText("Buyer is checking", { timeout: 8_000 });
   await buyer.getByRole("button", { name: "Everything is as agreed: release the money" }).click();
   await expect(chip(buyer)).toHaveText(/Money released|Completed/);
+  // And the seller's, of the buyer's release.
+  await expect(chip(seller)).toHaveText(/Money released|Completed/, { timeout: 8_000 });
 });
 
 test("either side cancels a deal nobody has paid, even with JavaScript turned off", async ({ browser }) => {
