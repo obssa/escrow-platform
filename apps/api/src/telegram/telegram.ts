@@ -7,6 +7,7 @@ import { phoneHint } from "../organisations/org-flow.js";
 import { type Pool, transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { backoffSeconds, failedOnce, finish, publish, retryLater, setAside, takeOutbox } from "../platform/queue.js";
+import { LIMITS, type RateLimiter } from "../platform/rate-limits.js";
 import type { TelegramCall } from "../platform/telegram-client.js";
 
 /**
@@ -33,6 +34,8 @@ export interface TelegramContext {
   readonly mode: Mode;
   readonly now: () => number;
   readonly telegram: TelegramSettings;
+  /** Telegram's limits, counted by every worker together (R6; ADR 0009). */
+  readonly limiter: RateLimiter;
 }
 
 /** A message Telegram has not taken after `tries` failures (about a day of waiting) is set aside. */
@@ -448,6 +451,23 @@ export async function sendTelegram(
       continue;
     }
     if (call.chatId !== null) chats.add(call.chatId);
+    // The same limits, counted by every worker together: another worker may have just written to this chat, or used
+    // this second's share of Telegram's limit (ADR 0009).
+    if (call.chatId !== null) {
+      const chat = await ctx.limiter(LIMITS.telegramChat, call.chatId, ctx.now());
+      if (!chat.allowed) {
+        later += 1;
+        await retryLater(ctx.pool, "outbox", message, "TELEGRAM_ONE_A_SECOND", chat.resetSeconds);
+        continue;
+      }
+    }
+    const all = await ctx.limiter(LIMITS.telegramAll, "all", ctx.now());
+    if (!all.allowed) {
+      stalled = all.resetSeconds;
+      later += 1;
+      await retryLater(ctx.pool, "outbox", message, "TELEGRAM_WAITING", stalled);
+      continue;
+    }
     const answer = await ctx.telegram.call(call.method, call.body);
     if (answer.ok) {
       sent += 1;

@@ -45,6 +45,10 @@ export const LIMITS = {
   apiKey: { name: "api_key", quota: 600, windowSeconds: 60 },
   /** Keys that are not keys, from one address: after this many, another is refused with 429 for a while. */
   unknownKeys: { name: "unknown_key", quota: 20, windowSeconds: 600 },
+  /** What the bot sends, counted by every worker together (ADR 0008; claims register T7): one a second to a chat... */
+  telegramChat: { name: "telegram_chat", quota: 1, windowSeconds: 1 },
+  /** ...and 25 a second in all, under Telegram's thirty. */
+  telegramAll: { name: "telegram_all", quota: 25, windowSeconds: 1 },
 } as const satisfies Record<string, Limit>;
 
 /** The longest window of any limit: counts older than two of them are forgotten. */

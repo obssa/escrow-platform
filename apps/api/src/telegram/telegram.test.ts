@@ -2,10 +2,11 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, failure, START, value } from "../../test/kit.js";
-import { linkTelegram, codeFor as makeCode, nextUpdate, pressed, said } from "../../test/telegram.js";
+import { linkTelegram, codeFor as makeCode, nextUpdate, pressed, said, sendRound } from "../../test/telegram.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer } from "../http/server.js";
 import { allMigrations } from "../platform/migrations.js";
+import { databaseLimiter, LIMITS, type RateLimiter } from "../platform/rate-limits.js";
 import { BOT_TEXT, forgetTelegram, handleUpdate, linkOf, makeLinkCode, sendTelegram, TELEGRAM_LIMITS, tell, unlink } from "./telegram.js";
 
 /** A person's Telegram (R5 step 2; docs/adr/0008-telegram.md), against a simulated Telegram. */
@@ -70,7 +71,7 @@ describe("linking a Telegram account", () => {
 
     bot.calls.length = 0;
     for (let round = 0; round < 3; round += 1) {
-      await sendTelegram(context());
+      await sendRound(context());
       await ready();
     }
     const said501 = bot.calls.filter((c) => c.payload["chat_id"] === "501").map((c) => c.payload["text"]);
@@ -88,7 +89,7 @@ describe("linking a Telegram account", () => {
       await db.owner.query("INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', '+251911234567', now()) RETURNING id::text AS id")
     ).rows[0] as { id: string };
     await handleUpdate(context(), said(`/start ${await codeFor(account.id)}`, 511));
-    await sendTelegram(context());
+    await sendRound(context());
     expect(bot.calls.at(-1)?.payload["text"]).toBe(BOT_TEXT.confirm("09•• ••• 567"));
   });
 
@@ -193,7 +194,7 @@ describe("linking a Telegram account", () => {
   it("answers a flood of messages from one chat once, so others' notices are not held up (review of #154)", async () => {
     for (let n = 0; n < 40; n += 1) await handleUpdate(context(), said(n % 2 === 0 ? "hello" : "/start nonsense", 731));
     expect(await waitingFor("731")).toBe(1);
-    await sendTelegram(context());
+    await sendRound(context());
     await ready();
     await handleUpdate(context(), said("hello", 731));
     expect(await waitingFor("731")).toBe(1);
@@ -233,7 +234,7 @@ describe("linking a Telegram account", () => {
     expect(failure(await makeLinkCode(off, { userId: person() }, { idempotencyKey: key() }))).toEqual({ code: "TELEGRAM_UNAVAILABLE" });
     expect(failure(await makeLinkCode(context(), { userId: person() }, { idempotencyKey: "" }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
     expect(failure(await unlink(context(), { userId: person() }, { idempotencyKey: "" }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
-    expect(await sendTelegram(off)).toEqual({ sent: 0, later: 0 });
+    expect(await sendRound(off)).toEqual({ sent: 0, later: 0 });
   });
 });
 
@@ -244,11 +245,11 @@ describe("what the bot says", () => {
     await handleUpdate(context(), said("/start", 802));
     await tell(db.owner, context().mode, "801", "A second word");
     // Three to 801 (the confirmation, linked, the second word) and one to 802; and the answer to the press.
-    expect(await sendTelegram(context())).toEqual({ sent: 3, later: 2 });
+    expect(await sendRound(context())).toEqual({ sent: 3, later: 2 });
     await ready();
     bot.answer = () => ({ ok: false, status: 429, retryAfterSeconds: 7, description: "Too Many Requests" });
     // Telegram asks to wait: the rest of the round waits with it.
-    expect(await sendTelegram(context())).toEqual({ sent: 0, later: 2 });
+    expect(await sendRound(context())).toEqual({ sent: 0, later: 2 });
     const waits = await db.owner.query(
       "SELECT last_error, available_at > now() + interval '5 seconds' AS waits FROM app.outbox WHERE topic = 'telegram.send' AND done_at IS NULL ORDER BY id",
     );
@@ -258,7 +259,7 @@ describe("what the bot says", () => {
     ]);
     await ready();
     bot.answer = () => ({ ok: false, status: 403, retryAfterSeconds: null, description: "Forbidden: bot was blocked by the user" });
-    await sendTelegram(context());
+    await sendRound(context());
     expect((await linkOf(context(), { userId: who })).linked).toBe(false);
     const setAside = await db.owner.query(
       "SELECT DISTINCT last_error FROM app.outbox WHERE topic = 'telegram.send' AND dead_at IS NOT NULL AND payload ->> 'chatId' = '801'",
@@ -270,16 +271,16 @@ describe("what the bot says", () => {
     const who = person();
     await link(who, 811);
     for (let round = 0; round < 3; round += 1) {
-      await sendTelegram(context());
+      await sendRound(context());
       await ready();
     }
     await tell(db.owner, context().mode, "811", "One");
     bot.answer = () => ({ ok: false, status: 400, retryAfterSeconds: null, description: "Bad Request: chat not found" });
-    await sendTelegram(context());
+    await sendRound(context());
     expect((await linkOf(context(), { userId: who })).linked).toBe(false);
     await tell(db.owner, context().mode, "812", "Two");
     bot.answer = () => ({ ok: false, status: 400, retryAfterSeconds: null, description: "Bad Request: message is too long" });
-    expect(await sendTelegram(context())).toEqual({ sent: 0, later: 0 });
+    expect(await sendRound(context())).toEqual({ sent: 0, later: 0 });
     const aside = await db.owner.query("SELECT last_error FROM app.outbox WHERE payload ->> 'chatId' = '812'");
     expect(aside.rows).toEqual([{ last_error: "TELEGRAM_400" }]);
   });
@@ -289,7 +290,7 @@ describe("when Telegram is down, or a message cannot be read", () => {
   it("stops the round at the first failure, tries again later with a growing wait, and sets aside after many tries", async () => {
     for (const chat of ["821", "822", "823"]) await tell(db.owner, context().mode, chat, "Hello");
     bot.answer = () => ({ ok: false, status: 502, retryAfterSeconds: null, description: "HTTP_502" });
-    expect(await sendTelegram(context())).toEqual({ sent: 0, later: 3 });
+    expect(await sendRound(context())).toEqual({ sent: 0, later: 3 });
     // One call, not three: the others wait without trying.
     expect(bot.calls).toHaveLength(1);
     const after = await db.owner.query("SELECT failures, last_error FROM app.outbox WHERE topic = 'telegram.send' AND done_at IS NULL ORDER BY id");
@@ -301,7 +302,7 @@ describe("when Telegram is down, or a message cannot be read", () => {
     await db.owner.query("UPDATE app.outbox SET failures = $1, available_at = now() WHERE topic = 'telegram.send' AND done_at IS NULL", [
       TELEGRAM_LIMITS.tries - 1,
     ]);
-    await sendTelegram(context());
+    await sendRound(context());
     const gaveUp = await db.owner.query("SELECT last_error FROM app.outbox WHERE topic = 'telegram.send' AND dead_at IS NOT NULL ORDER BY id DESC LIMIT 1");
     expect(gaveUp.rows).toEqual([{ last_error: "TELEGRAM_GAVE_UP" }]);
   });
@@ -309,12 +310,12 @@ describe("when Telegram is down, or a message cannot be read", () => {
   it("keeps the messages when Telegram refuses the bot's token, rather than throwing them away (review of #154)", async () => {
     await tell(db.owner, context().mode, "831", "Hello");
     bot.answer = () => ({ ok: false, status: 401, retryAfterSeconds: null, description: "Unauthorized" });
-    expect(await sendTelegram(context())).toEqual({ sent: 0, later: 1 });
+    expect(await sendRound(context())).toEqual({ sent: 0, later: 1 });
     const kept = await db.owner.query("SELECT last_error, dead_at, failures FROM app.outbox WHERE payload ->> 'chatId' = '831'");
     expect(kept.rows).toEqual([{ last_error: "TELEGRAM_TOKEN_REFUSED", dead_at: null, failures: 0 }]);
     // However long the token stays wrong, no message is counted as failing, so none is ever set aside for it (review of #160).
     await db.owner.query("UPDATE app.outbox SET available_at = now(), failures = $1 WHERE payload ->> 'chatId' = '831'", [TELEGRAM_LIMITS.tries - 1]);
-    expect(await sendTelegram(context())).toEqual({ sent: 0, later: 1 });
+    expect(await sendRound(context())).toEqual({ sent: 0, later: 1 });
     const still = await db.owner.query("SELECT dead_at, failures FROM app.outbox WHERE payload ->> 'chatId' = '831'");
     expect(still.rows).toEqual([{ dead_at: null, failures: TELEGRAM_LIMITS.tries - 1 }]);
   });
@@ -324,15 +325,44 @@ describe("when Telegram is down, or a message cannot be read", () => {
       "INSERT INTO app.outbox (topic, payload, mode) VALUES ('telegram.send', $1, 'test'), ('telegram.send', $2, 'test'), ('telegram.send', $3, 'test')",
       [JSON.stringify({ chatId: 5, text: "x" }), JSON.stringify({ chatId: "5" }), JSON.stringify({ method: "answerCallbackQuery", callbackQueryId: 7 })],
     );
-    expect(await sendTelegram(context())).toEqual({ sent: 0, later: 0 });
+    expect(await sendRound(context())).toEqual({ sent: 0, later: 0 });
     expect(bot.calls).toEqual([]);
     const unread = await db.owner.query("SELECT count(*)::int AS n FROM app.outbox WHERE last_error = 'TELEGRAM_BAD_MESSAGE'");
     expect(unread.rows).toEqual([{ n: 3 }]);
   });
 
+  it("keeps Telegram's limits across every worker: one a second to a chat, and the rest of a round waits when all have had their share", async () => {
+    // Two workers sharing the database's counts, at the same moment: the second may not write to the chat the first just did.
+    const shared = databaseLimiter(db.app);
+    await tell(db.owner, context().mode, "851", "One");
+    expect(await sendTelegram({ ...context(), limiter: shared })).toEqual({ sent: 1, later: 0 });
+    await tell(db.owner, context().mode, "851", "Two");
+    expect(await sendTelegram({ ...context(), limiter: shared })).toEqual({ sent: 0, later: 1 });
+    const waiting = await db.owner.query("SELECT last_error FROM app.outbox WHERE payload ->> 'chatId' = '851' AND done_at IS NULL");
+    expect(waiting.rows).toEqual([{ last_error: "TELEGRAM_ONE_A_SECOND" }]);
+    // Two seconds on, it goes.
+    clock.now += 2_000;
+    await ready();
+    expect(await sendTelegram({ ...context(), limiter: shared })).toEqual({ sent: 1, later: 0 });
+
+    // When this second's share of all messages is used up, nothing more is sent this round, and nothing is lost.
+    for (const chat of ["852", "853"]) await tell(db.owner, context().mode, chat, "Hello");
+    const full: RateLimiter = (limit) => Promise.resolve({ limit, allowed: limit !== LIMITS.telegramAll, available: 0, resetSeconds: 3 });
+    bot.calls.length = 0;
+    expect(await sendTelegram({ ...context(), limiter: full })).toEqual({ sent: 0, later: 2 });
+    expect(bot.calls).toEqual([]);
+    const held = await db.owner.query(
+      "SELECT last_error, failures, available_at > now() + interval '2 seconds' AS waits FROM app.outbox WHERE payload ->> 'chatId' IN ('852', '853') ORDER BY id",
+    );
+    expect(held.rows).toEqual([
+      { last_error: "TELEGRAM_WAITING", failures: 0, waits: true },
+      { last_error: "TELEGRAM_WAITING", failures: 0, waits: true },
+    ]);
+  });
+
   it("sends a button with a message when it has one", async () => {
     await tell(db.owner, context().mode, "841", "A deal changed", { text: "Open the deal", url: "https://example.test/deals/1" });
-    await sendTelegram(context());
+    await sendRound(context());
     expect(bot.calls[0]?.payload).toEqual({
       chat_id: "841",
       text: "A deal changed",
