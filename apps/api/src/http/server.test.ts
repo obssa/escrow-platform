@@ -484,6 +484,40 @@ describe("who may do what", () => {
     }
   });
 
+  it("records each deal, dispute and agreement a staff member is shown, before showing it, in records only added (docs/04, section 9)", async () => {
+    const { dealId, buyer } = await agreedOverHttp();
+    const views = async () => (await db.app.query("SELECT staff_id, what, subject_id FROM app.staff_views WHERE deal_id = $1 ORDER BY at, id", [dealId])).rows;
+    expect(await views()).toEqual([]);
+    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_7:compliance" })).status).toBe(200);
+    expect((await call("GET", `/v1/staff/deals/${dealId}/agreement`, { staff: "staff_8:support" })).status).toBe(200);
+    // Refused or not found: nothing was shown, so nothing is recorded.
+    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_9:identity_reviewer" })).status).toBe(403);
+    expect((await call("GET", `/v1/staff/disputes/${dealId}`, { staff: "staff_7:compliance" })).status).toBe(404);
+    // A dispute's case is found by its deal too (review of #184): it shows the deal's terms.
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    const opened = await call("POST", `/v1/deals/${dealId}/disputes`, {
+      user: buyer,
+      key: key(),
+      body: { reason: "NOT_DELIVERED", term: "delivery", statement: "Nothing came." },
+    });
+    const disputeId = opened.body.dispute.id as string;
+    expect((await call("GET", `/v1/staff/disputes/${disputeId}`, { staff: "staff_7:compliance" })).status).toBe(200);
+    expect(await views()).toEqual([
+      { staff_id: "staff_7", what: "deal", subject_id: dealId },
+      { staff_id: "staff_8", what: "agreement", subject_id: dealId },
+      { staff_id: "staff_7", what: "dispute", subject_id: disputeId },
+    ]);
+    await expect(db.owner.query("UPDATE app.staff_views SET staff_id = 'someone_else' WHERE deal_id = $1", [dealId])).rejects.toThrow();
+    await expect(db.owner.query("DELETE FROM app.staff_views WHERE deal_id = $1", [dealId])).rejects.toThrow();
+    // Every staff read of a deal, a dispute or an agreement is one that records.
+    for (const route of routes)
+      if (route.access === "staff" && route.method === "GET" && /\/v1\/staff\/(deals|disputes)\//.test(route.path))
+        expect(route.records, route.path).toBeDefined();
+  });
+
   it("only finance and administrators can requeue a payout or refund, with a reason from the list", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
