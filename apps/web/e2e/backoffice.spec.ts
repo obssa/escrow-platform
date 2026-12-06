@@ -299,8 +299,8 @@ test("a staff member makes their passkey on a one-time invitation, then signs in
   await page.getByRole("button", { name: "Make my passkey" }).click();
   await expect(page.getByRole("heading", { name: "Work queue" })).toBeVisible();
   await expect(page.getByText("Hana Tesfaye · Finance")).toBeVisible();
-  // Finance sees payouts, as its role allows.
-  await expect(page.getByRole("link", { name: "Payouts" })).toBeVisible();
+  // Finance sees the switches (pausing payouts and new payments), as its role allows.
+  await expect(page.getByRole("link", { name: "Switches" })).toBeVisible();
 
   // The invitation works once.
   await page.goto(`${BACKOFFICE_URL}/enrol#invite=${invite}`);
