@@ -9,13 +9,13 @@ minimumReleaseAge: 10080
 
 # Advisories the dependency audit lets pass for a while, each with the date it must be gone by (checked in CI by
 # scripts/audit-exceptions.mjs). Only with the owner's approval, for a path that is never reached and whose fix is too
-# new for the rule above.
-auditConfig:
-  ignoreGhsas:
-    # cross-spawn < 7.1.0 (command injection when spawning Windows batch files): only in test tooling, through
-    # testcontainers > archiver > glob > foreground-child, which glob uses for its command line, never called here; CI
-    # runs on Linux. The fix (7.1.2) was published 2026-11-29: pinned once it is 7 days old. Approved by the owner.
-    - GHSA-ghv9-86vm-4v8m # until 2026-12-06
+# new for the rule above. None at present: add `auditConfig: ignoreGhsas:`, one `- GHSA-… # until YYYY-MM-DD` a line.
+
+# Versions forced on packages that come in through others, each exact, for an advisory their own ranges do not reach.
+overrides:
+  # GHSA-ghv9-86vm-4v8m and the advisories after it (command injection on Windows), reached through testcontainers >
+  # archiver > glob > foreground-child. 7.1.2 has the fixes; published 2026-11-29.
+  cross-spawn: 7.1.2
 
 # One place for tool versions. Packages refer to these with "catalog:".
 catalog:
