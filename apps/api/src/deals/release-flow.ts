@@ -32,8 +32,9 @@ import { closeWorkFor } from "../backoffice/work.js";
 import { transact } from "../platform/db.js";
 import { type Answer, canonicalJson, type IdempotencyError, idempotent, type Json, validIdempotencyKey } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
-import { type Actor, asParty, type DealRow, type DealView, loadDeal, MS, recordEvent, scopeOf, TS, transactAs, UUID, view } from "./agreement-flow.js";
+import { type Actor, asParty, type DealRow, type DealView, loadDeal, recordEvent, scopeOf, TS, transactAs, UUID, view } from "./agreement-flow.js";
 import { type HeldReason, payeeHeldUntil } from "./payee-hold.js";
+import { flipSwitch, readSwitch, type SwitchView, writeSwitch } from "./switches.js";
 
 export { type HeldReason, payeeHeldUntil };
 
@@ -681,32 +682,20 @@ export function approvePayout(
 
 /** Stops, or allows again, every payout from being sent. Money already with the provider is not affected. */
 export async function setPayoutsPaused(ctx: ReleaseContext, operatorId: string, paused: boolean): Promise<void> {
-  unwrap(await transact(ctx.pool, async (tx): Promise<Result<null, never>> => ok(await writePauseSwitch(tx, ctx, operatorId, paused))));
+  unwrap(await transact(ctx.pool, async (tx): Promise<Result<null, never>> => ok(await writeSwitch(tx, ctx, "payouts_paused", operatorId, paused))));
 }
 
-/** The same, for a person through the API: with an idempotency key, so a repeated request is recorded once. */
+/**
+ * The same, for a person through the API: with an idempotency key, so a repeated request is recorded once. Taking the
+ * switch's row lock waits for any payout or refund that is being handed over right now, so once the transaction
+ * commits, nothing more is handed to the provider until the switch is turned off again.
+ */
 export function switchPayouts(
   ctx: ReleaseContext,
   operatorId: string,
   input: { readonly idempotencyKey: string; readonly paused: boolean },
 ): Promise<Result<Answer<{ readonly paused: boolean }>, IdempotencyError>> {
-  const id = { scope: `staff:${operatorId} payouts.pause`, key: input.idempotencyKey, request: { paused: input.paused } };
-  return transact(ctx.pool, (tx) =>
-    idempotent(tx, id, async (): Promise<Result<{ readonly paused: boolean }, never>> => {
-      await writePauseSwitch(tx, ctx, operatorId, input.paused);
-      return ok({ paused: input.paused });
-    }),
-  );
-}
-
-/**
- * Taking the switch's row lock waits for any payout or refund that is being handed over right now, so once
- * the transaction commits, nothing more is handed to the provider until the switch is turned off again.
- */
-async function writePauseSwitch(tx: Queryable, ctx: ReleaseContext, operatorId: string, paused: boolean): Promise<null> {
-  await tx.query(`UPDATE app.switches SET is_on = $1, changed_by = $2, changed_at = ${TS(3)} WHERE name = 'payouts_paused'`, [paused, operatorId, ctx.now()]);
-  await tx.query(`INSERT INTO app.switch_events (name, is_on, changed_by, at) VALUES ('payouts_paused', $1, $2, ${TS(3)})`, [paused, operatorId, ctx.now()]);
-  return null;
+  return flipSwitch(ctx, "payouts_paused", operatorId, input, "payouts.pause");
 }
 
 export async function payoutsPaused(ctx: ReleaseContext): Promise<boolean> {
@@ -714,12 +703,8 @@ export async function payoutsPaused(ctx: ReleaseContext): Promise<boolean> {
 }
 
 /** The pause switch as staff see it: whether payouts are stopped, and who last changed it and when. */
-export async function payoutSwitch(ctx: ReleaseContext): Promise<{ readonly paused: boolean; readonly changedById: string; readonly changedAt: number }> {
-  const result = await ctx.pool.query(
-    `SELECT is_on AS paused, changed_by AS "changedById", ${MS("changed_at")} AS "changedAt" FROM app.switches WHERE name = 'payouts_paused'`,
-  );
-  const row = result.rows[0] as { paused: boolean; changedById: string; changedAt: string };
-  return { paused: row.paused, changedById: row.changedById, changedAt: Number(row.changedAt) };
+export function payoutSwitch(ctx: ReleaseContext): Promise<SwitchView> {
+  return readSwitch(ctx, "payouts_paused");
 }
 
 export type Sent =

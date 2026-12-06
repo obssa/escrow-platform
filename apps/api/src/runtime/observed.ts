@@ -138,12 +138,17 @@ export async function observe(pool: Pool, where: { readonly mode: string; readon
         { name: "escrow_webhook_deliveries_oldest_seconds", help: "Age of the oldest webhook delivery not yet delivered or given up.", value: pending.oldest },
       );
 
-      const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'payouts_paused'");
-      samples.push({
-        name: "escrow_payouts_paused",
-        help: "1 while payouts and refunds are paused, by a person or by the books' check.",
-        value: (paused.rows[0] as { is_on: boolean }).is_on ? 1 : 0,
-      });
+      const switches = await tx.query("SELECT name, is_on FROM app.switches WHERE name IN ('payouts_paused', 'funding_paused')");
+      const on = new Map((switches.rows as { name: string; is_on: boolean }[]).map((row) => [row.name, row.is_on]));
+      samples.push(
+        {
+          name: "escrow_payouts_paused",
+          help: "1 while payouts and refunds are paused, by a person or by the books' check.",
+          value: on.get("payouts_paused") === true ? 1 : 0,
+        },
+        // A pause answers 409, not a server error, so the error-rate alert never sees it (review of #181).
+        { name: "escrow_funding_paused", help: "1 while new payments are paused by a person.", value: on.get("funding_paused") === true ? 1 : 0 },
+      );
       return ok(undefined);
     },
     1,
