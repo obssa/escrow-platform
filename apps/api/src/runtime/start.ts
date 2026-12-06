@@ -40,6 +40,15 @@ export interface Reporter {
   error(where: string, error: unknown): void;
 }
 
+/** What the provider's circuit breaker opening or closing changes: the measurement its alert reads, and a log line. */
+export function watchProvider(metrics: Metrics, report: Pick<Reporter, "info">): (open: boolean) => void {
+  metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, 0);
+  return (open) => {
+    metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, open ? 1 : 0);
+    report.info(open ? "provider_unavailable" : "provider_answering");
+  };
+}
+
 export interface Running {
   /** Where the server is listening, for example "http://127.0.0.1:8080". */
   readonly url: string;
@@ -104,7 +113,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   // The measurements, and their own port when one is set (docs/02, section 11). A port that cannot be had stops the start.
   const now = (): number => Date.now();
   const metrics = new Metrics();
-  metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, 0);
+  const providerChanged = watchProvider(metrics, report);
   const scraping = scrape(metrics, pool, config.mode, now, report);
   let metricsServer: MetricsServer | null = null;
   if (config.metrics !== null)
@@ -132,14 +141,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     now,
     parties: sandbox.parties,
     // Behind a circuit breaker: in an outage, calls answer "unavailable" at once instead of each waiting out its limit.
-    provider: guarded(sandbox.provider, {
-      ...BREAKER_DEFAULTS,
-      now,
-      onChange: (open) => {
-        metrics.set(PROVIDER_DOWN, PROVIDER_DOWN_HELP, {}, open ? 1 : 0);
-        report.info(open ? "provider_unavailable" : "provider_answering");
-      },
-    }),
+    // Its wait is timed by a clock that never goes back, whatever is done to the wall clock (review of #175).
+    provider: guarded(sandbox.provider, { ...BREAKER_DEFAULTS, now: () => performance.now(), onChange: providerChanged }),
     destinations: sandbox.destinations,
     sms: sandbox.sms,
     secrets: {

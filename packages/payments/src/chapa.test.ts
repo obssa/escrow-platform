@@ -89,7 +89,9 @@ describe("collecting a payment", () => {
     ]);
     expect(await provider.createCollection(input)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
     expect(await provider.createCollection(input)).toEqual({ ok: false, error: { code: "REJECTED", reason: "CHAPA_401" } });
-    for (let i = 0; i < 3; i++) expect(await provider.createCollection(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    // A server error and no connection are no answer; an answer that cannot be used is unknown, but an answer (guarded.ts).
+    for (let i = 0; i < 2; i++) expect(await provider.createCollection(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE", noAnswer: true } });
+    expect(await provider.createCollection(input)).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
   });
 
   it("funds only on a verified success for our reference, in test mode, for the exact amount", async () => {
