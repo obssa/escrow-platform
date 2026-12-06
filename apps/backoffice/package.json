@@ -17,7 +17,7 @@
     "@simplewebauthn/browser": "catalog:",
     "@react-router/node": "catalog:",
     "@react-router/serve": "catalog:",
-    "isbot": "5.2.3",
+    "isbot": "5.2.4",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-router": "catalog:"

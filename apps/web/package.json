@@ -18,7 +18,7 @@
     "@react-router/node": "catalog:",
     "@react-router/serve": "catalog:",
     "@simplewebauthn/browser": "catalog:",
-    "isbot": "5.2.3",
+    "isbot": "5.2.4",
     "qrcode-generator": "2.0.4",
     "react": "catalog:",
     "react-dom": "catalog:",
