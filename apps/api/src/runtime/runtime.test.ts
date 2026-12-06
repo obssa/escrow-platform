@@ -210,6 +210,11 @@ describe("configuration", () => {
       "STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN",
     ]);
     expect(problems({ ...base, STAFF_CLIENT_SECRET: "x".repeat(32), API_CLIENT_SECRET: "w".repeat(32) })).toEqual([]);
+    // The measurements never on the API's port; port 0 (any free one) for both is fine.
+    expect(problems({ ...base, PORT: "9100", METRICS_PORT: "9100" })).toEqual([
+      "METRICS_PORT: must differ from PORT, so the measurements are never served where the API is",
+    ]);
+    expect(problems({ ...base, PORT: "0", METRICS_PORT: "0" })).toEqual([]);
     expect(problems({ DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: "short", PAYOUT_FINGERPRINT_SECRET: payout })).toEqual([
       "ACCOUNTS_SECRET: must be at least 32 characters",
     ]);

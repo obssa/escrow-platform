@@ -189,6 +189,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
   if (telegram === 3 && value.WORKER_INTERVAL_MS < 1_000) clash.push("WORKER_INTERVAL_MS: must be at least 1000 when the Telegram bot is set up");
   if (value.PAYMENT_PROVIDER === "chapa" && value.CHAPA_TEST_SECRET_KEY === undefined)
     clash.push("CHAPA_TEST_SECRET_KEY: needed when PAYMENT_PROVIDER is chapa");
+  if (value.METRICS_PORT !== undefined && value.METRICS_PORT !== 0 && value.METRICS_PORT === value.PORT)
+    clash.push("METRICS_PORT: must differ from PORT, so the measurements are never served where the API is");
   if (clash.length > 0) return err(clash);
   // Real money needs real sign-in and a real payment provider. Neither exists yet, so live mode cannot be started at all.
   if (value.MODE !== "test") return err(["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."]);
