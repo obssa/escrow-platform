@@ -49,7 +49,7 @@ export function databasePacer(pool: Pool): Pacer {
         );
         const ahead = new Map((read.rows as { key: string; ahead_ms: number }[]).map((row) => [row.key, row.ahead_ms]));
         for (const { pace, key } of wanted) {
-          const over = (ahead.get(key) ?? 0) - (pace.burst - 1) * pace.everyMs;
+          const over = Number(ahead.get(key)) - (pace.burst - 1) * pace.everyMs;
           if (over > 0) return ok({ allowed: false, pace: pace.name, waitSeconds: over / 1_000 });
         }
         for (const { pace, key } of wanted)

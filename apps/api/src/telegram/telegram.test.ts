@@ -354,6 +354,9 @@ describe("when Telegram is down, or a message cannot be read", () => {
     // Many workers asking for one chat at the same moment: one turn is given.
     const asked = await Promise.all(Array.from({ length: 8 }, () => pacer("test", "852")));
     expect(asked.filter((turn) => turn.allowed)).toHaveLength(1);
+    // An answer to a button press goes to no chat: only the pace of all chats, kept apart for each mode.
+    expect(await pacer("live", null)).toEqual({ allowed: true });
+    expect((await db.owner.query("SELECT key FROM app.telegram_pace WHERE key LIKE 'live:%'")).rows).toEqual([{ key: "live:all" }]);
 
     // All chats together: a burst of five, then one each 50 ms, so never more than 25 in a second.
     await db.owner.query("DELETE FROM app.telegram_pace");
