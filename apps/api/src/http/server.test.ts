@@ -521,14 +521,17 @@ describe("who may do what", () => {
     ]);
     // A view is never recorded without a reason, even by a write straight into the table.
     await expect(
-      db.app.query("INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at) VALUES ('test', 'staff_7', 'deal', $1, $1, now())", [dealId]),
+      db.app.query("INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at) VALUES ('test', 'staff_7', 'deal', $1, $2, now())", [
+        dealId,
+        dealId,
+      ]),
     ).rejects.toThrow(/staff_views_reason_given/);
     await expect(
       db.app.query(
-        "INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at, reason) VALUES ('test', 'staff_7', 'deal', $1, $1, now(), 'curious')",
-        [dealId],
+        "INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at, reason) VALUES ('test', 'staff_7', 'deal', $1, $2, now(), 'curious')",
+        [dealId, dealId],
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/staff_views_reason_check/);
     await expect(db.owner.query("UPDATE app.staff_views SET staff_id = 'someone_else' WHERE deal_id = $1", [dealId])).rejects.toThrow();
     await expect(db.owner.query("DELETE FROM app.staff_views WHERE deal_id = $1", [dealId])).rejects.toThrow();
     // Every staff read of a deal, a dispute or an agreement is one that records.
