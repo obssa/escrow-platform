@@ -18,10 +18,12 @@ import {
 import { type Entry, fundingConfirmed, post, type Queryable, unmatchedPayment } from "@escrow/ledger";
 import { confirmCollection, type Headers, type PaymentProvider, receiveCallback } from "@escrow/payments";
 import { transact } from "../platform/db.js";
+import type { Answer, IdempotencyError } from "../platform/idempotency.js";
 import { publish, storeCallback } from "../platform/queue.js";
 import { type Actor, asParty, type Context, loadDeal, type MoneyView, MS, recordEvent, TS, transactAs, UUID } from "./agreement-flow.js";
 import { queueReturn } from "./refund-flow.js";
 import { bounded, PROVIDER_CALL_MS } from "./sending.js";
+import { flipSwitch, readSwitch, type SwitchView } from "./switches.js";
 
 /**
  * Paying into a holding. See docs/02-architecture.md, section 7, and docs/03, sections 3 and 4.
@@ -32,6 +34,20 @@ import { bounded, PROVIDER_CALL_MS } from "./sending.js";
  *
  * The provider is never called inside a database transaction.
  */
+
+/** Pauses, or allows again, the opening of new payments, for a person through the API (docs/04, section 9). */
+export function switchFunding(
+  ctx: Context,
+  operatorId: string,
+  input: { readonly idempotencyKey: string; readonly paused: boolean },
+): Promise<Result<Answer<{ readonly paused: boolean }>, IdempotencyError>> {
+  return flipSwitch(ctx, "funding_paused", operatorId, input, "funding.pause");
+}
+
+/** The funding switch as staff see it. */
+export function fundingSwitch(ctx: Context): Promise<SwitchView> {
+  return readSwitch(ctx, "funding_paused");
+}
 
 export interface FundingContext extends Context {
   readonly provider: PaymentProvider;
@@ -44,6 +60,8 @@ export type FundingError =
   | { readonly code: "ONLY_THE_BUYER_PAYS" }
   | { readonly code: "WRONG_STATE"; readonly state: DealState }
   | { readonly code: "FUNDING_WINDOW_CLOSED" }
+  /** Staff paused new payments in an incident (docs/04, section 9). Nothing was taken; try again later. */
+  | { readonly code: "FUNDING_PAUSED" }
   /** The provider did not answer. Nothing is lost: asking again continues the same payment. */
   | { readonly code: "PROVIDER_UNAVAILABLE" }
   | { readonly code: "PROVIDER_REFUSED"; readonly reason: string };
@@ -123,7 +141,14 @@ export async function startPayment(ctx: FundingContext, actor: Actor, dealId: st
     if (holding === undefined) return err({ code: "WRONG_STATE", state: deal.state });
 
     const existing = await tx.query(`SELECT ${PAYMENT_COLUMNS} FROM app.payments WHERE holding_id = $1 AND state IN ('CREATED', 'PENDING')`, [holding.id]);
-    if (existing.rows.length > 0) return ok(existing.rows[0] as PaymentRow);
+    const open = existing.rows[0] as PaymentRow | undefined;
+    // One already open at the provider is the buyer's to pay, paused or not: the money may be on its way.
+    if (open?.state === "PENDING") return ok(open);
+    // Paused (docs/04, section 9): nothing new is opened at the provider. A start already past this point may still open
+    // its payment; money paid into any open payment is still confirmed and booked.
+    const paused = await tx.query("SELECT is_on FROM app.switches WHERE name = 'funding_paused'");
+    if ((paused.rows[0] as { is_on: boolean }).is_on) return err({ code: "FUNDING_PAUSED" });
+    if (open !== undefined) return ok(open);
 
     const created = await tx.query(
       `INSERT INTO app.payments (deal_id, holding_id, state, provider, amount, currency, expires_at, created_at, updated_at)

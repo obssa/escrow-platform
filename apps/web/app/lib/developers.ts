@@ -31,6 +31,8 @@ export type ApiKey = {
   readonly madeAt: number;
   readonly lastUsedAt: number | null;
   readonly revokedAt: number | null;
+  /** Why staff switched it off, when they did; null otherwise. */
+  readonly staffReason: "key_leaked" | "abuse" | "organisation_asked" | "other" | null;
 };
 
 export type Endpoint = {
@@ -41,7 +43,7 @@ export type Endpoint = {
   readonly madeAt: number;
   readonly secretRotatedAt: number | null;
   readonly disabledAt: number | null;
-  readonly disabledReason: "by_member" | "gone" | null;
+  readonly disabledReason: "by_member" | "gone" | "by_staff" | null;
 };
 
 export type Delivery = {

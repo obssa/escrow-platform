@@ -38,6 +38,8 @@ jobs:
         run: pnpm test
       - name: Colour contrast (WCAG 2.2 AA, both themes)
         run: pnpm check:contrast
+      - name: First JavaScript of every web page within 150 KB compressed
+        run: pnpm check:bundle
       - name: Audit exceptions within their dates
         run: pnpm check:audit-exceptions
       - name: Dependency audit
