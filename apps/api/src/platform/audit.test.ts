@@ -84,7 +84,7 @@ describe("the audit log", { timeout: 120_000 }, () => {
     }
     expect(await sealed()).toBe(1);
     expect(await verifyAudit(db.app)).toEqual([]);
-    expect(await checkAudit(db.app)).toEqual([]);
+    expect(await checkAudit(db.audit)).toEqual([]);
   });
 
   it("shows a record changed or deleted afterwards, even by the database's owner", async () => {
