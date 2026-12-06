@@ -6,7 +6,7 @@ import { linkTelegram, codeFor as makeCode, nextUpdate, pressed, said, sendRound
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer } from "../http/server.js";
 import { allMigrations } from "../platform/migrations.js";
-import { databaseLimiter, LIMITS, type RateLimiter } from "../platform/rate-limits.js";
+import { databasePacer } from "./pace.js";
 import { BOT_TEXT, forgetTelegram, handleUpdate, linkOf, makeLinkCode, sendTelegram, TELEGRAM_LIMITS, tell, unlink } from "./telegram.js";
 
 /** A person's Telegram (R5 step 2; docs/adr/0008-telegram.md), against a simulated Telegram. */
@@ -331,33 +331,60 @@ describe("when Telegram is down, or a message cannot be read", () => {
     expect(unread.rows).toEqual([{ n: 3 }]);
   });
 
-  it("keeps Telegram's limits across every worker: one a second to a chat, and the rest of a round waits when all have had their share", async () => {
-    // Two workers sharing the database's counts, at the same moment: the second may not write to the chat the first just did.
-    const shared = databaseLimiter(db.app);
-    await tell(db.owner, context().mode, "851", "One");
-    expect(await sendTelegram({ ...context(), limiter: shared })).toEqual({ sent: 1, later: 0 });
-    await tell(db.owner, context().mode, "851", "Two");
-    expect(await sendTelegram({ ...context(), limiter: shared })).toEqual({ sent: 0, later: 1 });
-    const waiting = await db.owner.query("SELECT last_error FROM app.outbox WHERE payload ->> 'chatId' = '851' AND done_at IS NULL");
-    expect(waiting.rows).toEqual([{ last_error: "TELEGRAM_ONE_A_SECOND" }]);
-    // Two seconds on, it goes.
-    clock.now += 2_000;
-    await ready();
-    expect(await sendTelegram({ ...context(), limiter: shared })).toEqual({ sent: 1, later: 0 });
+  it("keeps Telegram's limits across every worker, by the database's clock: one in any second to a chat, a burst then one each 50 ms in all", async () => {
+    const pacer = databasePacer(db.app);
+    const paced = () => sendTelegram({ ...context(), pacer });
+    const passed = (seconds: number) => db.owner.query("UPDATE app.telegram_pace SET next_at = next_at - make_interval(secs => $1)", [seconds]);
+    await db.owner.query("DELETE FROM app.telegram_pace");
 
-    // When this second's share of all messages is used up, nothing more is sent this round, and nothing is lost.
-    for (const chat of ["852", "853"]) await tell(db.owner, context().mode, chat, "Hello");
-    const full: RateLimiter = (limit) => Promise.resolve({ limit, allowed: limit !== LIMITS.telegramAll, available: 0, resetSeconds: 3 });
+    // Two workers, one after the other: the second may not write to the chat the first just did, and is told how long to wait.
+    await tell(db.owner, context().mode, "851", "One");
+    expect(await paced()).toEqual({ sent: 1, later: 0 });
+    await tell(db.owner, context().mode, "851", "Two");
+    expect(await paced()).toEqual({ sent: 0, later: 1 });
+    const waiting = await db.owner.query(
+      "SELECT last_error, available_at > now() AS waits, available_at <= now() + interval '1 second' AS within FROM app.outbox WHERE payload ->> 'chatId' = '851' AND done_at IS NULL",
+    );
+    expect(waiting.rows).toEqual([{ last_error: "TELEGRAM_ONE_A_SECOND", waits: true, within: true }]);
+    // A second on, it goes: one a second, not one in two.
+    await passed(1);
+    await ready();
+    expect(await paced()).toEqual({ sent: 1, later: 0 });
+
+    // Many workers asking for one chat at the same moment: one turn is given.
+    const asked = await Promise.all(Array.from({ length: 8 }, () => pacer("test", "852")));
+    expect(asked.filter((turn) => turn.allowed)).toHaveLength(1);
+
+    // All chats together: a burst of five, then one each 50 ms, so never more than 25 in a second.
+    await db.owner.query("DELETE FROM app.telegram_pace");
+    const began = performance.now();
+    const turns = [];
+    for (let n = 0; n < 30; n += 1) turns.push(await pacer("test", `86${n}`));
+    const tookMs = performance.now() - began;
+    const given = turns.filter((turn) => turn.allowed).length;
+    expect(given).toBeGreaterThanOrEqual(5);
+    expect(given).toBeLessThanOrEqual(5 + Math.ceil(tookMs / 50) + 1);
+
+    // When all chats' turns are used, nothing more is sent this round, nothing is lost, and no chat's own turn is spent.
+    await db.owner.query("DELETE FROM app.telegram_pace");
+    await db.owner.query("INSERT INTO app.telegram_pace (key, next_at) VALUES ('test:all', clock_timestamp() + interval '3 seconds')");
+    for (const chat of ["871", "872"]) await tell(db.owner, context().mode, chat, "Hello");
     bot.calls.length = 0;
-    expect(await sendTelegram({ ...context(), limiter: full })).toEqual({ sent: 0, later: 2 });
+    expect(await paced()).toEqual({ sent: 0, later: 2 });
     expect(bot.calls).toEqual([]);
     const held = await db.owner.query(
-      "SELECT last_error, failures, available_at > now() + interval '2 seconds' AS waits FROM app.outbox WHERE payload ->> 'chatId' IN ('852', '853') ORDER BY id",
+      "SELECT last_error, failures, available_at > now() + interval '2 seconds' AS waits FROM app.outbox WHERE payload ->> 'chatId' IN ('871', '872') ORDER BY id",
     );
     expect(held.rows).toEqual([
       { last_error: "TELEGRAM_WAITING", failures: 0, waits: true },
       { last_error: "TELEGRAM_WAITING", failures: 0, waits: true },
     ]);
+    const chatTurn = await db.owner.query("SELECT next_at <= clock_timestamp() AS free FROM app.telegram_pace WHERE key = 'test:chat:871'");
+    expect(chatTurn.rows).toEqual([{ free: true }]);
+
+    // Paces long past are forgotten with the rest.
+    await passed(7_200);
+    expect((await forgetTelegram(context())).paces).toBeGreaterThanOrEqual(3);
   });
 
   it("sends a button with a message when it has one", async () => {

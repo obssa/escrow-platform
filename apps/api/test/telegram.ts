@@ -1,25 +1,10 @@
 import { expect } from "vitest";
 import { sha256 } from "../src/accounts/account-flow.js";
-import type { RateLimiter } from "../src/platform/rate-limits.js";
 import { handleUpdate, makeLinkCode, sendTelegram, type TelegramContext } from "../src/telegram/telegram.js";
+import { everyTurn } from "./kit.js";
 
-/**
- * A limiter that starts with nothing counted, so each round of sending is one worker's with time enough since its last:
- * the tests of what is sent need not move the clock. The shared limits themselves are tested on their own.
- */
-export function freshLimiter(): RateLimiter {
-  const used = new Map<string, number>();
-  return (limit, partition) => {
-    const key = `${limit.name}:${partition}`;
-    const before = used.get(key) ?? 0;
-    const allowed = before < limit.quota;
-    if (allowed) used.set(key, before + 1);
-    return Promise.resolve({ limit, allowed, available: allowed ? limit.quota - before - 1 : 0, resetSeconds: limit.windowSeconds });
-  };
-}
-
-/** One round of sending, as one worker with time enough since its last round. */
-export const sendRound = (ctx: TelegramContext) => sendTelegram({ ...ctx, limiter: freshLimiter() });
+/** One round of sending, every message given its turn: the paces themselves are tried on their own. */
+export const sendRound = (ctx: TelegramContext) => sendTelegram({ ...ctx, pacer: everyTurn });
 
 /** Updates as Telegram sends them, for tests: a message in a chat, and a press of the bot's "Yes, link". */
 

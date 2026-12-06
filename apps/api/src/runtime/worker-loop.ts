@@ -107,8 +107,8 @@ export async function round(
         : undefined,
     ],
     // What the bot says (ADR 0008), after the steps that move money.
-    ["telegram", "telegram" in ctx ? () => sendTelegram(ctx as ReleaseContext & Pick<TelegramContext, "telegram" | "limiter">) : undefined],
-    ["telegram_forget", polling && "telegram" in ctx ? () => forgetTelegram(ctx as ReleaseContext & Pick<TelegramContext, "telegram" | "limiter">) : undefined],
+    ["telegram", "telegram" in ctx ? () => sendTelegram(ctx as ReleaseContext & Pick<TelegramContext, "telegram" | "pacer">) : undefined],
+    ["telegram_forget", polling && "telegram" in ctx ? () => forgetTelegram(ctx as ReleaseContext & Pick<TelegramContext, "telegram" | "pacer">) : undefined],
     // Last, after the steps that move money: a slow receiver never holds them up (review of #147).
     [
       "webhooks",
