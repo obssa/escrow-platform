@@ -1,0 +1,42 @@
+#!/bin/bash
+# Starts the three production images against a fresh database, as CI does after building them, and checks each answers:
+# the API is ready (it ran every migration as the owner), the web app serves its home page and the back office its
+# sign-in page. The settings are .env.example's local-only ones; nothing here is for a real deployment.
+#   bash infra/docker/smoke.sh   (after building escrow-api:ci, escrow-web:ci and escrow-backoffice:ci)
+set -euo pipefail
+NET=escrow-smoke
+DB="postgres://escrow_owner:local-owner@db:5432/escrow"
+cleanup() {
+  for c in api web backoffice; do echo "--- $c"; docker logs "smoke-$c" 2>&1 | tail -20 || true; done
+  docker rm -f smoke-db smoke-api smoke-web smoke-backoffice >/dev/null 2>&1 || true
+  docker network rm "$NET" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+wait_for() {
+  for attempt in $(seq 1 60); do curl -fsS -o /dev/null "$1" && return 0; sleep 2; done
+  echo "not answering: $1"; return 1
+}
+
+docker network create "$NET" >/dev/null
+docker run -d --name smoke-db --network "$NET" -e POSTGRES_USER=escrow_owner -e POSTGRES_PASSWORD=local-owner -e POSTGRES_DB=escrow \
+  -v "$PWD/infra/local/init.sql:/docker-entrypoint-initdb.d/init.sql:ro" postgres:18.7-alpine >/dev/null
+for attempt in $(seq 1 60); do docker exec smoke-db pg_isready -U escrow_owner -d escrow >/dev/null 2>&1 && break; sleep 1; done
+sleep 3 # the image restarts once after running init.sql
+
+docker run -d --name smoke-api --network "$NET" -p 127.0.0.1:18080:8080 --env-file .env.example \
+  -e HOST=0.0.0.0 -e PORT=8080 \
+  -e DATABASE_URL="postgres://escrow_api:local-app@db:5432/escrow" -e MIGRATION_DATABASE_URL="$DB" \
+  -e AUDIT_DATABASE_URL="postgres://escrow_check:local-check@db:5432/escrow" escrow-api:ci >/dev/null
+wait_for http://127.0.0.1:18080/readyz
+
+docker run -d --name smoke-web --network "$NET" -p 127.0.0.1:13000:3000 --env-file .env.example \
+  -e HOST=0.0.0.0 -e PORT=3000 -e API_URL=http://smoke-api:8080 -e PUBLIC_URL=http://localhost:13000 escrow-web:ci >/dev/null
+wait_for http://localhost:13000/
+
+docker run -d --name smoke-backoffice --network "$NET" -p 127.0.0.1:13100:3000 --env-file .env.example \
+  -e HOST=0.0.0.0 -e PORT=3000 -e API_URL=http://smoke-api:8080 -e PUBLIC_URL=http://localhost:13100 escrow-backoffice:ci >/dev/null
+wait_for http://localhost:13100/sign-in
+
+# Not as root, in any of them.
+for c in api web backoffice; do test "$(docker exec "smoke-$c" id -u)" != 0; done
+echo "All three images start and answer."

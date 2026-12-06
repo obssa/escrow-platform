@@ -1,0 +1,15 @@
+# What the production images never take from the repository (infra/docker).
+**/node_modules
+**/build
+**/coverage
+**/test-results
+**/playwright-report
+.git
+.github
+.env
+.env.*
+!.env.example
+*.log
+prototype
+tests
+docs

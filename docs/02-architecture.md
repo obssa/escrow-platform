@@ -357,7 +357,7 @@ flowchart TB
   p1 -. WAL archive .-> BK
 ```
 
-- Six virtual machines to start: three app servers, a database primary, a database standby, and one server for the read replica and supporting services. Everything runs in Docker. Infrastructure is described in OpenTofu so the setup can be rebuilt.
+- Six virtual machines to start: three app servers, a database primary, a database standby, and one server for the read replica and supporting services. Everything runs in Docker: the images are `infra/docker/api.Dockerfile` (API and worker) and `infra/docker/web.Dockerfile` (web app or back office). Each image is built from a pinned Node base and the lockfile's exact versions, and runs as a user that cannot change its own code. Settings come only from the environment. CI builds all three and starts them against a fresh database on every change (`infra/docker/smoke.sh`); nothing is pushed to a registry yet. Infrastructure is described in OpenTofu so the setup can be rebuilt.
 - **Database failover:** Patroni with a three-member etcd quorum on the app servers. Synchronous replication is on, so a confirmed write exists on two machines. If the standby fails, the primary continues alone and raises an alarm.
 - **Backups:** continuous WAL archiving and nightly base backups with pgBackRest to a second location; restore is tested every month.
 - **Deploys:** rolling, one app VM at a time, with health checks; migrations are backward compatible so old and new code can run together.
