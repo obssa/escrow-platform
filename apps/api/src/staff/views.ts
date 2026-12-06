@@ -17,7 +17,7 @@ export async function recordView(
 ): Promise<void> {
   await ctx.pool.query(
     `INSERT INTO app.staff_views (mode, staff_id, what, subject_id, deal_id, at)
-     SELECT $1, $2, $3, $4, CASE WHEN $3 = 'dispute' THEN (SELECT deal_id FROM app.disputes WHERE id = $4::uuid) ELSE $4::uuid END, ${TS(5)}`,
+     SELECT $1, $2, $3, $4::text, CASE WHEN $3 = 'dispute' THEN (SELECT deal_id FROM app.disputes WHERE id = $4::text::uuid) ELSE $4::text::uuid END, ${TS(5)}`,
     [ctx.mode, staffId, what, subjectId, ctx.now()],
   );
 }

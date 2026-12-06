@@ -22,6 +22,13 @@ CREATE INDEX staff_views_sealing ON app.staff_views (created_xid, id);
 
 GRANT SELECT, INSERT ON app.staff_views TO escrow_app;
 
+-- It names a deal, so it is kept apart like every table that does (ADR 0006, section 2). Staff work runs with no
+-- organisation set, and sees and writes every row.
+ALTER TABLE app.staff_views ENABLE ROW LEVEL SECURITY;
+CREATE POLICY through_its_deal ON app.staff_views
+  USING (app.tenant() IS NULL OR app.tenant() = '*' OR EXISTS (SELECT 1 FROM app.deals d WHERE d.id = staff_views.deal_id))
+  WITH CHECK (app.tenant() IS NULL OR app.tenant() = '*' OR EXISTS (SELECT 1 FROM app.deals d WHERE d.id = staff_views.deal_id));
+
 INSERT INTO audit.sources (name, position) VALUES ('app.staff_views', 10);
 -- Where sealing and the rolling check have got to in it: nowhere yet.
 INSERT INTO audit.marks (source) VALUES ('app.staff_views');
