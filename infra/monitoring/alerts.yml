@@ -28,6 +28,14 @@ groups:
         annotations:
           summary: Payouts and refunds have been paused for 15 minutes.
           runbook_url: https://github.com/obssa/escrow-platform/blob/main/docs/runbooks.md#payouts-paused
+      - alert: FundingPaused
+        expr: max without (instance) (escrow_funding_paused) == 1
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: New payments have been paused for 15 minutes.
+          runbook_url: https://github.com/obssa/escrow-platform/blob/main/docs/runbooks.md#funding-paused
       - alert: AuditLogProblem
         expr: 'increase(escrow_worker_step_failures_total{step="audit"}[15m]) > 0'
         labels:

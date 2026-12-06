@@ -10,6 +10,7 @@
     "test:coverage": "vitest run --coverage",
     "start": "tsx --env-file-if-exists=../../.env src/main.ts",
     "load-run": "tsx --env-file-if-exists=../../.env scripts/load-run.ts",
+    "load-check": "tsx --env-file-if-exists=../../.env scripts/load-check.ts",
     "staff:invite": "tsx --env-file-if-exists=../../.env scripts/staff-invite.ts",
     "drill:restore": "tsx scripts/restore-drill.ts",
     "chapa:probe": "tsx --env-file-if-exists=../../.env scripts/chapa-probe.ts",
@@ -22,6 +23,7 @@
     "@escrow/payments": "workspace:*",
     "fastify": "catalog:",
     "pg": "catalog:",
+    "tsx": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
@@ -31,7 +33,6 @@
     "@types/pg": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "fast-check": "catalog:",
-    "tsx": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

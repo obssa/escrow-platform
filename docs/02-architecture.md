@@ -247,6 +247,10 @@ The HTTP layer is `apps/api/src/http`. It uses Fastify directly, without NestJS;
 | `POST /v1/staff/payouts/{id}/approve`                | Staff with the role          | Approve a payout that is waiting for a person                                                  |
 | `GET /v1/staff/switches/payouts-paused`              | Staff with the role          | Whether payouts are paused, and who changed it last and when                                   |
 | `PUT /v1/staff/switches/payouts-paused`              | Staff with the role          | Pause or resume all payouts                                                                    |
+| `GET /v1/staff/switches/funding-paused`              | Staff with the role          | Whether new payments are paused, and who changed it last and when                              |
+| `PUT /v1/staff/switches/funding-paused`              | Staff with the role          | Pause or resume the opening of new payments; payments already open carry on                    |
+| `POST /v1/staff/orgs/{id}/keys/revoke-all`           | Staff with the role          | Revoke every API key of one organisation and the webhooks they added, with a reason            |
+| `POST /v1/staff/accounts/{id}/sessions/end-all`      | Staff with the role          | End every session of one person and forget their trusted devices, with a reason                |
 | `POST /v1/staff/payouts/{id}/requeue`                | Staff with the role          | Send a payout again after fixing what stopped it                                               |
 | `POST /v1/staff/refunds/{id}/requeue`                | Staff with the role          | Send a refund again after fixing what stopped it                                               |
 | `POST /v1/staff/payouts/{id}/lift-hold`              | Staff with the role          | Lift a hold once the provider no longer says an earlier attempt was made                       |
@@ -321,7 +325,7 @@ What it showed:
 | Recovery time after losing the primary site    | under 1 hour                                          |
 | First page load on a slow 3G phone             | under 3 s; initial JavaScript under 150 KB compressed |
 
-**Proof, not assumption:** nightly k6 load runs against the simulator; race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
+**Proof, not assumption:** the JavaScript budget on every change (`pnpm check:bundle` builds the web app and fails when the scripts any page needs before it works pass 150 KB compressed); nightly k6 load runs against the simulator (built, R6: `infra/load/k6/escrow.js` models people as estimated above, one request every 20 seconds and one in ten a write, with the targets above as its thresholds; `.github/workflows/load.yml` runs it every night at 300 people on one runner, then `load-check` waits for every released deal to be paid out and checks the books; `USERS=30000` is the R6 run, which needs production-like servers); race tests for double release, release versus dispute at the same instant, duplicate callbacks and concurrent funding; fault injection on payout steps.
 
 **Growth path beyond 30,000:** more API and worker replicas → more read replicas → separate worker pool per provider → reporting moved to its own database → only then consider splitting modules into services.
 
@@ -357,13 +361,13 @@ flowchart TB
   p1 -. WAL archive .-> BK
 ```
 
-- Six virtual machines to start: three app servers, a database primary, a database standby, and one server for the read replica and supporting services. Everything runs in Docker. Infrastructure is described in OpenTofu so the setup can be rebuilt.
+- Six virtual machines to start: three app servers, a database primary, a database standby, and one server for the read replica and supporting services. Everything runs in Docker: the images are `infra/docker/api.Dockerfile` (API and worker) and `infra/docker/web.Dockerfile` (web app or back office). Each image is built from a pinned Node base and the lockfile's exact versions, and runs as a user that cannot change its own code. Settings come only from the environment. CI builds all three and starts them against a fresh database on every change (`infra/docker/smoke.sh`); nothing is pushed to a registry yet. Infrastructure is described in OpenTofu so the setup can be rebuilt.
 - **Database failover:** Patroni with a three-member etcd quorum on the app servers. Synchronous replication is on, so a confirmed write exists on two machines. If the standby fails, the primary continues alone and raises an alarm.
 - **Backups:** continuous WAL archiving and nightly base backups with pgBackRest to a second location; restore is tested every month.
 - **Deploys:** rolling, one app VM at a time, with health checks; migrations are backward compatible so old and new code can run together.
 - **Environments:** local (Docker on Windows), staging (same layout, simulator and provider test keys), production.
 - **Hosting providers:** carrier-neutral data centres exist in Addis Ababa (Wingu Africa, Raxio, RedFox). **[Confirmed]** Whether production must be in Ethiopia from day one is **[Counsel]**; the design assumes yes.
-- **Single-site risk:** one data centre is one point of failure. The second-location backup covers data loss; a warm standby site is an R6 decision.
+- **Single-site risk:** one data centre is one point of failure. The second-location backup covers data loss; a standby site is an R6 decision, with the options and a recommendation in `docs/standby-site.md`.
 
 ## 11. Observability
 

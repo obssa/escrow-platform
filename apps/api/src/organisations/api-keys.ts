@@ -52,6 +52,8 @@ export type KeyView = {
   readonly madeAt: number;
   readonly lastUsedAt: number | null;
   readonly revokedAt: number | null;
+  /** Why staff switched it off, when they did (review of #182); null when a member revoked it, or it is on. */
+  readonly staffReason: KeysOffReason | null;
 };
 
 type KeyRow = {
@@ -63,9 +65,11 @@ type KeyRow = {
   made_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  staff_reason: KeysOffReason | null;
 };
 
-const KEY_COLUMNS = `id, name, last_four, scopes, made_by, ${MS("made_at")} AS made_at, ${MS("last_used_at")} AS last_used_at, ${MS("revoked_at")} AS revoked_at`;
+const KEY_COLUMNS = `id, name, last_four, scopes, made_by, ${MS("made_at")} AS made_at, ${MS("last_used_at")} AS last_used_at, ${MS("revoked_at")} AS revoked_at,
+  (SELECT e.reason FROM app.organisation_events e WHERE e.key_id = api_keys.id AND e.event = 'key_revoked' AND e.reason IS NOT NULL LIMIT 1) AS staff_reason`;
 
 const viewOf = (row: KeyRow): KeyView => ({
   id: row.id,
@@ -76,6 +80,7 @@ const viewOf = (row: KeyRow): KeyView => ({
   madeAt: Number(row.made_at),
   lastUsedAt: row.last_used_at === null ? null : Number(row.last_used_at),
   revokedAt: row.revoked_at === null ? null : Number(row.revoked_at),
+  staffReason: row.staff_reason,
 });
 
 async function keyEvent(tx: Queryable, ctx: OrgContext, organisationId: string, kind: "key_made" | "key_revoked", by: string, keyId: string) {
@@ -114,6 +119,7 @@ export async function makeKey(
         const by = await memberMay(tx, ctx, input.organisationId, member, "keys.manage", "shared");
         if (!by.ok) return by;
         if (!mayGiveScopes(by.value, scopes)) return err({ code: "FORBIDDEN" });
+        await holdKeys(tx, input.organisationId);
         const row = (
           await tx.query(
             `INSERT INTO app.api_keys (organisation_id, mode, name, key_hash, last_four, scopes, made_by, made_at)
@@ -186,6 +192,62 @@ export async function revokeKey(
         return ok(viewOf(row));
       },
     ),
+  );
+}
+
+/** Why staff switched off an organisation's keys. */
+export const KEYS_OFF_REASONS = ["key_leaked", "abuse", "organisation_asked", "other"] as const;
+export type KeysOffReason = (typeof KEYS_OFF_REASONS)[number];
+
+/**
+ * Making a key and switching all of them off take this lock first, so no key made at the same moment outlives the
+ * switching off.
+ */
+async function holdKeys(tx: Queryable, organisationId: string): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('api_keys:' || $1, 0))", [organisationId]);
+}
+
+/**
+ * Staff revoke every key of one organisation in this mode at once, in an incident (docs/04, section 9; docs/incidents.md:
+ * a key leaked, abuse). Protective, so never delayed by a second check. Each key revoked is recorded in the
+ * organisation's history as any revoking is, by `staff:` and the staff member's id, with the reason. The organisation's
+ * members can make new keys afterwards. Doing it again revokes any made since.
+ */
+export type KeysOff = { readonly organisationId: string; readonly revoked: readonly string[]; readonly endpointsOff: readonly string[] };
+
+export async function revokeAllKeys(
+  ctx: OrgContext,
+  staffId: string,
+  input: { readonly idempotencyKey: string; readonly organisationId: string; readonly reason: KeysOffReason },
+): Promise<Result<Answer<KeysOff>, OrgError>> {
+  if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
+  if (!UUID.test(input.organisationId)) return err({ code: "NOT_FOUND" });
+  const request = { organisationId: input.organisationId, reason: input.reason };
+  return transactFor(ctx.pool, input.organisationId, (tx) =>
+    idempotent(tx, { scope: `staff:${staffId} orgs.keys.revoke_all`, key: input.idempotencyKey, request }, async (): Promise<Result<KeysOff, OrgError>> => {
+      const found = await tx.query("SELECT 1 FROM app.organisations WHERE id = $1 AND mode = $2", [input.organisationId, ctx.mode]);
+      if (found.rows.length === 0) return err({ code: "NOT_FOUND" });
+      await holdKeys(tx, input.organisationId);
+      const by = `staff:${staffId}`;
+      const revoked = await tx.query(
+        `UPDATE app.api_keys SET revoked_by = $3, revoked_at = ${TS(4)} WHERE organisation_id = $1 AND mode = $2 AND revoked_at IS NULL RETURNING id`,
+        [input.organisationId, ctx.mode, by, ctx.now()],
+      );
+      const ids = (revoked.rows as { id: string }[]).map((row) => row.id).sort();
+      for (const keyId of ids)
+        await tx.query(
+          `INSERT INTO app.organisation_events (organisation_id, event, by_id, key_id, reason, at) VALUES ($1, 'key_revoked', $2, $3, $4, ${TS(5)})`,
+          [input.organisationId, by, keyId, input.reason, ctx.now()],
+        );
+      // An endpoint made with one of them could be the attacker's address: switched off too (review of #182).
+      const hooks = await tx.query(
+        `UPDATE app.webhook_endpoints SET disabled_by = $3, disabled_at = ${TS(4)}, disabled_reason = 'by_staff'
+            WHERE organisation_id = $1 AND api_key_id = ANY($2::uuid[]) AND disabled_at IS NULL RETURNING id`,
+        [input.organisationId, ids, by, ctx.now()],
+      );
+      const endpointsOff = (hooks.rows as { id: string }[]).map((row) => row.id).sort();
+      return ok({ organisationId: input.organisationId, revoked: ids, endpointsOff });
+    }),
   );
 }
 

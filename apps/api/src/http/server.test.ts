@@ -417,6 +417,107 @@ describe("who may do what", () => {
     expect([twice.status, twice.body.code, twice.body.state]).toEqual([409, "WRONG_PAYOUT_STATE", "APPROVED"]);
   });
 
+  it("pausing new payments refuses to open one, keeps one already open payable, and books money that arrives (docs/04, section 9)", async () => {
+    const pause = (staff: string, paused: unknown, k: string | null = key()) =>
+      call("PUT", "/v1/staff/switches/funding-paused", { staff, body: { paused }, ...(k === null ? {} : { key: k }) });
+    expect((await pause("staff_2:support", true)).status).toBe(403);
+    expect((await pause("staff_1:finance", "yes")).status).toBe(400);
+    expect((await pause("staff_1:finance", true, null)).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+
+    // A payment opened before the pause; one whose opening got no answer (left CREATED); a link to buy from.
+    const before = await agreedOverHttp();
+    const open = await call("POST", `/v1/deals/${before.dealId}/payments`, { user: before.buyer });
+    expect(open.status).toBe(200);
+    const unanswered = await agreedOverHttp();
+    sim.faults.outages = 1;
+    expect((await call("POST", `/v1/deals/${unanswered.dealId}/payments`, { user: unanswered.buyer })).body.code).toBe("PROVIDER_UNAVAILABLE");
+    const after = await agreedOverHttp();
+    const owner = kit.person();
+    const org = (await call("POST", "/v1/orgs", { user: owner, key: key(), body: { name: "Paused Trading PLC" } })).body.id as string;
+    kit.levels.set(org, "L2");
+    const { delivery: _delivery, ...rest } = terms();
+    const link = await call("POST", `/v1/orgs/${org}/links`, {
+      user: owner,
+      key: key(),
+      body: { terms: { ...rest, delivery: { method: "shipped", hours: 48 } } },
+    });
+    const shown = await call("GET", `/v1/links/${link.body.code}`);
+    const buy = { version: 1, confirmed: [...KEY_POINTS], buyerPays: shown.body.quote.buyerPays };
+
+    try {
+      expect((await pause("staff_1:finance", true)).body).toEqual({ paused: true });
+      const seen = await call("GET", "/v1/staff/switches/funding-paused", { staff: "staff_4:compliance" });
+      expect([seen.status, seen.body.paused, seen.body.changedById]).toEqual([200, true, "staff_1"]);
+      expect((await call("GET", "/v1/staff/switches/funding-paused", { staff: "staff_6:dispute_handler" })).status).toBe(403);
+      // The payouts switch is its own.
+      expect((await call("GET", "/v1/staff/switches/payouts-paused", { staff: "staff_4:compliance" })).body.paused).toBe(false);
+
+      // No new payment is opened, and nothing reaches the provider: not a new one, nor one left unopened.
+      const refused = await call("POST", `/v1/deals/${after.dealId}/payments`, { user: after.buyer });
+      expect([refused.status, refused.body.code]).toEqual([409, "FUNDING_PAUSED"]);
+      expect((await db.app.query("SELECT count(*)::int AS n FROM app.payments WHERE deal_id = $1", [after.dealId])).rows).toEqual([{ n: 0 }]);
+      expect((await call("POST", `/v1/deals/${unanswered.dealId}/payments`, { user: unanswered.buyer })).body.code).toBe("FUNDING_PAUSED");
+      expect((await db.app.query("SELECT state FROM app.payments WHERE deal_id = $1", [unanswered.dealId])).rows).toEqual([{ state: "CREATED" }]);
+      // No deal is made from a link, since it could not be paid.
+      const bought = await call("POST", `/v1/links/${link.body.code}/deals`, { user: kit.person(), key: key(), body: buy });
+      expect([bought.status, bought.body.code]).toEqual([409, "FUNDING_PAUSED"]);
+      // The one already open is still the buyer's to pay, and money paid into it is booked.
+      const again = await call("POST", `/v1/deals/${before.dealId}/payments`, { user: before.buyer });
+      expect([again.status, again.body.paymentId, again.body.checkoutUrl]).toEqual([200, open.body.paymentId, open.body.checkoutUrl]);
+      sim.customerPays(open.body.paymentId);
+      await deliverCallbacks();
+      await processInbox(context(), pass);
+      expect((await db.app.query("SELECT state FROM app.holdings WHERE deal_id = $1", [before.dealId])).rows).toEqual([{ state: "FUNDED" }]);
+
+      // Allowed again (a second check of who it is, as for payouts), paying goes on; every change is kept.
+      expect((await pause("staff_3:administrator", false)).body).toEqual({ paused: false });
+      expect((await call("POST", `/v1/deals/${after.dealId}/payments`, { user: after.buyer })).status).toBe(200);
+      expect((await call("POST", `/v1/links/${link.body.code}/deals`, { user: kit.person(), key: key(), body: buy })).status).toBe(201);
+      const kept = await db.app.query("SELECT is_on, changed_by FROM app.switch_events WHERE name = 'funding_paused' ORDER BY at, id");
+      expect(kept.rows).toEqual([
+        { is_on: true, changed_by: "staff_1" },
+        { is_on: false, changed_by: "staff_3" },
+      ]);
+    } finally {
+      // Never left on for the tests after this one, whatever failed.
+      await db.owner.query("UPDATE app.switches SET is_on = false WHERE name = 'funding_paused'");
+    }
+  });
+
+  it("records each deal, dispute and agreement a staff member is shown, before showing it, in records only added (docs/04, section 9)", async () => {
+    const { dealId, buyer } = await agreedOverHttp();
+    const views = async () => (await db.app.query("SELECT staff_id, what, subject_id FROM app.staff_views WHERE deal_id = $1 ORDER BY at, id", [dealId])).rows;
+    expect(await views()).toEqual([]);
+    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_7:compliance" })).status).toBe(200);
+    expect((await call("GET", `/v1/staff/deals/${dealId}/agreement`, { staff: "staff_8:support" })).status).toBe(200);
+    // Refused or not found: nothing was shown, so nothing is recorded.
+    expect((await call("GET", `/v1/staff/deals/${dealId}`, { staff: "staff_9:identity_reviewer" })).status).toBe(403);
+    expect((await call("GET", `/v1/staff/disputes/${dealId}`, { staff: "staff_7:compliance" })).status).toBe(404);
+    // A dispute's case is found by its deal too (review of #184): it shows the deal's terms.
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    const opened = await call("POST", `/v1/deals/${dealId}/disputes`, {
+      user: buyer,
+      key: key(),
+      body: { reason: "NOT_DELIVERED", term: "delivery", statement: "Nothing came." },
+    });
+    const disputeId = opened.body.dispute.id as string;
+    expect((await call("GET", `/v1/staff/disputes/${disputeId}`, { staff: "staff_7:compliance" })).status).toBe(200);
+    expect(await views()).toEqual([
+      { staff_id: "staff_7", what: "deal", subject_id: dealId },
+      { staff_id: "staff_8", what: "agreement", subject_id: dealId },
+      { staff_id: "staff_7", what: "dispute", subject_id: disputeId },
+    ]);
+    await expect(db.owner.query("UPDATE app.staff_views SET staff_id = 'someone_else' WHERE deal_id = $1", [dealId])).rejects.toThrow();
+    await expect(db.owner.query("DELETE FROM app.staff_views WHERE deal_id = $1", [dealId])).rejects.toThrow();
+    // Every staff read of a deal, a dispute or an agreement is one that records.
+    for (const route of routes)
+      if (route.access === "staff" && route.method === "GET" && /\/v1\/staff\/(deals|disputes)\//.test(route.path))
+        expect(route.records, route.path).toBeDefined();
+  });
+
   it("only finance and administrators can requeue a payout or refund, with a reason from the list", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp();
     const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
@@ -739,6 +840,73 @@ describe("signing in over HTTP (docs/adr/0005-sign-in.md)", () => {
 
     expect((await call("POST", "/v1/auth/sign-out", { headers: bearer })).body).toEqual({ signedOut: true });
     expect((await call("GET", "/v1/auth/sessions", { headers: bearer })).status).toBe(401);
+  });
+});
+
+describe("staff ending a person's sessions in an account-takeover incident (docs/04, section 9)", () => {
+  it("signs them out everywhere and forgets their trusted devices, with who and why kept in their sealed history", async () => {
+    resetAddressLimits();
+    clock.now += 3 * 3_600_000;
+    const phone = "+251911606060";
+    const sent = await call("POST", "/v1/auth/codes", { body: { phone } });
+    const proven = await call("POST", `/v1/auth/codes/${sent.body.challengeId}/verify`, { body: { code: kit.sms.lastCodeTo(phone) } });
+    const signedIn = await call("POST", "/v1/auth/pin", { body: { proof: proven.body.proof, pin: "583920" } });
+    const second = await call("POST", "/v1/auth/device", { body: { device: signedIn.body.device, pin: "583920" } });
+    const bearers = [signedIn.body.session, second.body.session].map((session: string) => ({ authorization: `Bearer ${session}` }));
+    for (const headers of bearers) expect((await call("GET", "/v1/auth/sessions", { headers })).status).toBe(200);
+    const accountId = (await db.app.query("SELECT account_id FROM app.sessions WHERE ended_at IS NULL ORDER BY created_at DESC LIMIT 1")).rows[0]
+      .account_id as string;
+
+    // What someone who took the account over might have added: a passkey, a linked Telegram account and a link code not yet used.
+    const at = new Date(clock.now);
+    const { mode } = (await db.owner.query("SELECT mode FROM app.accounts WHERE id = $1", [accountId])).rows[0] as { mode: string };
+    await db.owner.query(
+      "INSERT INTO app.passkeys (account_id, credential_id, public_key, backed_up, created_at, last_used_at) VALUES ($1, 'aaaaBBBBccccDDDD0001', '\\x01', false, $2, $2)",
+      [accountId, at],
+    );
+    await db.owner.query("INSERT INTO app.telegram_links (person_id, mode, telegram_user_id, chat_id, linked_at) VALUES ($1, $2, 990001, 990001, $3)", [
+      accountId,
+      mode,
+      at,
+    ]);
+    await db.owner.query(
+      "INSERT INTO app.telegram_link_codes (code_hash, person_id, mode, made_at, expires_at) VALUES (repeat('ab', 32), $1, $2, $3::timestamptz, $3::timestamptz + interval '10 minutes')",
+      [accountId, mode, at],
+    );
+
+    const end = (staff: string, body: unknown, id = accountId, k = key()) => call("POST", `/v1/staff/accounts/${id}/sessions/end-all`, { staff, body, key: k });
+    expect((await end("staff_1:finance", { reason: "takeover_suspected" })).status).toBe(403);
+    expect((await end("staff_2:support", { reason: "because" })).status).toBe(400);
+    expect((await end("staff_2:support", { reason: "takeover_suspected" }, "01900000-0000-7000-8000-000000000000")).body.code).toBe("NOT_FOUND");
+
+    const once = key();
+    const done = await end("staff_2:support", { reason: "takeover_suspected" }, accountId, once);
+    expect([done.status, done.body]).toEqual([200, { accountId, sessionsEnded: 2, devicesForgotten: 1, passkeysRemoved: 1, telegramUnlinked: 1 }]);
+    // Nothing they added lets them back in (review of #183): a passkey signs in without an SMS code.
+    expect((await db.owner.query("SELECT removed_at IS NOT NULL AS gone FROM app.passkeys WHERE account_id = $1", [accountId])).rows).toEqual([{ gone: true }]);
+    expect((await db.owner.query("SELECT unlinked_by FROM app.telegram_links WHERE person_id = $1", [accountId])).rows).toEqual([{ unlinked_by: "by_staff" }]);
+    expect((await db.owner.query("SELECT used_at IS NOT NULL AS used FROM app.telegram_link_codes WHERE person_id = $1", [accountId])).rows).toEqual([
+      { used: true },
+    ]);
+    expect((await end("staff_2:support", { reason: "takeover_suspected" }, accountId, once)).body.sessionsEnded).toBe(2);
+    // Signed out everywhere, and the trusted device no longer signs in with the PIN alone.
+    for (const headers of bearers) expect((await call("GET", "/v1/auth/sessions", { headers })).status).toBe(401);
+    expect((await call("POST", "/v1/auth/device", { body: { device: signedIn.body.device, pin: "583920" } })).status).toBe(401);
+    const kept = await db.app.query("SELECT event, by_staff, reason FROM app.auth_events WHERE account_id = $1 AND event = 'ended_by_staff'", [accountId]);
+    expect(kept.rows).toEqual([{ event: "ended_by_staff", by_staff: "staff_2", reason: "takeover_suspected" }]);
+    // With the SMS code and the PIN, the person signs in again.
+    clock.now += 2 * 60_000;
+    const again = await call("POST", "/v1/auth/codes", { body: { phone } });
+    const reproven = await call("POST", `/v1/auth/codes/${again.body.challengeId}/verify`, { body: { code: kit.sms.lastCodeTo(phone) } });
+    expect((await call("POST", "/v1/auth/pin", { body: { proof: reproven.body.proof, pin: "583920" } })).status).toBe(200);
+    // A second time ends what was opened since.
+    expect((await end("staff_3:administrator", { reason: "person_asked" })).body).toEqual({
+      accountId,
+      sessionsEnded: 1,
+      devicesForgotten: 1,
+      passkeysRemoved: 0,
+      telegramUnlinked: 0,
+    });
   });
 });
 

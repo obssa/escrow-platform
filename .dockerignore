@@ -1,0 +1,17 @@
+# What the production images never take from the repository (infra/docker).
+**/node_modules
+**/build
+**/coverage
+**/test-results
+**/playwright-report
+.git
+.github
+**/.env
+**/.env.*
+!.env.example
+**/*.log
+# The prototype stays out, except its design tokens: both apps import prototype/styles/tokens.css.
+prototype/*
+!prototype/styles
+tests
+docs

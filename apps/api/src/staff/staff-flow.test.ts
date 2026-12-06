@@ -278,6 +278,9 @@ describe("staff confirm with their passkey before an action that moves money (se
       expect((await as("PUT", "/v1/staff/switches/payouts-paused", { paused: true })).statusCode).toBe(200);
       const on = await as("PUT", "/v1/staff/switches/payouts-paused", { paused: false });
       expect([on.statusCode, JSON.parse(on.body).code]).toEqual([403, "STAFF_STEP_UP_NEEDED"]);
+      // The same for new payments.
+      expect((await as("PUT", "/v1/staff/switches/funding-paused", { paused: true })).statusCode).toBe(200);
+      expect(JSON.parse((await as("PUT", "/v1/staff/switches/funding-paused", { paused: false })).body).code).toBe("STAFF_STEP_UP_NEEDED");
       expect(JSON.parse((await as("POST", "/v1/staff/payouts/00000000-0000-0000-0000-000000000000/approve")).body).code).toBe("STAFF_STEP_UP_NEEDED");
 
       // Confirmed with their own passkey: allowed, and the session remembers it for five minutes.
@@ -294,6 +297,7 @@ describe("staff confirm with their passkey before an action that moves money (se
         ),
       );
       expect((await as("PUT", "/v1/staff/switches/payouts-paused", { paused: false })).statusCode).toBe(200);
+      expect((await as("PUT", "/v1/staff/switches/funding-paused", { paused: false })).statusCode).toBe(200);
       expect(await events(staffId)).toContain("stepped_up");
       clock.now += STAFF_LIMITS.stepUpMinutes * MINUTE + 1;
       // The session is still open (used within the last half hour), but the confirmation has run out.
