@@ -26,7 +26,7 @@ import { cancelDeal } from "../deals/cancel-flow.js";
 import { appealDispute, decideAppealFinally, decideDispute } from "../deals/case-flow.js";
 import { openDispute } from "../deals/dispute-flow.js";
 import { answerOffer, makeOffer, withdrawOffer } from "../deals/dispute-offer-flow.js";
-import { receiveProviderCallback, startPayment } from "../deals/funding-flow.js";
+import { fundingSwitch, receiveProviderCallback, startPayment, switchFunding } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
 import { buyFromLink } from "../deals/link-deal-flow.js";
 import { liftRefundHold, requeueRefund, resolveRefundHoldAsMade } from "../deals/refund-flow.js";
@@ -1397,6 +1397,26 @@ export const routes: readonly Route[] = [
     staffStepUp: (body) => !(body as z.infer<typeof pauseBody>).paused,
     handle: async ({ ctx, staff, body, idempotencyKey }) =>
       answer(await switchPayouts(ctx, staff.staffId, { idempotencyKey, paused: (body as z.infer<typeof pauseBody>).paused })),
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/switches/funding-paused",
+    summary: "Whether new payments are stopped from being opened, and who last changed the switch and when.",
+    access: "staff",
+    permission: "payouts.read",
+    handle: async ({ ctx }) => ({ status: 200, body: await fundingSwitch(ctx) }),
+  },
+  {
+    method: "PUT",
+    path: "/v1/staff/switches/funding-paused",
+    summary: "Stop new payments from being opened at the provider, or allow them again. Payments already open carry on.",
+    access: "staff",
+    permission: "funding.pause",
+    idempotent: true,
+    body: pauseBody,
+    staffStepUp: (body) => !(body as z.infer<typeof pauseBody>).paused,
+    handle: async ({ ctx, staff, body, idempotencyKey }) =>
+      answer(await switchFunding(ctx, staff.staffId, { idempotencyKey, paused: (body as z.infer<typeof pauseBody>).paused })),
   },
   {
     method: "POST",
