@@ -114,6 +114,7 @@ export async function makeKey(
         const by = await memberMay(tx, ctx, input.organisationId, member, "keys.manage", "shared");
         if (!by.ok) return by;
         if (!mayGiveScopes(by.value, scopes)) return err({ code: "FORBIDDEN" });
+        await holdKeys(tx, input.organisationId);
         const row = (
           await tx.query(
             `INSERT INTO app.api_keys (organisation_id, mode, name, key_hash, last_four, scopes, made_by, made_at)
@@ -184,6 +185,57 @@ export async function revokeKey(
         }
         const row = (await tx.query(`SELECT ${KEY_COLUMNS} FROM app.api_keys WHERE id = $1`, [input.keyId])).rows[0] as KeyRow;
         return ok(viewOf(row));
+      },
+    ),
+  );
+}
+
+/** Why staff switched off an organisation's keys. */
+export const KEYS_OFF_REASONS = ["key_leaked", "abuse", "organisation_asked", "other"] as const;
+export type KeysOffReason = (typeof KEYS_OFF_REASONS)[number];
+
+/**
+ * Making a key and switching all of them off take this lock first, so no key made at the same moment outlives the
+ * switching off.
+ */
+async function holdKeys(tx: Queryable, organisationId: string): Promise<void> {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('api_keys:' || $1, 0))", [organisationId]);
+}
+
+/**
+ * Staff revoke every key of one organisation in this mode at once, in an incident (docs/04, section 9; docs/incidents.md:
+ * a key leaked, abuse). Protective, so never delayed by a second check. Each key revoked is recorded in the
+ * organisation's history as any revoking is, by `staff:` and the staff member's id, with the reason. The organisation's
+ * members can make new keys afterwards. Doing it again revokes any made since.
+ */
+export async function revokeAllKeys(
+  ctx: OrgContext,
+  staffId: string,
+  input: { readonly idempotencyKey: string; readonly organisationId: string; readonly reason: KeysOffReason },
+): Promise<Result<Answer<{ readonly organisationId: string; readonly revoked: readonly string[] }>, OrgError>> {
+  if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
+  if (!UUID.test(input.organisationId)) return err({ code: "NOT_FOUND" });
+  const request = { organisationId: input.organisationId, reason: input.reason };
+  return transactFor(ctx.pool, input.organisationId, (tx) =>
+    idempotent(
+      tx,
+      { scope: `staff:${staffId} orgs.keys.revoke_all`, key: input.idempotencyKey, request },
+      async (): Promise<Result<{ readonly organisationId: string; readonly revoked: readonly string[] }, OrgError>> => {
+        const found = await tx.query("SELECT 1 FROM app.organisations WHERE id = $1 AND mode = $2", [input.organisationId, ctx.mode]);
+        if (found.rows.length === 0) return err({ code: "NOT_FOUND" });
+        await holdKeys(tx, input.organisationId);
+        const by = `staff:${staffId}`;
+        const revoked = await tx.query(
+          `UPDATE app.api_keys SET revoked_by = $3, revoked_at = ${TS(4)} WHERE organisation_id = $1 AND mode = $2 AND revoked_at IS NULL RETURNING id`,
+          [input.organisationId, ctx.mode, by, ctx.now()],
+        );
+        const ids = (revoked.rows as { id: string }[]).map((row) => row.id).sort();
+        for (const keyId of ids)
+          await tx.query(
+            `INSERT INTO app.organisation_events (organisation_id, event, by_id, key_id, reason, at) VALUES ($1, 'key_revoked', $2, $3, $4, ${TS(5)})`,
+            [input.organisationId, by, keyId, input.reason, ctx.now()],
+          );
+        return ok({ organisationId: input.organisationId, revoked: ids });
       },
     ),
   );

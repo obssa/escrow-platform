@@ -121,6 +121,40 @@ describe("an API key over HTTP", () => {
     expect((await call("GET", `/v1/orgs/${shop.id}/deals`, withKey(theirs.presented))).status).toBe(401);
   });
 
+  it("is switched off with every other key of its organisation by staff in an incident, with a reason, and only there", async () => {
+    const shop = await business("Leaky Shop PLC");
+    const other = await business("Bystander PLC");
+    const first = await keyFor(shop, ["deals.read"]);
+    const second = await keyFor(shop, ["links.read"]);
+    const theirs = await keyFor(other, ["deals.read"]);
+    const off = (staff: string, body: unknown, org = shop.id, k = key()) =>
+      call("POST", `/v1/staff/orgs/${org}/keys/revoke-all`, { "x-test-staff": staff, "idempotency-key": k }, body);
+
+    expect((await off("staff_1:finance", { reason: "key_leaked" })).status).toBe(403);
+    expect((await off("staff_2:compliance", { reason: "because" })).status).toBe(400);
+    expect((await off("staff_2:compliance", { reason: "key_leaked" }, "00000000-0000-7000-8000-000000000000")).body.code).toBe("NOT_FOUND");
+    expect((await off("staff_2:compliance", { reason: "key_leaked" }, "not-an-id")).body.code).toBe("NOT_FOUND");
+
+    const once = key();
+    const done = await off("staff_2:compliance", { reason: "key_leaked" }, shop.id, once);
+    expect([done.status, done.body]).toEqual([200, { organisationId: shop.id, revoked: [first.id, second.id].sort() }]);
+    // Asked again with the same key: the same answer, recorded once.
+    expect((await off("staff_2:compliance", { reason: "key_leaked" }, shop.id, once)).body.revoked).toHaveLength(2);
+    for (const gone of [first, second]) expect((await call("GET", `/v1/orgs/${shop.id}/deals`, withKey(gone.presented))).status).toBe(401);
+    // Another organisation's key is untouched.
+    expect((await call("GET", `/v1/orgs/${other.id}/deals`, withKey(theirs.presented))).status).toBe(200);
+    // The organisation's history says who and why; its members see the keys as revoked by staff.
+    const told = await db.owner.query(
+      "SELECT by_id, key_id::text, reason FROM app.organisation_events WHERE organisation_id = $1 AND event = 'key_revoked' ORDER BY key_id",
+      [shop.id],
+    );
+    expect(told.rows).toEqual([first.id, second.id].sort().map((id) => ({ by_id: "staff:staff_2", key_id: id, reason: "key_leaked" })));
+    // The members can make a new key; switching off again takes only what is left.
+    const fresh = await keyFor(shop, ["deals.read"]);
+    expect((await off("staff_3:administrator", { reason: "abuse" })).body.revoked).toEqual([fresh.id]);
+    expect((await off("staff_3:administrator", { reason: "abuse" })).body.revoked).toEqual([]);
+  });
+
   it("never reaches its maker's own deals, only the organisation's (review of #141)", async () => {
     const shop = await business("Own Deals PLC");
     const reader = await keyFor(shop, ["deals.read", "deals.write"]);
