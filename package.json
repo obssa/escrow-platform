@@ -12,6 +12,7 @@
     "format": "biome check --write .",
     "check:contrast": "node scripts/contrast.mjs",
     "check:audit-exceptions": "node scripts/audit-exceptions.mjs",
+    "check:bundle": "pnpm --filter @escrow/web build && node scripts/bundle-budget.mjs apps/web/build/client",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test:coverage",
     "serve:prototype": "node scripts/serve.mjs prototype 4173",

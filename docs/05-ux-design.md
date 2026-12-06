@@ -106,7 +106,7 @@ How they follow the principles above:
 - Every action is a real form with its own idempotency key, so a tap counts before scripts load, with JavaScript off, and when sent twice (principle 9). A browser test agrees a deal with JavaScript turned off.
 - Confirming and accepting carry the version of the terms on screen. If the other side changed the terms in the meantime, the person is told and shown the new version.
 - Every date is shown in both calendars, in Addis Ababa time.
-- Measured on the first build: about 121 KB of compressed script on the first page, inside the 150 KB budget.
+- The 150 KB budget for a page's first scripts is checked on every change (`pnpm check:bundle`, in CI). On 6 Dec 2026 the heaviest page, a deal, needs 147.4 KB; about 28 KB of every page is the words in both languages, of which a page needs one.
 
 The back office (`apps/backoffice`, a separate server for staff, reached only through a private network in live mode) has these screens:
 
