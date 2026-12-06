@@ -140,3 +140,12 @@ test("a passkey is added after the PIN, and then signs in alone, with no code an
   await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   await expect(page.getByText(`Signed in as ${label}`)).toBeVisible();
 });
+
+test("the account page offers to link Telegram, and says plainly when this service has no bot yet", async ({ browser }) => {
+  const page = await signUp(browser, newNumber());
+  await page.getByRole("link", { name: "Your account" }).click();
+  const card = page.getByRole("region", { name: "Telegram" });
+  await expect(card.getByText("Your Telegram is not linked.")).toBeVisible();
+  await card.getByRole("button", { name: "Link Telegram" }).click();
+  await expect(page.getByRole("alert")).toHaveText("Telegram is not set up on this service yet.");
+});

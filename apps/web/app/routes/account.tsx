@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { browserSupportsWebAuthn, type PublicKeyCredentialCreationOptionsJSON, startRegistration } from "@simplewebauthn/browser";
 import { useEffect, useState } from "react";
 import { Form, type MetaArgs, useActionData, useFetcher, useLoaderData } from "react-router";
@@ -11,7 +12,7 @@ import { requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session
 /**
  * The person's account (docs/adr/0005-sign-in.md): their passkeys. Adding one asks for the PIN first (step-up), then
  * the device makes the key with the fingerprint, face or screen lock; only its public part comes back. Removing one
- * asks for the PIN too.
+ * asks for the PIN too. And their Telegram (docs/adr/0008-telegram.md): a one-use link that opens the bot, and unlinking.
  */
 
 export function meta({ matches }: MetaArgs) {
@@ -20,16 +21,23 @@ export function meta({ matches }: MetaArgs) {
 
 type Passkey = { readonly id: string; readonly createdAt: number; readonly lastUsedAt: number; readonly backedUp: boolean };
 
+type TelegramLink = { readonly linked: boolean; readonly linkedAt: number | null };
+
 export async function loader({ request }: { request: Request }) {
   const caller = await requireUser(request);
-  if (caller.kind !== "account") return { real: false, passkeys: [] as Passkey[] };
+  const link = await api<TelegramLink>("GET", "/v1/telegram/link", { user: caller });
+  if (!link.ok) await throwIfSignedOut(request, link.problem);
+  // A fresh key for each form shown: sending the same form twice does it once.
+  const telegram = { ...(link.ok ? link.value : { linked: false, linkedAt: null }), key: randomUUID() };
+  if (caller.kind !== "account") return { real: false, passkeys: [] as Passkey[], telegram };
   const found = await api<{ readonly passkeys: readonly Passkey[] }>("GET", "/v1/auth/passkeys", { user: caller });
   if (!found.ok) await throwIfSignedOut(request, found.problem);
-  return { real: true, passkeys: found.ok ? [...found.value.passkeys] : [] };
+  return { real: true, passkeys: found.ok ? [...found.value.passkeys] : [], telegram };
 }
 
 type ActionResult =
   | { readonly error: string }
+  | { readonly telegramUrl: string; readonly expiresAt: number }
   | { readonly done: string }
   | { readonly challengeId: string; readonly options: PublicKeyCredentialCreationOptionsJSON };
 
@@ -38,13 +46,27 @@ export async function action({ request }: { request: Request }): Promise<ActionR
   const caller = await requireUser(request);
   const lang = langOf(request);
   const t = messagesFor(lang);
-  if (caller.kind !== "account") return { error: t.account.testOnly };
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
   const refused = async (problem: { readonly status: number; readonly code: string; readonly triesLeft?: number }) => {
     await throwIfSignedOut(request, problem);
     return { error: problem.code === "PIN_WRONG" ? t.signIn.pinWrong(problem.triesLeft ?? 0) : problemMessage(problem.code, lang) };
   };
+
+  // Telegram: for anyone signed in. It never moves money, so no PIN.
+  const idempotencyKey = String(form.get("idempotencyKey") ?? "");
+  if (intent === "telegram-link") {
+    const made = await api<{ readonly url: string | null; readonly expiresAt: number }>("POST", "/v1/telegram/link-code", { user: caller, idempotencyKey });
+    if (!made.ok) return refused(made.problem);
+    // Sent twice: the link was shown the first time only.
+    return made.value.url === null ? { error: t.account.telegram.askAgain } : { telegramUrl: made.value.url, expiresAt: made.value.expiresAt };
+  }
+  if (intent === "telegram-unlink") {
+    const gone = await api("POST", "/v1/telegram/unlink", { user: caller, idempotencyKey });
+    return gone.ok ? { done: t.account.telegram.unlinked } : refused(gone.problem);
+  }
+
+  if (caller.kind !== "account") return { error: t.account.testOnly };
 
   // Adding and removing change how the person signs in: the PIN first.
   if (intent === "options" || intent === "remove") {
@@ -135,16 +157,79 @@ function AddPasskey() {
   );
 }
 
+/** Telegram: linked since when, or a one-use link that opens the bot. */
+function Telegram({
+  telegram,
+  opened,
+}: {
+  readonly telegram: TelegramLink & { readonly key: string };
+  readonly opened: { readonly telegramUrl: string; readonly expiresAt: number } | null;
+}) {
+  const lang = useLang();
+  const t = useMessages();
+  return (
+    <section className="card" aria-labelledby="telegram-heading">
+      <h2 id="telegram-heading">{t.account.telegram.heading}</h2>
+      <p className="muted">{t.account.telegram.text}</p>
+      {telegram.linked && telegram.linkedAt !== null ? (
+        <>
+          <p data-telegram="linked">{t.account.telegram.linkedSince(whenText(telegram.linkedAt, lang))}</p>
+          <Form method="post" replace>
+            <input type="hidden" name="intent" value="telegram-unlink" />
+            <input type="hidden" name="idempotencyKey" value={telegram.key} />
+            <button type="submit" className="btn">
+              {t.account.telegram.unlink}
+            </button>
+          </Form>
+        </>
+      ) : opened !== null ? (
+        <>
+          <a className="btn btn-primary btn-block" href={opened.telegramUrl} target="_blank" rel="noopener noreferrer" data-telegram="open">
+            {t.account.telegram.open}
+          </a>
+          <p className="muted">{t.account.telegram.once(whenText(opened.expiresAt, lang))}</p>
+        </>
+      ) : (
+        <Form method="post" replace>
+          <p data-telegram="unlinked">{t.account.telegram.notLinked}</p>
+          <input type="hidden" name="intent" value="telegram-link" />
+          <input type="hidden" name="idempotencyKey" value={telegram.key} />
+          <button type="submit" className="btn btn-primary btn-block">
+            {t.account.telegram.link}
+          </button>
+        </Form>
+      )}
+    </section>
+  );
+}
+
 export default function Account() {
-  const { real, passkeys } = useLoaderData<typeof loader>();
+  const { real, passkeys, telegram } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const lang = useLang();
   const t = useMessages();
+  const opened = result !== undefined && "telegramUrl" in result ? result : null;
+  const banners = (
+    <>
+      {result !== undefined && "done" in result ? (
+        <div className="banner" role="status">
+          <span>{result.done}</span>
+        </div>
+      ) : null}
+      {result !== undefined && "error" in result ? (
+        <div className="banner danger" role="alert">
+          <span>{result.error}</span>
+        </div>
+      ) : null}
+    </>
+  );
   if (!real)
     return (
       <main>
         <h1>{t.account.title}</h1>
+        {banners}
         <p className="muted">{t.account.testOnly}</p>
+        <Telegram telegram={telegram} opened={opened} />
       </main>
     );
   return (
@@ -188,6 +273,7 @@ export default function Account() {
         <h2 id="add-heading">{t.account.addHeading}</h2>
         <AddPasskey />
       </section>
+      <Telegram telegram={telegram} opened={opened} />
     </main>
   );
 }
