@@ -3,6 +3,7 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { Escrow, EscrowError, ROUTES, verifyWebhook } from "@escrow/sdk";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type CheckedAnswers, checkAnswers, missingFrom } from "../../test/answers.js";
 import { createKit, START, terms } from "../../test/kit.js";
 import { deliverWebhooks } from "../organisations/webhook-delivery.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -17,6 +18,8 @@ import { buildServer, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
+/** Every success answer of a route the document describes, checked against it (R6 step 2). */
+let answers: CheckedAnswers;
 let base = "";
 const kit = createKit(() => db);
 const { context, person, hooks } = kit;
@@ -24,6 +27,7 @@ const { context, person, hooks } = kit;
 beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
   app = buildServer({ ctx: context(), auth: testAuthenticator() });
+  answers = checkAnswers(app);
   await app.listen({ port: 0, host: "127.0.0.1" });
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 });
@@ -90,6 +94,17 @@ describe("the SDK against the API", () => {
     const endpointId = (hook["endpoint"] as { id: string }).id;
     const deliveries = await shop.sdk.webhooks.deliveries(endpointId);
     expect(deliveries.deliveries.map((d) => d["state"])).toEqual(["delivered"]);
+    // Every other way a key reads and changes them, each answer checked against the document (R6 step 2).
+    const deliveryId = deliveries.deliveries[0]?.["id"] as string;
+    expect((await shop.sdk.webhooks.delivery(deliveryId))["delivery"]).toMatchObject({ id: deliveryId });
+    expect((await shop.sdk.webhooks.resend(deliveryId))["id"]).toBe(deliveryId);
+    expect((await shop.sdk.webhooks.list()).endpoints.map((each) => each["id"])).toEqual([endpointId]);
+    expect((await shop.sdk.webhooks.get(endpointId))["id"]).toBe(endpointId);
+    expect((await shop.sdk.webhooks.disable(endpointId))["id"]).toBe(endpointId);
+    const linkId = link["id"] as string;
+    expect((await shop.sdk.links.changeTerms(linkId, { ...rest, delivery: { method: "shipped", hours: 72 } } as never))["id"]).toBe(linkId);
+    expect((await shop.sdk.links.disable(linkId))["id"]).toBe(linkId);
+    expect(await shop.sdk.statements.get({ from: "2026-01-01", to: "2026-12-31" })).toBeTypeOf("object");
 
     const exported = await shop.sdk.statements.export({ kind: "deals", from: "2026-01-01", to: "2026-12-31" });
     expect(exported["kind"]).toBe("deals");
@@ -105,5 +120,12 @@ describe("the SDK against the API", () => {
     expect(notThere).toMatchObject({ status: 404, code: "NOT_FOUND" });
     const lacking = await other.sdk.links.list().catch((error: unknown) => error);
     expect(lacking).toMatchObject({ status: 403, code: "FORBIDDEN" });
+  });
+});
+
+describe("what the API answered here", () => {
+  it("is what its document says, field for field (R6 step 2)", () => {
+    expect(answers.wrong).toEqual([]);
+    expect(missingFrom(answers, "sdk.test.ts")).toEqual([]);
   });
 });

@@ -119,7 +119,7 @@ R6's gate: every target in `02-architecture.md` met under load, and the findings
 | #   | Step                                                                                            | Status             |
 | --- | ----------------------------------------------------------------------------------------------- | ------------------ |
 | 1   | Limits shared by every process, unknown keys limited per address, `RateLimit` headers: ADR 0009 | In review (#161)   |
-| 2   | Every answer's body described in the OpenAPI document and checked against it                    | Next               |
+| 2   | Every answer's body described in the OpenAPI document and checked against it                    | In review (#162)   |
 | 3   | Failure injection: the database, the provider and the worker failing mid-step                   | Next               |
 | 4   | Load test at 30,000 users                                                                       | Waits on the owner |
 | 5   | Penetration test                                                                                | Waits on the owner |

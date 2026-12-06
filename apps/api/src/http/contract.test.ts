@@ -1,11 +1,14 @@
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { CHECKED_BY } from "../../test/answers.js";
 import { createKit } from "../../test/kit.js";
 import { resetAddressLimits } from "../accounts/address-limits.js";
 import { allMigrations } from "../platform/migrations.js";
+import { ANSWERS } from "./answers.js";
 import { testAuthenticator } from "./auth.js";
-import { buildServer, openApi, type Route, routes } from "./server.js";
+import { buildServer, forDocument, openApi, type Route, routes } from "./server.js";
 
 /**
  * The R4 gate's contract (docs/adr/0007-developer-platform.md, section 7): what the API says of itself, in its OpenAPI
@@ -106,6 +109,27 @@ describe("the API's contract with an organisation's key", () => {
       const lacking = route.apiKey === "deals.read" ? hooks : reading;
       expectProblem(`${name} (without its scope)`, await call(route, lacking.org, `Bearer ${lacking.key}`), 403, "FORBIDDEN");
     }
+  });
+
+  it("describes what each route that takes a key answers on success, as a schema (R6 step 2)", () => {
+    for (const route of keyRoutes) {
+      const success = (operationOf(route) as { readonly responses?: Record<string, { readonly content?: Record<string, { readonly schema?: unknown }> }> })
+        ?.responses?.["2XX"];
+      expect([`${route.method} ${route.path}`, typeof success?.content?.["application/json"]?.schema]).toEqual([`${route.method} ${route.path}`, "object"]);
+    }
+  });
+
+  it("refers only to schemas it has, and every route's answer is checked against a real one in some test (review of #162)", () => {
+    const text = JSON.stringify(document);
+    expect(text).not.toContain("$defs");
+    const schemas = document.components.schemas as unknown as Record<string, unknown>;
+    for (const [, name] of text.matchAll(/"\$ref":"#\/components\/schemas\/([^"]+)"/g)) expect(schemas[name as string], name).toBeDefined();
+    // A schema repeated inside an answer other than a JSON value would need a component of its own: refused, not lost.
+    type Tree = { readonly children: readonly Tree[] };
+    const tree: z.ZodType<Tree> = z.lazy(() => z.object({ children: z.array(tree) }));
+    expect(() => forDocument(z.object({ tree }))).toThrow(/a component of its own/);
+    const checked = new Set(Object.values(CHECKED_BY).flat());
+    expect(Object.keys(ANSWERS).filter((route) => !checked.has(route as never))).toEqual([]);
   });
 
   it("lets a key with the scope reach each route: whatever it answers then, it is not a refusal of the key", async () => {

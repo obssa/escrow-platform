@@ -64,6 +64,7 @@ import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, sta
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
 import { miniAppDeal, miniAppDeals } from "../telegram/mini-app.js";
 import { fromTelegram, handleUpdate, linkOf, makeLinkCode, type TelegramContext, unlink } from "../telegram/telegram.js";
+import { ANSWERS } from "./answers.js";
 import { type Authenticator, allowed, type RequestHeaders, type Staff, type StaffPermission } from "./auth.js";
 import { problem, Refusal } from "./problem.js";
 import {
@@ -1834,7 +1835,7 @@ export function openApi(): Json {
       parameters,
       "x-access": route.access,
       responses: {
-        "2XX": { description: "Success" },
+        "2XX": successOf(route),
         default: {
           description: "A problem, as RFC 9457 problem details",
           content: { "application/problem+json": { schema: { $ref: "#/components/schemas/Problem" } } },
@@ -1862,7 +1863,7 @@ export function openApi(): Json {
     },
     paths,
     components: {
-      schemas: { Problem: PROBLEM_SCHEMA },
+      schemas: { Problem: PROBLEM_SCHEMA, Json: JSON_VALUE },
       securitySchemes: {
         session: { type: "http", scheme: "bearer", description: "A person's session, from signing in (ADR 0005)." },
         staffSession: { type: "http", scheme: "bearer", description: "A staff member's session, through the back office only." },
@@ -1875,6 +1876,56 @@ export function openApi(): Json {
       },
     },
   };
+}
+
+/** Any JSON value, as one shared schema: the terms of a deal or a link are a document of their own. */
+const JSON_VALUE: Json = {
+  description: "Any JSON value.",
+  anyOf: [
+    { type: "string" },
+    { type: "number" },
+    { type: "boolean" },
+    { type: "null" },
+    { type: "array", items: { $ref: "#/components/schemas/Json" } },
+    { type: "object", additionalProperties: { $ref: "#/components/schemas/Json" } },
+  ],
+};
+
+/** True for the piece Zod writes for a JSON value: one of six kinds of value, lists and objects of it again. */
+function isJsonPiece(piece: Readonly<Record<string, Json>>): boolean {
+  const anyOf = piece["anyOf"];
+  return Array.isArray(anyOf) && anyOf.length === 6;
+}
+
+/**
+ * An answer's schema for the document. A JSON value refers to the shared `Json` schema, never to a `$defs` of its own,
+ * which would not resolve inside the document (review of #162). Objects do not say `additionalProperties: false`: a
+ * field may be added to an answer, and clients ignore the fields they do not know (ADR 0007).
+ */
+export function forDocument(schema: z.ZodType): Json {
+  const { $schema: _dialect, $defs, ...body } = z.toJSONSchema(schema, { io: "output" }) as Record<string, Json>;
+  for (const piece of Object.values(($defs ?? {}) as Record<string, Readonly<Record<string, Json>>>))
+    if (!isJsonPiece(piece)) throw new Error("an answer repeats a schema other than a JSON value: give it a component of its own");
+  return opened(body);
+}
+
+/** A schema with every `$defs` reference pointed at the shared `Json`, and no object closed to more fields. */
+function opened(piece: Json): Json {
+  if (Array.isArray(piece)) return piece.map(opened);
+  if (typeof piece !== "object" || piece === null) return piece;
+  const out: Record<string, Json> = {};
+  for (const [name, inner] of Object.entries(piece)) {
+    if (name === "additionalProperties" && inner === false) continue;
+    out[name] = name === "$ref" && typeof inner === "string" && inner.startsWith("#/$defs/") ? "#/components/schemas/Json" : opened(inner);
+  }
+  return out;
+}
+
+/** A route's success: its body's schema where the document describes it (answers.ts; every route that takes a key). */
+function successOf(route: Route): Json {
+  const schema = (ANSWERS as Readonly<Record<string, z.ZodType>>)[`${route.method} ${route.path}`];
+  if (schema === undefined) return { description: "Success" };
+  return { description: "Success", content: { "application/json": { schema: forDocument(schema) } } };
 }
 
 /* ---- The server ---- */
