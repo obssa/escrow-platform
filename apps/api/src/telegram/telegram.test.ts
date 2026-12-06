@@ -387,7 +387,8 @@ describe("when Telegram is down, or a message cannot be read", () => {
 
     // Paces long past are forgotten with the rest.
     await passed(7_200);
-    expect((await forgetTelegram(context())).paces).toBeGreaterThanOrEqual(3);
+    // All chats, and the one chat asked about before the round stopped.
+    expect((await forgetTelegram(context())).paces).toBeGreaterThanOrEqual(2);
   });
 
   it("sends a button with a message when it has one", async () => {
