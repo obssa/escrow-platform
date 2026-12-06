@@ -80,6 +80,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   ALREADY_MEMBER: [409, "You are already a member of this organisation"],
   LAST_OWNER: [409, "An organisation always keeps at least one owner. Make someone else an owner first"],
   STAFF_STEP_UP_NEEDED: [403, "Confirm it is you with your passkey first"],
+  VIEW_REASON_NEEDED: [400, "Say why you are opening it first: give a reason from the list"],
   PROVIDER_HAS_NO_RECORD: [409, "The payment provider said the earlier attempt was made and now has no record of it. Reconcile it with the provider first"],
   ALREADY_ACCEPTED: [409, "You have already accepted this version of the terms"],
   POINTS_NOT_CONFIRMED: [409, "Every key point must be confirmed before the terms can be accepted"],

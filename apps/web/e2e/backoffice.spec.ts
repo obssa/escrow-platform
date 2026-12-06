@@ -137,7 +137,8 @@ test("a large payout waits for finance, who approves it from the deal page; othe
   const finance = await staffIn(browser, name("finance"), "finance");
   const item = await waitForItem(finance, "payout.approval_needed", dealId);
   await item.getByRole("link", { name: "Open the deal" }).click();
-  await expect(finance).toHaveURL(new RegExp(`/deals/${dealId}$`));
+  // Opened from the queue, the item is the reason given.
+  await expect(finance).toHaveURL(new RegExp(`/deals/${dealId}[?]reason=work_queue$`));
   const payouts = finance.getByRole("region", { name: "Payouts" });
   await expect(payouts.locator(".chip")).toHaveText("AWAITING_APPROVAL");
   // Finance has ledger rights: the entries are there.
@@ -154,15 +155,28 @@ test("a large payout waits for finance, who approves it from the deal page; othe
 
   // Support sees payouts but has no tools and no ledger; a dispute handler sees neither.
   const support = await staffIn(browser, name("support"), "support");
+  // Opened any other way, the deal asks why first and shows nothing until it is told (docs/04, section 9).
   await support.goto(`${BACKOFFICE_URL}${deal}`);
+  await expect(support.getByRole("region", { name: "Why are you opening it?" })).toBeVisible();
+  await expect(support.getByRole("region", { name: "Payouts" })).toHaveCount(0);
+  await expect(support.getByRole("alert")).toHaveCount(0);
+  // A reason not on the list is asked again, saying so.
+  await support.goto(`${BACKOFFICE_URL}${deal}?reason=curious`);
+  await expect(support.getByRole("alert")).toHaveText("Choose one reason from the list.");
+  await expect(support.getByRole("region", { name: "Payouts" })).toHaveCount(0);
+  await fitsScreen(support);
+  await shot(support, "bo-ask-why");
+  await support.getByRole("radio", { name: "The customer contacted us about it" }).check();
+  await support.getByRole("button", { name: "Open it" }).click();
+  await expect(support).toHaveURL(new RegExp(`/deals/${dealId}[?]reason=customer_contact$`));
   await expect(support.getByRole("region", { name: "Payouts" }).locator(".chip")).toHaveText("APPROVED");
   await expect(support.getByRole("region", { name: "Ledger" })).toContainText("Not shown for your role.");
   await expect(support.getByRole("button", { name: /Approve|Send it again|Lift|Book/ })).toHaveCount(0);
   const handler = await staffIn(browser, name("handler"), "dispute_handler");
-  await handler.goto(`${BACKOFFICE_URL}${deal}`);
+  await handler.goto(`${BACKOFFICE_URL}${deal}?reason=dispute`);
   await expect(handler.getByRole("region", { name: "Payouts and refunds" })).toContainText("Not shown for your role.");
   // A deal that does not exist is not found.
-  await handler.goto(`${BACKOFFICE_URL}/deals/${randomUUID()}`);
+  await handler.goto(`${BACKOFFICE_URL}/deals/${randomUUID()}?reason=incident`);
   await expect(handler.getByRole("heading", { name: "Not found" })).toBeVisible();
 });
 

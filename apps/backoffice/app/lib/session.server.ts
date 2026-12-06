@@ -114,7 +114,8 @@ export async function requireStaff(request: Request): Promise<StaffSession> {
     pages.set(staff, pageAddress(request.url));
     return staff;
   }
-  throw redirect(`/sign-in?back=${encodeURIComponent(new URL(request.url).pathname)}`);
+  // Back to the page as it was asked for, its query too (a deal's reason for opening it among them; review of #190).
+  throw redirect(`/sign-in?back=${encodeURIComponent(pageAddress(request.url))}`);
 }
 
 /** Test mode only: signs in by a chosen name and role, which the API's test header believes. */
