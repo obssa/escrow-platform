@@ -68,8 +68,13 @@ When a request met more than one limit, the one closest to refusing it is told.
 ## 4. Known, for later
 
 - The draft may change its field names before it is published; the SDK does not read them yet.
-- Telegram's limits (one message a second to a chat, about thirty a second in all; ADR 0008) are still kept by each
-  worker process. Several workers can exceed them; Telegram then answers 429 and the round waits, so nothing is lost.
-  They move to this limiter when more than one worker runs.
+- Telegram's limits (one message a second to a chat, about thirty a second in all; ADR 0008) were kept by each worker
+  process. Since #176 they are kept by every worker together, but not with these counts: a count per one-second window
+  lets twice the quota through across a window's edge, and with a quota of one holds a chat to one message in two
+  seconds. They are paced instead (`telegram/pace.ts`, `app.telegram_pace`): for each chat and for all chats, the
+  earliest time the next message may go, timed by the database's clock so workers on different hosts agree. A chat gets
+  at most one message in any 1000 ms; all chats a burst of 5, then one each 50 ms: at most 25 in any second. A message
+  takes its turn under both or neither, waits when refused, and is never counted as failing. Each worker still sends at
+  most 25 a round and one to a chat a round.
 - An address behind a shared NAT (a mobile carrier) shares its limits with everyone behind it, as before. The load
   test and the first weeks of live traffic decide whether the quotas need changing.

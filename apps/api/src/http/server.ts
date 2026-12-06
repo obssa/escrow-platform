@@ -125,7 +125,7 @@ type Access =
 export type ServerContext = ReleaseContext &
   AccountContext &
   Pick<WebhookContext, "webhooks"> &
-  Pick<TelegramContext, "telegram"> & { readonly limiter: RateLimiter };
+  Pick<TelegramContext, "telegram" | "pacer"> & { readonly limiter: RateLimiter };
 
 export interface Call {
   readonly ctx: ServerContext;

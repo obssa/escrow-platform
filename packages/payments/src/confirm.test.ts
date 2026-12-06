@@ -129,7 +129,7 @@ describe("believing a payment", () => {
   it("when the provider cannot be reached the answer is to try again, never a guess", async () => {
     sim.customerPays("pay_1");
     sim.faults.outages = 1;
-    expect(await confirmCollection(sim, expected)).toEqual({ outcome: "retry", error: { code: "UNAVAILABLE" } });
+    expect(await confirmCollection(sim, expected)).toEqual({ outcome: "retry", error: { code: "UNAVAILABLE", noAnswer: true } });
     expect((await confirmCollection(sim, expected)).outcome).toBe("funded");
     expect(await confirmCollection(sim, { reference: "unknown", amount: birr(1n) })).toEqual({ outcome: "retry", error: { code: "NOT_FOUND" } });
   });
@@ -204,6 +204,9 @@ describe("believing a payout or refund", () => {
   it("when the provider cannot be reached the answer is to try again", async () => {
     unwrap(await sim.createTransfer({ reference: "po_1", amount: birr(100n), destination: seller }));
     sim.faults.outages = 1;
-    expect(await confirmTransfer(sim, "transfer", { reference: "po_1", amount: birr(100n) })).toEqual({ outcome: "retry", error: { code: "UNAVAILABLE" } });
+    expect(await confirmTransfer(sim, "transfer", { reference: "po_1", amount: birr(100n) })).toEqual({
+      outcome: "retry",
+      error: { code: "UNAVAILABLE", noAnswer: true },
+    });
   });
 });

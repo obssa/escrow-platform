@@ -8,22 +8,22 @@ Rules that hold in every case:
 
 - Money is never moved by hand in the database. Corrections are new reversing entries, made by the tools that make them.
 - When unsure whether money may go out twice or to the wrong place, pause payouts first (back office: Payouts, the pause switch; or `PUT /v1/staff/switches/payouts-paused`), then look. Pausing is always safe: nothing is lost, payouts wait.
-- Logs hold no personal data. To see a person's deal, use the back office, which records who looked.
+- Logs hold no personal data. To see a person's deal, use the back office.
 - Write down what was found and done in the work queue item or in the incident record.
 
 ## Books check failed
 
-`escrow_books_check_ok` is 0. The worker's hourly check of the books (docs/03, section 2.3) found something wrong, or could not finish. When it finds something, it pauses payouts and refunds by itself.
+`escrow_books_check_ok` is 0. The worker's hourly check of the books (docs/03, section 2.3) found something wrong, or could not finish. When it finds money wrong (a negative balance, a changed entry, drift, a shortfall in coverage), it pauses payouts and refunds by itself. When it only could not check something (the provider's balance did not come, or the check itself failed), it says so and pauses nothing. While a person has let payouts go on despite a finding, each check says it again, and this alert fires again each hour.
 
 1. Read the service's log for `worker.books` lines: each names what was found (`negative:...`, `tampered:...`, `coverage ...`, `drift ...`) and never personal data.
 2. **Coverage below 100%** (the provider's balance does not cover what is owed to customers): compare the provider's dashboard with the books' total of customer money. Do not switch payouts back on until the difference is explained.
 3. **Tampered entries or drift**: treat as an incident. Keep payouts paused, take a copy of the database, and check the audit log (`docs/03`, section 9).
-4. **Could not finish** (the provider did not answer, or the database failed): see whether the next hourly check passes. Payouts stay paused until a person switches them on.
-5. Only a person switches payouts back on, after the cause is known. The decision is recorded.
+4. **Could not finish** (the provider did not answer, or the database failed): nothing was paused for it. See whether the next hourly check passes; if the provider is down, see [Provider unavailable](#provider-unavailable).
+5. Once paused, only a person switches payouts back on, after the cause is known. The decision is recorded.
 
 ## Books not checked
 
-No check of the books for two hours. The worker checks them once at start and then every hour. Usually the worker is stalled (see [Worker stalled](#worker-stalled)) or every worker was restarted often. Find the process whose `escrow_books_last_check_timestamp_seconds` is oldest and read its log.
+No check of the books for two hours. The worker checks them once at start and then every hour; the time reads as the start until the first check ends, so a first check that never ends fires this too. Usually the worker is stalled (see [Worker stalled](#worker-stalled)). Find the process whose `escrow_books_last_check_timestamp_seconds` is oldest and read its log.
 
 ## Payouts paused
 
@@ -35,23 +35,23 @@ The audit log's watch reported a problem: a record changed, a gap in the chain, 
 
 ## Transfer stuck
 
-A payout or refund was given to the provider more than a day ago and is not confirmed. The worker asks the provider about it every polling round.
+A payout or refund was given to the provider more than a day ago and is not confirmed (counted from when it was last sent, not from when it was made). The worker asks the provider about it every polling round.
 
 1. Find its deal in the back office and look up the transfer's reference in the provider's dashboard.
 2. If the provider paid it, the next poll confirms it; if the provider's answer is unclear, it goes to a person as `NEEDS_ATTENTION`.
-3. Never send it again by hand. A payout is sent again only through **Requeue**, after the provider has said it failed.
+3. Never send it again by hand. A payout is sent again only with **Send it again** on the deal's page, after the provider has said it failed.
 
 ## Transfer needs attention
 
-A payout or refund has waited an hour for a person (`NEEDS_ATTENTION`): the provider refused it, the destination is wrong, or its answer was unclear. The work queue item says why. Fix the cause with the seller or buyer, then use **Requeue** or **Resolve hold** on the deal's page in the back office. Each is recorded with who did it.
+A payout or refund has waited an hour for a person (`NEEDS_ATTENTION`): the provider refused it, the destination is wrong, or its answer was unclear. The work queue item says why. Fix the cause with the seller or buyer, then use **Send it again**, **Lift the hold** or **Book it as made** on the deal's page in the back office. Each is recorded with who did it.
 
 ## Work set aside
 
-The worker tried a message many times and gave up (`escrow_queue_set_aside` went up). The work queue shows it as `worker.set_aside` with the last error code. Fix the cause (a provider outage, a bad destination), then **Retry** it from the work queue.
+The worker tried a message many times and gave up, within the last hour (`escrow_queue_newest_set_aside_seconds`). The work queue shows it as `worker.set_aside` with the last error code. Fix the cause (a provider outage, a bad destination), then **Retry it** from the work queue.
 
 ## Provider unavailable
 
-The payment provider has not answered for ten minutes: after five calls in a row with no answer, each process stops calling it for 30 seconds, then tries one call (`provider_unavailable` and `provider_answering` in the log). Meanwhile payments cannot start, and payouts, refunds and checks of payments wait; nothing is booked as paid or failed, and each is asked again under its own reference once the provider answers.
+The payment provider has not answered for ten minutes: after five calls in a row with no answer, each process stops calling it for 30 seconds, then tries one call (`provider_unavailable` and `provider_answering` in the log). Only no answer counts: no connection, a cut-off, a server error or "too many requests". A refusal, an answer outside its transfer hours or one that cannot be read is an answer, and never opens it. Meanwhile payments cannot start, and payouts, refunds and checks of payments wait; nothing is booked as paid or failed, and each is asked again under its own reference once the provider answers.
 
 1. Check the provider's status page and tell the owner's contact there.
 2. If it lasts, tell customers in the app that payments and payouts are delayed (docs/02, section 12).
@@ -59,11 +59,11 @@ The payment provider has not answered for ten minutes: after five calls in a row
 
 ## Transfers backlog
 
-A payout or refund that is due has waited five minutes to be sent. Check, in order: is the worker running ([Worker stalled](#worker-stalled))? Are payouts paused (then this is expected)? Is the provider failing (`worker.outbox` errors in the log)? Each transfer has one reference, so a slow send never pays twice.
+A payout or refund that is due has waited five minutes for a worker to take it: the workers are not keeping up, or not taking work at all. A message the worker took and put off (payouts paused, a wait before paying, the provider not answering) is not due again until its wait ends, so it does not count here; a provider that does not answer shows as [Provider unavailable](#provider-unavailable). Check that the workers are running ([Worker stalled](#worker-stalled)) and how busy the database is. Each transfer has one reference, so a slow send never pays twice.
 
 ## Callbacks backlog
 
-A provider callback that is due has waited five minutes. Check the worker and the `worker.inbox` errors. Callbacks are only a hint: the worker also asks the provider about open payments every polling round, so money is still found, only later.
+A provider callback that is due has waited five minutes for a worker to take it. Check the workers and the `worker.inbox` errors. Callbacks are only a hint: the worker also asks the provider about open payments every polling round, so money is still found, only later.
 
 ## People work waiting
 
@@ -71,11 +71,11 @@ An item in the back office's work queue has waited more than a day. Open the wor
 
 ## Telegram backlog
 
-A Telegram message that is due has waited 15 minutes. Telegram may be refusing the bot's token (`TELEGRAM_TOKEN_REFUSED` in the log: check the token with the owner), limiting the bot (it waits and tries again by itself), or blocked in the country. Nothing about money depends on Telegram: the web app and its notices carry every step.
+A Telegram message has waited an hour to be sent. Telegram may be refusing the bot's token (`TELEGRAM_TOKEN_REFUSED` in the log: check the token with the owner), limiting the bot (it waits and tries again by itself), or blocked in the country. Nothing about money depends on Telegram: the web app and its notices carry every step.
 
 ## Webhooks backlog
 
-A webhook delivery that is due has waited an hour. Usually one business's receiver is down; deliveries are retried with growing waits and then marked failed, and the business can resend them from its developer screens. If many businesses are affected at once, check the worker and outbound network.
+A webhook delivery has been neither delivered nor given up for six hours. Usually one business's receiver is down; deliveries are retried with growing waits and then marked failed, and the business can resend them from its developer screens. If many businesses are affected at once, check the worker and outbound network.
 
 ## Service down
 
@@ -91,7 +91,7 @@ One of the worker's steps failed more than five times in 15 minutes. The log lin
 
 ## Database figures unreadable
 
-The service cannot read the figures it reports about queues and payouts (`escrow_observe_ok` is 0), so other alerts may be blind. The log says `metrics` with the error's kind. Usually the database is overloaded or unreachable; check it first.
+A process cannot read the figures it reports about queues and payouts in time (`escrow_observe_ok` is 0): it reads them on a connection of its own, each statement within 2 s and the whole within 3 s. Meanwhile it serves the last figures it read, so the money alerts see old figures. The log says `metrics` with the error's kind. Usually the database is overloaded or unreachable; check it first.
 
 ## Error rate
 

@@ -1,6 +1,10 @@
 import { expect } from "vitest";
 import { sha256 } from "../src/accounts/account-flow.js";
-import { handleUpdate, makeLinkCode, type TelegramContext } from "../src/telegram/telegram.js";
+import { handleUpdate, makeLinkCode, sendTelegram, type TelegramContext } from "../src/telegram/telegram.js";
+import { everyTurn } from "./kit.js";
+
+/** One round of sending, every message given its turn: the paces themselves are tried on their own. */
+export const sendRound = (ctx: TelegramContext) => sendTelegram({ ...ctx, pacer: everyTurn });
 
 /** Updates as Telegram sends them, for tests: a message in a chat, and a press of the bot's "Yes, link". */
 
