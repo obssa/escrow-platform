@@ -17,6 +17,7 @@ import { databaseLimiter } from "../platform/rate-limits.js";
 import { telegramClient } from "../platform/telegram-client.js";
 import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
+import { databasePacer } from "../telegram/pace.js";
 import type { Config } from "./config.js";
 import { checkLogins } from "./logins.js";
 import { type MetricsServer, scrape, serveMetrics } from "./metrics-server.js";
@@ -136,6 +137,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     pool,
     // Counted in the database, so every process of the service shares the limits (R6).
     limiter: databaseLimiter(pool),
+    // Telegram's limits, kept by every worker together by the database's clock (ADR 0009).
+    pacer: databasePacer(pool),
     ruleSets: [PLACEHOLDER_RULE_SET],
     mode: config.mode,
     now,
