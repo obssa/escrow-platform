@@ -61,7 +61,10 @@
 
 .topbar .bo-nav {
   display: flex;
-  gap: var(--space-4);
+  flex-wrap: wrap;
+  column-gap: var(--space-4);
+  row-gap: var(--space-1);
+  min-width: 0;
   font-size: var(--text-sm);
 }
 
