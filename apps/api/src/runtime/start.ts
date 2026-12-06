@@ -10,6 +10,7 @@ import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
 import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { LoggableError } from "../platform/loggable.js";
+import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
 import { databaseLimiter } from "../platform/rate-limits.js";
 import { telegramClient } from "../platform/telegram-client.js";
@@ -17,6 +18,7 @@ import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import type { Config } from "./config.js";
 import { checkLogins } from "./logins.js";
+import { type MetricsServer, scrape, serveMetrics } from "./metrics-server.js";
 import { chapaReport, chapaSandbox, createSandbox } from "./sandbox.js";
 import { runWorker } from "./worker-loop.js";
 
@@ -37,6 +39,8 @@ export interface Reporter {
 export interface Running {
   /** Where the server is listening, for example "http://127.0.0.1:8080". */
   readonly url: string;
+  /** The port the measurements are served on (METRICS_PORT), or null. */
+  readonly metricsPort: number | null;
   /** Stops taking requests, lets the round in progress finish, and closes the database connections. */
   stop(): Promise<void>;
 }
@@ -93,11 +97,24 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     await auditPool?.end();
     throw error;
   }
+  // The measurements, and their own port when one is set (docs/02, section 11). A port that cannot be had stops the start.
+  const now = (): number => Date.now();
+  const metrics = new Metrics();
+  const scraping = scrape(metrics, pool, config.mode, now, report);
+  let metricsServer: MetricsServer | null = null;
+  if (config.metrics !== null)
+    try {
+      metricsServer = await serveMetrics(config.metrics, scraping.render);
+    } catch (error) {
+      scraping.stop();
+      await pool.end();
+      await auditPool?.end();
+      throw error;
+    }
   if (auditPool === null) report.error("audit_check", new LoggableError("AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked"));
   // Worked out now, not on the first payout sent with the key held under its locks (review of #97).
   for (const key of [config.payoutFingerprintSecret, config.payoutFingerprintSecretPrevious]) if (key !== null) keyFingerprint(key, "payout");
 
-  const now = (): number => Date.now();
   const chapa = chapaSandbox(config, pool);
   const sandbox = createSandbox(now, chapa);
   if (chapa !== null) report.info("payment_provider", chapaReport(chapa));
@@ -141,6 +158,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
 
   const app = buildServer({
     ctx,
+    metrics,
     auth: either(testAuthenticator(), sessionAuthenticator(ctx)),
     testRoutes: sandbox.routes,
     onError: (error) => report.error("request", error),
@@ -158,13 +176,22 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     pollEveryRounds: 10,
     booksEveryMs: BOOKS_CHECK_MS,
     signal: stopping.signal,
-    onError: (step, error) => report.error(`worker.${step}`, error),
+    onError: (step, error) => {
+      metrics.count("escrow_worker_step_failures_total", "Failures in the worker's steps, by step.", { step });
+      report.error(`worker.${step}`, error);
+    },
+    onRound: () => metrics.set("escrow_worker_last_round_timestamp_seconds", "When the worker last finished a round.", {}, Date.now() / 1000),
+    onBooksChecked: (clean) => {
+      metrics.set("escrow_books_check_ok", "1 when the books' last check found nothing wrong.", {}, clean ? 1 : 0);
+      metrics.set("escrow_books_last_check_timestamp_seconds", "When the books were last checked.", {}, Date.now() / 1000);
+    },
     // The audit log's newest hash, into the service's own log: kept outside the database, it shows a rewritten chain.
     onSealed: (head) => report.info("audit_head", { hash: head.hash, seals: head.seals }),
     beforeRound: () => sandbox.pump(ctx),
     ...(auditPool === null ? {} : { auditChecker: auditPool }),
   });
   report.info("listening", { url, mode: config.mode });
+  if (metricsServer !== null) report.info("metrics", { port: metricsServer.port });
   // Say how many PINs and staff links were made with another accounts key, while a previous key is kept or whenever
   // there are any: the previous key may be dropped only at zero, and without it they no longer work (review of #99).
   // Only reports: the service is already running, and stays so, whichever fails.
@@ -189,8 +216,11 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
 
   return {
     url,
+    metricsPort: metricsServer?.port ?? null,
     stop: async () => {
       stopping.abort();
+      await metricsServer?.close();
+      scraping.stop();
       await app.close();
       await worker;
       await pool.end();
