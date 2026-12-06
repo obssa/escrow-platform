@@ -18,10 +18,15 @@ wait_for() {
 }
 
 docker network create "$NET" >/dev/null
-docker run -d --name smoke-db --network "$NET" -e POSTGRES_USER=escrow_owner -e POSTGRES_PASSWORD=local-owner -e POSTGRES_DB=escrow \
+docker run -d --name smoke-db --network "$NET" --network-alias db -e POSTGRES_USER=escrow_owner -e POSTGRES_PASSWORD=local-owner -e POSTGRES_DB=escrow \
   -v "$PWD/infra/local/init.sql:/docker-entrypoint-initdb.d/init.sql:ro" postgres:18.7-alpine >/dev/null
-for attempt in $(seq 1 60); do docker exec smoke-db pg_isready -U escrow_owner -d escrow >/dev/null 2>&1 && break; sleep 1; done
-sleep 3 # the image restarts once after running init.sql
+# Over TCP: the image's first server, which runs init.sql, listens only on its socket; the real one comes after.
+ready=0
+for attempt in $(seq 1 60); do
+  if docker exec smoke-db pg_isready -h 127.0.0.1 -U escrow_owner -d escrow >/dev/null 2>&1; then ready=1; break; fi
+  sleep 1
+done
+[ "$ready" = 1 ] || { echo "the database did not start"; exit 1; }
 
 docker run -d --name smoke-api --network "$NET" -p 127.0.0.1:18080:8080 --env-file .env.example \
   -e HOST=0.0.0.0 -e PORT=8080 \

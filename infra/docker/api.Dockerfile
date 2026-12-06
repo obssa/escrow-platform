@@ -2,6 +2,10 @@
 #   docker build -f infra/docker/api.Dockerfile -t escrow-api .
 # Settings come from the environment, as in .env.example; nothing secret is in the image. It runs the TypeScript source
 # through tsx, as the sandbox does, so what runs is what was tested.
+#
+# The service migrates at start when MIGRATION_DATABASE_URL is set. To migrate as a separate job instead (the owner's
+# login never given to the running service):
+#   docker run --rm -e MIGRATION_DATABASE_URL=... escrow-api node --import tsx scripts/migrate.ts
 
 # Node 24.22.3, pinned by digest (published 24 Nov 2026: older than the seven days the dependency rule asks for).
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS install
@@ -13,10 +17,14 @@ COPY . .
 RUN pnpm install --frozen-lockfile --prod --filter "@escrow/api..."
 
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080
+# Listening on every address inside the container; what is reachable is decided by the ports published. Set HOST in the
+# environment only to narrow it: .env.example's 127.0.0.1 would make the API unreachable from outside the container.
+# Measurements (METRICS_PORT, unset by default) likewise listen inside the container and must never be published to
+# the load balancer.
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 METRICS_HOST=0.0.0.0
 WORKDIR /app
 COPY --from=install /src/node_modules ./node_modules
-COPY --from=install /src/package.json /src/pnpm-workspace.yaml ./
+COPY --from=install /src/package.json /src/pnpm-workspace.yaml /src/tsconfig.base.json ./
 COPY --from=install /src/packages/domain ./packages/domain
 COPY --from=install /src/packages/ledger ./packages/ledger
 COPY --from=install /src/packages/payments ./packages/payments

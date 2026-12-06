@@ -6,10 +6,12 @@
 **/playwright-report
 .git
 .github
-.env
-.env.*
+**/.env
+**/.env.*
 !.env.example
-*.log
-prototype
+**/*.log
+# The prototype stays out, except its design tokens: both apps import prototype/styles/tokens.css.
+prototype/*
+!prototype/styles
 tests
 docs
