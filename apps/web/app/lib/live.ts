@@ -126,3 +126,19 @@ export function rereader(page: Page): { readonly refresh: () => void; readonly s
     },
   };
 }
+
+/** An action's answer, and the location it was given at. */
+export interface Kept<T> {
+  readonly key: string;
+  readonly data: T | undefined;
+}
+
+/**
+ * What the page's last action answered, kept until the page goes somewhere. React Router forgets it each time the
+ * page reads its data again, so a change heard on the stream would take away what that answer showed: the payment to
+ * make, or the handover code, shown only once (#191). A new location (a link followed or a form sent) takes the new
+ * answer, or none.
+ */
+export function keepAction<T>(kept: Kept<T> | null, key: string, data: T | undefined): Kept<T> {
+  return data !== undefined || kept === null || kept.key !== key ? { key, data } : kept;
+}

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { useEffect, useRef } from "react";
-import { data, Form, Link, type MetaArgs, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
+import { data, Form, Link, type MetaArgs, useActionData, useLoaderData, useLocation, useNavigation, useRevalidator } from "react-router";
 import { api } from "../lib/api.server.js";
 import { actingFor, type Membership, mayAct } from "../lib/business.js";
 import {
@@ -22,7 +22,7 @@ import {
 import { birr, bothCalendars, KEY_POINTS_TEXT, problemMessage, status } from "../lib/format.js";
 import { metaMessages, useLang, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
-import { liveUrl, rereader, watchDeal } from "../lib/live.js";
+import { type Kept, keepAction, liveUrl, rereader, watchDeal } from "../lib/live.js";
 import { labelOf, messagesFor } from "../lib/messages.js";
 import { requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
 
@@ -323,6 +323,14 @@ function useWaitForPayment(waiting: boolean) {
   }, [waiting, revalidator]);
 }
 
+/** The last action's answer, kept while the page reads the deal again (see `keepAction`). */
+function useKeptAction<T>(data: T | undefined): T | undefined {
+  const { key } = useLocation();
+  const kept = useRef<Kept<T> | null>(null);
+  kept.current = keepAction(kept.current, key, data);
+  return kept.current.data;
+}
+
 /** Reads the deal again whenever it changes, as told by its live stream, or every 15 seconds while there is none (ADR 0010). */
 function useLiveDeal(dealId: string, organisation: string | null) {
   const revalidator = useRevalidator();
@@ -358,7 +366,7 @@ function useLiveDeal(dealId: string, organisation: string | null) {
 
 export default function DealPage() {
   const { deal, keys, now, usesPin, actingAs, organisation } = useLoaderData<typeof loader>();
-  const result = useActionData<typeof action>();
+  const result = useKeptAction(useActionData<typeof action>());
   const navigation = useNavigation();
   const lang = useLang();
   const all = useMessages();

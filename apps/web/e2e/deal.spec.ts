@@ -177,6 +177,8 @@ test("terms that changed after the page was opened cannot be confirmed unseen", 
   const seller = await personIn(browser, sellerName);
   const deal = await proposeAsSeller(seller, buyerName);
   const buyer = await personIn(browser, buyerName);
+  // A page that has not heard of the change yet (its stream not open, or lost): the server still refuses.
+  await buyer.route("**/deals/*/live**", (route) => route.fulfill({ status: 204 }));
   await buyer.goto(deal);
 
   // Meanwhile the seller changes the price, straight through the API.
@@ -192,6 +194,27 @@ test("terms that changed after the page was opened cannot be confirmed unseen", 
   await expect(buyer.getByRole("alert")).toContainText("The terms changed since you opened this page");
   await expect(buyer.getByRole("heading", { name: "The terms, version 2" })).toBeVisible();
   await expect(buyer.locator("[data-point=price][data-done=false]")).toBeVisible();
+});
+
+test("terms changed by the other side show on the page without reloading it (ADR 0010)", async ({ browser, request }) => {
+  const buyerName = name("buyer");
+  const sellerName = name("seller");
+  const seller = await personIn(browser, sellerName);
+  const deal = await proposeAsSeller(seller, buyerName);
+  const buyer = await personIn(browser, buyerName);
+  await buyer.goto(deal);
+  await expect(buyer.getByRole("heading", { name: "The terms, version 1" })).toBeVisible();
+
+  const dealId = deal.split("/").pop() ?? "";
+  const current = await (await request.get(`${API_URL}/v1/deals/${dealId}`, { headers: { "x-test-user": sellerName } })).json();
+  const changed = await request.post(`${API_URL}/v1/deals/${dealId}/terms`, {
+    headers: { "x-test-user": sellerName, "idempotency-key": `live-${dealId}`, "content-type": "application/json" },
+    data: { terms: { ...current.terms.document, price: { amount: "10000000", currency: "ETB" } }, reason: "New price" },
+  });
+  expect(changed.status()).toBe(200);
+
+  // Well before the page's own check every 15 seconds.
+  await expect(buyer.getByRole("heading", { name: "The terms, version 2" })).toBeVisible({ timeout: 8_000 });
 });
 
 test("the terms form explains what is wrong", async ({ browser }) => {

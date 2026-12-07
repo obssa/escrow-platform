@@ -84,7 +84,9 @@ The web app passes the stream on from its own address (`/deals/{id}/live`): the 
 answer but a stream becomes 204, which tells the browser not to try again. The page then checks every 15 seconds by
 itself, and tries the stream again a minute later. On every `ready` it reads the deal once, for what changed while the
 stream was opening or lost. One read at a time: a change heard during a read is read after it. When the web server is
-told to stop, it ends the streams it passes on, so it does not wait out their lives. Without JavaScript nothing
+told to stop, it ends the streams it passes on, so it does not wait out their lives. Reading the deal again makes React Router
+forget what the page's last action answered; the page keeps it until it goes somewhere, so a change heard does not
+take away the payment to make, or the handover code, which is shown only once. Without JavaScript nothing
 changes: the page is as fresh as its last load.
 
 ## 4. Not done

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type LiveOptions, liveUrl, POLL_MS, REOPEN_MS, rereader, type Source, watchDeal } from "./live.js";
+import { keepAction, type LiveOptions, liveUrl, POLL_MS, REOPEN_MS, rereader, type Source, watchDeal } from "./live.js";
 
 /** A stand-in EventSource and clock: each test says what the server and the network do. */
 class FakeSource implements Source {
@@ -205,5 +205,21 @@ describe("reading the deal again", () => {
     // Nothing owed: nothing read.
     settle();
     expect(page.reads).toBe(3);
+  });
+});
+
+describe("keepAction", () => {
+  it("keeps an action's answer while the page reads again, and lets it go when the page goes somewhere", () => {
+    const first = keepAction<{ code: string }>(null, "a", undefined);
+    expect(first.data).toBeUndefined();
+    // A form sent: a new location, with its answer.
+    const answered = keepAction(first, "b", { code: "123456" });
+    expect(answered.data).toEqual({ code: "123456" });
+    // Read again on the same location: React Router has forgotten the answer, the page has not.
+    expect(keepAction(answered, "b", undefined)).toBe(answered);
+    // Another answer on the same location replaces it.
+    expect(keepAction(answered, "b", { code: "654321" }).data).toEqual({ code: "654321" });
+    // A link followed: a new location, no answer.
+    expect(keepAction(answered, "c", undefined).data).toBeUndefined();
   });
 });
