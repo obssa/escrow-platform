@@ -132,7 +132,7 @@ R6's gate: every target in `02-architecture.md` met under load, and the findings
 | 14  | Every deal, dispute and agreement a staff member is shown, recorded and sealed (docs/04)          | Done (#184)        |
 | 15  | Staff say why before a deal, a dispute or an agreement is shown; the reason is kept with the view | Done (#190)        |
 | 16  | Live deal status: the deal page hears of each change at once (ADR 0010, #191)                     | Done (#191)        |
-| 17  | Dashboards, deal lists and statements read from a replica while it is close behind (ADR 0011)     | In progress (#192) |
+| 17  | Dashboards, deal lists and statements read from a replica while it is close behind (ADR 0011)     | Done (#192)        |
 | 4   | Load test at 30,000 users: the k6 run and a nightly small run in CI ready (#185); the 30,000 run  | Waits on the owner |
 | 5   | Penetration test                                                                                  | Waits on the owner |
 
