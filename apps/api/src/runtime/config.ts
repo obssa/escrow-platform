@@ -183,6 +183,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     clash.push("STAFF_CLIENT_SECRET: must differ from API_CLIENT_SECRET, which the public web app holds");
   // A staff passkey must never be usable on the web app, nor a customer's on the back office (review of #74).
   if (value.STAFF_PASSKEY_ORIGIN === value.PASSKEY_ORIGIN) clash.push("STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN");
+  // The primary is no replica: it would only double the connections (review of #192).
+  if (value.READ_REPLICA_URL === value.DATABASE_URL) clash.push("READ_REPLICA_URL: must be a replica, not DATABASE_URL");
   // Each key is its own, so a rotation of one never touches another, a key kept from one purpose is never reused for
   // another, and a rotation that changes nothing is a mistake (review of #97).
   const keys = [

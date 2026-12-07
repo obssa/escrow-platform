@@ -32,7 +32,9 @@ ago is refused. A replica cannot take that lock with the primary: advisory locks
 are refused there **[Verify]** (PostgreSQL 18 manual, "Hot Standby", sections 26.4.1 and 26.4.3, read 7 Dec 2026). So
 `readFor` (`platform/replica.ts`) checks in a short transaction on the primary, then reads in one on the replica, for the
 same organisation (row-level security applies there as on the primary: `SET` and `set_config` are allowed on a standby,
-same source). A member removed between the two is answered once more, with what they could see a moment before.
+same source). A member removed between the two is answered once more, with what they could see a moment before. That
+moment is bounded: the read starts at once after the check, and a replica that hangs is not used (section 3); its reads
+stop after 30 seconds at most.
 
 With no replica, or one not in use, both run in one transaction on the primary, exactly as before.
 
@@ -45,25 +47,39 @@ reached. Asking the replica alone is not enough: one that lost its link to the p
 looks current. Measured this way, a replica that stopped receiving falls behind every remembered position within two
 seconds, and reads go back to the primary.
 
-- On a database that is not a replica (the tests, or `READ_REPLICA_URL` pointed at the primary), it answers its own
-  write position, so it is level: `pg_last_wal_replay_lsn()` is null there, and `pg_current_wal_lsn()` cannot be called
-  during recovery **[Verify]** (PostgreSQL 18 manual, "System Administration Functions", tables 9.97 and 9.98, read 7 Dec
-  2026). The query asks for the one the server can answer.
+- What a check found holds only while it leaves room under the limit: a replica found 0.5 seconds behind is used for at
+  most 1.5 seconds more without another check. A check that hangs therefore stops its use by itself, and fails after 2
+  seconds (review of #192). The checks use one connection of their own to each side, never the request pools, so a
+  busy primary is not counted as lag; the time is a clock that never goes back.
+- A database that is not in recovery is refused: an old primary after a failover, or a copy of something else, would
+  otherwise look level. (Whether it is a copy of the same cluster is not checked: `pg_control_system()` would tell, if
+  the application's login may call it, which is not yet verified.) In the tests a database that is not a replica may
+  stand in for one, answering its own write position: `pg_last_wal_replay_lsn()` is null there, and
+  `pg_current_wal_lsn()` cannot be called during recovery **[Verify]** (PostgreSQL 18 manual, "System Administration
+  Functions", tables 9.97 and 9.98, read 7 Dec 2026). The query asks for the one the server can answer.
 - The lag is known to within one check: a replica just behind counts as up to half a second behind.
-- A check that fails (the replica cannot be reached) stops its use until one succeeds; so does a read on it that fails.
-  That read is made again on the primary, so the person is answered. A query cancelled on the replica because it
-  conflicts with what it is replaying is one such failure **[Verify]** (same manual, section 26.4.2: such queries "will
-  be canceled").
+- A check that fails (the replica cannot be reached) stops its use until one succeeds. A read on it that fails is made
+  again on the primary, so the person is answered, and the replica rests: 30 seconds, twice as long each time it fails
+  again within ten minutes, up to ten minutes. So a replica whose reads keep failing is not tried twice for every
+  request. A query cancelled on the replica because it conflicts with what it is replaying is one such failure
+  **[Verify]** (same manual, section 26.4.2: such queries "will be canceled").
+- The log says `replica` once when it stops being used for a failure, and `replica_back` when it is used again; never
+  at every check.
 
 ## 4. Running it
 
-- `READ_REPLICA_URL`: the replica, with a login no stronger than `DATABASE_URL`'s, checked at start like the others. Its
-  pool has as many connections as the primary's. Unset, everything reads the primary.
-- `escrow_replica_in_use` (1 while reads go to it) and `escrow_replica_lag_seconds`. `ReplicaNotInUse` opens a ticket
+- `READ_REPLICA_URL`: the replica, with a login no stronger than `DATABASE_URL`'s, checked at start like the others,
+  and again before it is first used: one that could not be reached at start is not used until its login has been
+  checked (review of #192). Its pool has as many connections as the primary's, with a 2-second limit to connect and 30
+  seconds for a query, and TCP keep-alive (now on every pool). It may not be `DATABASE_URL`. Unset, everything reads
+  the primary.
+- `escrow_replica_in_use` (1 while reads go to it) and `escrow_replica_lag_seconds` (not a number while it cannot be
+  measured, so an old figure never looks current). `ReplicaNotInUse` opens a ticket
   after ten minutes on the primary: customers are still answered, by the primary, which does more work
   (docs/runbooks.md).
-- In the tests a pool whose transactions are all read-only stands in for the replica: any write on these routes fails
-  there, and the answers must equal the primary's.
+- In the tests a pool whose transactions are all read-only stands in for the replica, with its lag measured elsewhere,
+  so every query it sees is a route's read: the reads must reach it, none may fail there (a failed one would be made
+  again on the primary and said in the log), and the answers must equal the primary's.
 
 ## 5. Not done
 

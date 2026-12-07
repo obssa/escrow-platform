@@ -41,6 +41,16 @@ describe("configuration", () => {
     expect(same.ok ? [] : same.error).toEqual(["CHAPA_WEBHOOK_SECRET: must differ from PAYOUT_FINGERPRINT_SECRET"]);
   });
 
+  it("takes a read replica, never the primary as one (ADR 0011)", () => {
+    const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout };
+    const replica = "postgres://app:secret@10.0.0.2:5432/escrow";
+    const taken = readConfig({ ...base, READ_REPLICA_URL: replica });
+    expect(taken.ok && taken.value.readReplicaUrl).toBe(replica);
+    expect(readConfig(base).ok && "readReplicaUrl" in (readConfig(base) as { value: object }).value).toBe(false);
+    const same = readConfig({ ...base, READ_REPLICA_URL: url });
+    expect(same.ok ? [] : same.error).toEqual(["READ_REPLICA_URL: must be a replica, not DATABASE_URL"]);
+  });
+
   it("sets up the Telegram bot only with all three of its settings, and its webhook secret is like no other", () => {
     const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout };
     const token = ["12345678", "t".repeat(35)].join(":");
@@ -810,6 +820,49 @@ describe("the running service in test mode", () => {
     expect(errors.filter((line) => line.startsWith("audit_check"))).toEqual([
       "audit_check: LoggableError: AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked",
     ]);
+  });
+
+  it("does not read from a READ_REPLICA_URL that is not a replica, says so once, and measures it as unknown (ADR 0011)", async () => {
+    const config: Config = {
+      databaseUrl: db.appUri,
+      migrationDatabaseUrl: null,
+      auditDatabaseUrl: null,
+      readReplicaUrl: db.appUri,
+      host: "127.0.0.1",
+      port: 0,
+      metrics: { host: "127.0.0.1", port: 0 },
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 2,
+      handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: null,
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: null,
+      webhookSecretsKey: null,
+      webhookSecretsKeyPrevious: null,
+      telegram: null,
+      trustProxy: [],
+      apiClientSecret: null,
+      staffClientSecret: null,
+      passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
+    };
+    const errors: string[] = [];
+    const service = await start(config, { info: () => {}, error: (where, error) => void errors.push(`${where}: ${String(error)}`) });
+    try {
+      const deadline = Date.now() + 10_000;
+      while (!errors.some((line) => line.startsWith("replica")) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      // Checked twice a second, said once.
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+      expect(errors.filter((line) => line.startsWith("replica"))).toEqual(["replica: Error: READ_REPLICA_URL is not a replica: it is not in recovery"]);
+      const measured = await (await fetch(`http://127.0.0.1:${service.metricsPort}/metrics`)).text();
+      expect(measured).toContain("escrow_replica_in_use 0");
+      expect(measured).toContain("escrow_replica_lag_seconds NaN");
+    } finally {
+      await service.stop();
+    }
   });
 
   it("refuses to start with a database login that has too much power or the wrong part", async () => {

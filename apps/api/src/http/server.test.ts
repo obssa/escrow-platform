@@ -15,7 +15,7 @@ import { processInbox, processOutbox } from "../deals/worker.js";
 import { LIVE_CHANNEL, type LiveFeed, listenForChanges } from "../platform/live.js";
 import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
-import { followReplica } from "../platform/replica.js";
+import { followReplica, sqlPositions } from "../platform/replica.js";
 import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
@@ -1498,10 +1498,20 @@ describe("payment links over HTTP (R3 step 4)", () => {
     // With a replica (ADR 0011), the same answers come from it: here a pool that may only read stands in, so any write
     // on these routes would fail. Who may read is still checked on the primary.
     const standIn = new pg.Pool({ connectionString: db.appUri, max: 2, options: "-c default_transaction_read_only=on" });
-    const reads = followReplica({ primary: db.app, replica: standIn, checkEveryMs: 20 });
+    // Its lag is measured elsewhere (level), so every query the stand-in sees is a route's read; a read it failed would
+    // be said in the log and made again on the primary.
+    const failed: unknown[] = [];
+    const reads = followReplica({
+      primary: db.app,
+      replica: standIn,
+      positions: sqlPositions(db.app, db.app, "level"),
+      checkEveryMs: 20,
+      log: { info: () => undefined, error: (_, error) => void failed.push(error) },
+    });
     const replicated = buildServer({ ctx: { ...context(), reads }, auth: testAuthenticator() });
     try {
       for (let wait = 0; !reads.inUse && wait < 250; wait += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads.inUse).toBe(true);
       const read = async (url: string, user: string) => {
         const answer = await replicated.inject({ method: "GET", url, headers: { "x-test-user": user } });
         return { status: answer.statusCode, body: JSON.parse(answer.body) };
@@ -1515,10 +1525,10 @@ describe("payment links over HTTP (R3 step 4)", () => {
       expect(fromReplica[0]?.body.deals.map((d: { id: string }) => d.id)).toEqual([bought.body.id]);
       expect(fromReplica[1]?.body).toEqual(summary.body);
       expect(fromReplica[2]?.body).toEqual(statement.body);
-      expect(standIn.totalCount).toBeGreaterThan(0);
+      expect([standIn.totalCount > 0, failed, reads.inUse]).toEqual([true, [], true]);
       expect((await read(`/v1/orgs/${org}/summary`, buyer)).body.code).toBe("NOT_FOUND");
     } finally {
-      reads.close();
+      await reads.close();
       await replicated.close();
       await standIn.end();
     }
