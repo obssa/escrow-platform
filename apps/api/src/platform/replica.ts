@@ -115,18 +115,17 @@ export function followReplica(options: ReplicaOptions): Reads {
   let lastFailure = Number.NEGATIVE_INFINITY;
   let failing = false;
   let checking: Promise<void> | null = null;
-  let closed = false;
 
   const usable = (): boolean => {
     const at = now();
     return admitted && lagMs !== null && at - measuredAt + lagMs < maxLagMs && at >= restUntil;
   };
   const tell = (): void => {
-    if (!closed) options.report?.({ lagMs, inUse: usable() });
+    options.report?.({ lagMs, inUse: usable() });
   };
   /** Says so in the log once when it stops being used for a failure, not at every check. */
   const failure = (error: unknown): void => {
-    if (!failing && !closed) options.log?.error("replica", error);
+    if (!failing) options.log?.error("replica", error);
     failing = true;
   };
 
@@ -148,13 +147,12 @@ export function followReplica(options: ReplicaOptions): Reads {
   };
 
   const check = (): Promise<void> => {
-    if (closed) return Promise.resolve();
     checking ??= (async () => {
       try {
         await within(measure(), maxLagMs);
         if (failing && usable()) {
           failing = false;
-          if (!closed) options.log?.info("replica_back");
+          options.log?.info("replica_back");
         }
       } catch (error) {
         lagMs = null;
@@ -189,7 +187,7 @@ export function followReplica(options: ReplicaOptions): Reads {
       return usable();
     },
     async close() {
-      closed = true;
+      // No check starts after this: only the timer starts them.
       clearInterval(timer);
       await checking;
     },
