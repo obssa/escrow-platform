@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { KEY_POINTS, ok } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
@@ -12,6 +13,7 @@ import { buildServer } from "../http/server.js";
 import { transact } from "../platform/db.js";
 import { LoggableError } from "../platform/loggable.js";
 import { allMigrations } from "../platform/migrations.js";
+import { inSpan, startTracing, stopTracing } from "../platform/tracing.js";
 import { type Config, readConfig } from "./config.js";
 import { jsonReporter } from "./log.js";
 import { checkLogins, loginProblems } from "./logins.js";
@@ -39,6 +41,20 @@ describe("configuration", () => {
     // The webhook secret is a key like the others: never one of them.
     const same = readConfig({ ...base, PAYMENT_PROVIDER: "chapa", CHAPA_TEST_SECRET_KEY: key, CHAPA_WEBHOOK_SECRET: payout });
     expect(same.ok ? [] : same.error).toEqual(["CHAPA_WEBHOOK_SECRET: must differ from PAYOUT_FINGERPRINT_SECRET"]);
+  });
+
+  it("traces only when told where to send them, and keeps a tenth of them unless told otherwise (ADR 0012)", () => {
+    const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout };
+    expect((readConfig(base) as { value: object }).value).not.toHaveProperty("traces");
+    const set = readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector:4318" });
+    expect(set.ok && set.value.traces).toEqual({ endpoint: "http://collector:4318", sampleRatio: 0.1, service: "escrow-api" });
+    const all = readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector", OTEL_TRACES_SAMPLER_ARG: "1", OTEL_SERVICE_NAME: "escrow.worker_2" });
+    expect(all.ok && all.value.traces).toEqual({ endpoint: "https://collector", sampleRatio: 1, service: "escrow.worker_2" });
+    // Set but empty is unset: the default share, not none.
+    const empty = readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector", OTEL_TRACES_SAMPLER_ARG: "" });
+    expect(empty.ok && empty.value.traces?.sampleRatio).toBe(0.1);
+    for (const wrong of [{ OTEL_EXPORTER_OTLP_ENDPOINT: "collector:4318" }, { OTEL_TRACES_SAMPLER_ARG: "2" }, { OTEL_SERVICE_NAME: "Escrow API" }])
+      expect(readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector:4318", ...wrong }).ok).toBe(false);
   });
 
   it("takes a read replica, never the primary as one (ADR 0011)", () => {
@@ -822,6 +838,60 @@ describe("the running service in test mode", () => {
     ]);
   });
 
+  it("sends its spans to the collector it is given, and what is left when it stops (ADR 0012)", async () => {
+    const bodies: string[] = [];
+    const collector = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => {
+        body += String(chunk);
+      });
+      request.on("end", () => {
+        bodies.push(`${request.url} ${body}`);
+        response.end();
+      });
+    });
+    await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve));
+    const port = (collector.address() as { port: number }).port;
+    const config: Config = {
+      databaseUrl: db.appUri,
+      migrationDatabaseUrl: null,
+      auditDatabaseUrl: null,
+      traces: { endpoint: `http://127.0.0.1:${port}`, sampleRatio: 1, service: "escrow-api" },
+      host: "127.0.0.1",
+      port: 0,
+      metrics: null,
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 2,
+      handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: null,
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: null,
+      webhookSecretsKey: null,
+      webhookSecretsKeyPrevious: null,
+      telegram: null,
+      trustProxy: [],
+      apiClientSecret: null,
+      staffClientSecret: null,
+      passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
+    };
+    try {
+      const service = await start(config, { info: () => {}, error: () => {} });
+      expect((await fetch(`${service.url}/readyz`)).status).toBe(200);
+      expect((await fetch(`${service.url}/v1/links/nosuchcode`)).status).toBe(404);
+      await service.stop();
+      // The request, not the health check, which is asked every few seconds and not traced.
+      expect(bodies.join("\n")).toMatch(/^\/v1\/traces .*"name":"GET \/v1\/links\/:code"/m);
+      expect(bodies.join("\n")).not.toContain("readyz");
+    } finally {
+      stopTracing();
+      await new Promise((resolve) => collector.close(resolve));
+    }
+  });
+
   it("does not read from a READ_REPLICA_URL that is not a replica, says so once, and measures it as unknown (ADR 0011)", async () => {
     const config: Config = {
       databaseUrl: db.appUri,
@@ -970,6 +1040,26 @@ describe("the running service in test mode", () => {
       { time: "1970-01-01T00:00:00.000Z", level: "info", event: "listening", url: "http://127.0.0.1:1" },
     ]);
     expect(lines.join("")).not.toContain("+251911000000");
+  });
+
+  it("writes the trace's id on a line written inside a kept trace, and only then (ADR 0012)", async () => {
+    const lines: string[] = [];
+    const log = jsonReporter(
+      (text) => lines.push(text),
+      () => new Date(0),
+    );
+    startTracing({ add: () => undefined }, 1);
+    try {
+      await inSpan("POST /v1/deals", "server", {}, async () => log.info("inside"));
+      startTracing({ add: () => undefined }, 0);
+      await inSpan("POST /v1/deals", "server", {}, async () => log.info("dropped"));
+    } finally {
+      stopTracing();
+    }
+    log.info("outside");
+    const [inside, dropped, outside] = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(inside?.["trace_id"]).toMatch(/^[0-9a-f]{32}$/);
+    expect(["trace_id" in (dropped ?? {}), "trace_id" in (outside ?? {})]).toEqual([false, false]);
   });
 
   it("while previous keys are kept, says how much still needs them", async () => {

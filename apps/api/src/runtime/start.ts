@@ -17,6 +17,8 @@ import { allMigrations } from "../platform/migrations.js";
 import { databaseLimiter } from "../platform/rate-limits.js";
 import { followReplica, sqlPositions } from "../platform/replica.js";
 import { telegramClient } from "../platform/telegram-client.js";
+import { tracedProvider } from "../platform/traced-provider.js";
+import { type Exporter, otlpExporter, startTracing, stopTracing } from "../platform/tracing.js";
 import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import { databasePacer } from "../telegram/pace.js";
@@ -126,6 +128,19 @@ function followReplicaOf(url: string, config: Pick<Config, "databaseUrl" | "pool
   };
 }
 
+/** Starts tracing to a collector (ADR 0012): each span it cannot send is counted by why. */
+function tracesTo(traces: NonNullable<Config["traces"]>, metrics: Metrics, report: Reporter): Exporter {
+  const exporter = otlpExporter({
+    endpoint: traces.endpoint,
+    service: traces.service,
+    dropped: (count, why) =>
+      metrics.count("escrow_trace_spans_dropped_total", "Spans not sent: the queue was full, or the collector did not take them.", { why }, count),
+    log: report,
+  });
+  startTracing(exporter, traces.sampleRatio);
+  return exporter;
+}
+
 /** How many items the worker handles at once on a pool of this size: half of it, between 1 and 8. */
 export function workerConcurrency(poolSize: number): number {
   return Math.max(1, Math.min(8, Math.floor(poolSize / 2)));
@@ -189,6 +204,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await auditPool?.end();
       throw error;
     }
+  // Traces (ADR 0012), sent to a collector when one is set; a span that cannot be sent is dropped and counted.
+  const exporter = config.traces === undefined ? null : tracesTo(config.traces, metrics, report);
   // A replica for dashboards, lists and statements (ADR 0011): used while it is less than two seconds behind the primary.
   const replica = config.readReplicaUrl === undefined ? null : followReplicaOf(config.readReplicaUrl, config, pool, metrics, report);
   const reads = replica?.reads ?? null;
@@ -205,7 +222,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     parties: sandbox.parties,
     // Behind a circuit breaker: in an outage, calls answer "unavailable" at once instead of each waiting out its limit.
     // Its wait is timed by a clock that never goes back, whatever is done to the wall clock (review of #175).
-    provider: guarded(sandbox.provider, { ...BREAKER_DEFAULTS, now: () => performance.now(), onChange: providerChanged }),
+    // Each call traced (ADR 0012), outside the breaker, so a call it answers at once is traced too.
+    provider: tracedProvider(guarded(sandbox.provider, { ...BREAKER_DEFAULTS, now: () => performance.now(), onChange: providerChanged })),
     destinations: sandbox.destinations,
     sms: sandbox.sms,
     secrets: {
@@ -323,9 +341,13 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await live.close();
       await worker;
       await replica?.close();
+      stopTracing();
       await pool.end();
       await auditPool?.end();
       await observePool?.end();
+      // What is left is sent before the process ends, with the database already let go: a slow collector holds up
+      // only itself, for at most a few seconds.
+      await exporter?.close();
       report.info("stopped");
     },
   };

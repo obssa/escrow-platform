@@ -280,7 +280,7 @@ describe("the outbox", () => {
     const id = unwrapOk(await transact(db.app, async (tx) => ok(await publish(tx, "test", "payout.send", { payoutId: "po_1" }))));
     const taken = await takeOutbox(db.app, "test", 10, 60);
     expect(taken).toEqual([
-      { id, lease: expect.stringMatching(/^[0-9a-f-]{36}$/), topic: "payout.send", payload: { payoutId: "po_1" }, attempts: 1, failures: 0 },
+      { id, lease: expect.stringMatching(/^[0-9a-f-]{36}$/), topic: "payout.send", payload: { payoutId: "po_1" }, attempts: 1, failures: 0, trace: null },
     ]);
     // Held by the first worker, so a second worker gets nothing.
     expect(await takeOutbox(db.app, "test", 10, 60)).toEqual([]);
@@ -399,7 +399,7 @@ describe("the callback inbox", () => {
     const sim = await takeInbox(db.app, "sim", 10, 60);
     const other = await takeInbox(db.app, "other", 10, 60);
     expect(sim.map((m) => ({ ...m, id: "", lease: "" }))).toEqual([
-      { id: "", lease: "", provider: "sim", eventId: "evt_1", kind: "collection", reference: "pay_1", attempts: 1, failures: 0 },
+      { id: "", lease: "", provider: "sim", eventId: "evt_1", kind: "collection", reference: "pay_1", attempts: 1, failures: 0, trace: null },
     ]);
     expect(other.map((m) => m.provider)).toEqual(["other"]);
     const taken = [...sim, ...other];
