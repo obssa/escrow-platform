@@ -142,7 +142,7 @@ async function traced<T>(name: string, attributes: Attributes, work: () => Promi
       if (!(error instanceof Refusal)) throw error;
       const status = problem(error.error).status;
       annotate({ "escrow.outcome": error.error.code, "http.response.status_code": status });
-      if (status >= 500) failSpan(error);
+      if (status >= 500) failSpan(error.error);
       held.refused = error;
       return null;
     }
