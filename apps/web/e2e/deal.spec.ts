@@ -101,6 +101,9 @@ test("money paid after the deal was cancelled is shown going back, not 'nothing 
   const seller = await personIn(browser, sellerName);
   const deal = await proposeAsSeller(seller, buyerName, "20,000", "Sent by courier or post");
   const buyer = await personIn(browser, buyerName);
+  // A page that has not heard of the cancellation yet (its stream not open, or lost): with it, the page would show the
+  // deal cancelled at once and offer no payment (ADR 0010).
+  await buyer.route("**/deals/*/live**", (route) => route.fulfill({ status: 204 }));
   await buyer.goto(deal);
   await confirmAndAccept(buyer);
   await buyer.getByRole("button", { name: /^Pay ETB 20,000\.00$/ }).click();
