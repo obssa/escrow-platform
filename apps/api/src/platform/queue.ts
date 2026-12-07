@@ -2,6 +2,7 @@ import type { Mode } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import type { VerifiedCallback } from "@escrow/payments";
 import type { Json } from "./idempotency.js";
+import { traceparent } from "./tracing.js";
 
 /**
  * The outbox and the callback inbox. See docs/02-architecture.md, section 6.
@@ -39,14 +40,17 @@ export interface OutboxMessage extends Claim {
   readonly attempts: number;
   /** How many times its handler has failed so far. */
   readonly failures: number;
+  /** The trace it was published in, which its handling continues (ADR 0012); null when none was recorded. */
+  readonly trace: string | null;
 }
 
 /** Adds work to be done after `tx` commits. If `tx` rolls back, the work is never seen by anyone. */
 export async function publish(tx: Queryable, mode: Mode, topic: string, payload: Json): Promise<string> {
-  const result = await tx.query("INSERT INTO app.outbox (mode, topic, payload) VALUES ($1, $2, $3::jsonb) RETURNING id", [
+  const result = await tx.query("INSERT INTO app.outbox (mode, topic, payload, trace) VALUES ($1, $2, $3::jsonb, $4) RETURNING id", [
     mode,
     topic,
     JSON.stringify(payload),
+    traceparent(),
   ]);
   return (result.rows[0] as { id: string }).id;
 }
@@ -60,6 +64,8 @@ export interface InboxMessage extends Claim {
   readonly reference: string;
   readonly attempts: number;
   readonly failures: number;
+  /** The trace of the request that brought it (ADR 0012). */
+  readonly trace: string | null;
 }
 
 /**
@@ -68,9 +74,9 @@ export interface InboxMessage extends Claim {
  */
 export async function storeCallback(db: Queryable, provider: string, callback: VerifiedCallback, rawBody: Uint8Array): Promise<boolean> {
   const result = await db.query(
-    `INSERT INTO app.inbox (provider, event_id, kind, reference, raw_body) VALUES ($1, $2, $3, $4, $5)
+    `INSERT INTO app.inbox (provider, event_id, kind, reference, raw_body, trace) VALUES ($1, $2, $3, $4, $5, $6)
      ON CONFLICT ON CONSTRAINT inbox_event_once DO NOTHING RETURNING 1`,
-    [provider, callback.eventId, callback.kind, callback.reference, Buffer.from(rawBody)],
+    [provider, callback.eventId, callback.kind, callback.reference, Buffer.from(rawBody), traceparent()],
   );
   return result.rows.length === 1;
 }
@@ -98,7 +104,7 @@ const byId = <T extends { readonly id: string }>(rows: readonly unknown[]): T[] 
  * Two workers never get the same message at the same time. With `topics`, only those topics are taken.
  */
 export async function takeOutbox(db: Queryable, mode: Mode, limit: number, leaseSeconds: number, topics?: readonly string[]): Promise<OutboxMessage[]> {
-  const columns = "q.id, q.lease, q.topic, q.payload, q.attempts, q.failures";
+  const columns = "q.id, q.lease, q.topic, q.payload, q.attempts, q.failures, q.trace";
   const result =
     topics === undefined
       ? await db.query(take(TABLES.outbox, "mode", columns, false), [limit, leaseSeconds, mode])
@@ -108,7 +114,7 @@ export async function takeOutbox(db: Queryable, mode: Mode, limit: number, lease
 
 /** Takes up to `limit` stored callbacks from one provider, oldest first, and holds them for `leaseSeconds`. */
 export async function takeInbox(db: Queryable, provider: string, limit: number, leaseSeconds: number): Promise<InboxMessage[]> {
-  const columns = 'q.id, q.lease, q.provider, q.event_id AS "eventId", q.kind, q.reference, q.attempts, q.failures';
+  const columns = 'q.id, q.lease, q.provider, q.event_id AS "eventId", q.kind, q.reference, q.attempts, q.failures, q.trace';
   const result = await db.query(take(TABLES.inbox, "provider", columns, false), [limit, leaseSeconds, provider]);
   return byId<InboxMessage>(result.rows);
 }

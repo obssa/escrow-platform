@@ -16,6 +16,8 @@ import { LIVE_CHANNEL, type LiveFeed, listenForChanges } from "../platform/live.
 import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
 import { followReplica, sqlPositions } from "../platform/replica.js";
+import { tracedProvider } from "../platform/traced-provider.js";
+import { type FinishedSpan, startTracing, stopTracing } from "../platform/tracing.js";
 import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
@@ -129,14 +131,45 @@ describe("one deal over HTTP, from proposal to the seller being paid", () => {
 
     const delivered = await call("POST", `/v1/deals/${dealId}/deliver`, { user: seller, key: key() });
     expect(delivered.body).toMatchObject({ state: "INSPECTING", inspectionEndsAt: START + 24 * 3_600_000 });
-    const accepted = await call("POST", `/v1/deals/${dealId}/accept-delivery`, { user: buyer, key: key() });
-    expect(accepted.body.state).toBe("ACCEPTED");
+    // From here traced (ADR 0012): the buyer's acceptance, the worker sending the payout to the provider, and the
+    // provider's callback with its settlement.
+    const spans: FinishedSpan[] = [];
+    startTracing({ add: (span) => void spans.push(span) }, 1);
+    try {
+      const accepted = await call("POST", `/v1/deals/${dealId}/accept-delivery`, { user: buyer, key: key() });
+      expect(accepted.body.state).toBe("ACCEPTED");
 
-    await processOutbox(context(), pass);
-    sim.processOutgoing();
-    expect(await deliverCallbacks()).toEqual([200]);
-    await processInbox(context(), pass);
-    expect((await call("GET", `/v1/deals/${dealId}`, { user: seller })).body.state).toBe("COMPLETED");
+      const traced = { ...context(), provider: tracedProvider(context().provider) };
+      await processOutbox(traced, pass);
+      sim.processOutgoing();
+      expect(await deliverCallbacks()).toEqual([200]);
+      await processInbox(traced, pass);
+      expect((await call("GET", `/v1/deals/${dealId}`, { user: seller })).body.state).toBe("COMPLETED");
+      expect((await call("GET", "/v1/deals/not-a-deal", { user: seller })).body.code).toBe("NOT_FOUND");
+    } finally {
+      stopTracing();
+    }
+    const named = (name: string) => spans.find((span) => span.name === name) as FinishedSpan;
+    const acceptance = named("POST /v1/deals/:id/accept-delivery");
+    expect(acceptance.attributes).toEqual({
+      "http.request.method": "POST",
+      "http.route": "/v1/deals/:id/accept-delivery",
+      "escrow.deal_id": dealId,
+      "http.response.status_code": 200,
+    });
+    // The payout is sent in the buyer's trace, as a child of the request that published it.
+    const sending = named("outbox payout.send");
+    expect(sending).toMatchObject({ traceId: acceptance.traceId, parentSpanId: acceptance.spanId, kind: "consumer" });
+    expect(sending.attributes).toMatchObject({ "escrow.queue": "outbox", "messaging.destination.name": "payout.send", "escrow.outcome": "done" });
+    expect(named("provider createTransfer")).toMatchObject({ traceId: acceptance.traceId, parentSpanId: sending.spanId });
+    // The provider's callback starts a trace, which its settlement continues.
+    const callback = named("POST /v1/webhooks/providers/:code");
+    expect(named("inbox transfer")).toMatchObject({ traceId: callback.traceId, parentSpanId: callback.spanId });
+    expect(callback.traceId).not.toBe(acceptance.traceId);
+    // A refusal is an answer, not a failure; a deal id that is not one is not recorded.
+    const refused = spans.filter((span) => span.name === "GET /v1/deals/:id").at(-1) as FinishedSpan;
+    expect([refused.failed, refused.attributes["escrow.outcome"], refused.attributes["escrow.deal_id"]]).toEqual([false, "NOT_FOUND", undefined]);
+    expect(spans.some((span) => span.failed)).toBe(false);
     expect(unexpected).toEqual([]);
   });
 });

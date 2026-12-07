@@ -2,6 +2,7 @@ import { ok } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { transact } from "../platform/db.js";
 import { backoffSeconds, type Claim, failedOnce, finish, publish, type QueueName, retryLater, setAside, takeInbox, takeOutbox } from "../platform/queue.js";
+import { type Attributes, annotate, inSpan } from "../platform/tracing.js";
 import { settlePayment } from "./funding-flow.js";
 import { sendRefund, settleRefund } from "./refund-flow.js";
 import { type ReleaseContext, sendPayout, settlePayout } from "./release-flow.js";
@@ -56,6 +57,7 @@ export function errorCode(error: unknown): string {
 
 interface Row extends Claim {
   readonly failures: number;
+  readonly trace: string | null;
 }
 
 /**
@@ -68,10 +70,22 @@ async function handle(
   queue: QueueName,
   row: Row,
   options: PassOptions,
+  span: { readonly name: string; readonly attributes: Attributes },
   run: () => Promise<string | null>,
 ): Promise<keyof Pass> {
   try {
-    const later = await run();
+    // Continues the trace the row was stored in (ADR 0012): the API call that published it, or the callback that brought it.
+    const later = await inSpan(
+      span.name,
+      "consumer",
+      { "escrow.queue": queue, ...span.attributes },
+      async () => {
+        const outcome = await run();
+        annotate({ "escrow.outcome": outcome ?? "done" });
+        return outcome;
+      },
+      row.trace,
+    );
     if (later === null) {
       await finish(db, queue, row);
       return "handled";
@@ -145,7 +159,7 @@ const LATER: Readonly<Record<string, string>> = {
 export async function processInbox(ctx: ReleaseContext, options: PassOptions): Promise<Pass> {
   const rows = await takeInbox(ctx.pool, ctx.provider.code, options.limit, options.leaseSeconds);
   return pass(rows, options.concurrency ?? DEFAULT_CONCURRENCY, (message) =>
-    handle(ctx, ctx.pool, "inbox", message, options, async () => {
+    handle(ctx, ctx.pool, "inbox", message, options, { name: `inbox ${message.kind}`, attributes: { "escrow.provider": message.provider } }, async () => {
       let outcome: string;
       if (message.kind === "collection") outcome = await settlePayment(ctx, message.reference);
       else if (message.kind === "transfer") outcome = await settlePayout(ctx, message.reference);
@@ -162,12 +176,20 @@ export const WORKER_TOPICS = ["payout.send", "refund.send"] as const;
 export async function processOutbox(ctx: ReleaseContext, options: PassOptions): Promise<Pass> {
   const rows = await takeOutbox(ctx.pool, ctx.mode, options.limit, options.leaseSeconds, WORKER_TOPICS);
   return pass(rows, options.concurrency ?? DEFAULT_CONCURRENCY, (message) =>
-    handle(ctx, ctx.pool, "outbox", message, options, async () => {
-      const { payoutId, refundId } = message.payload as { readonly payoutId?: unknown; readonly refundId?: unknown };
-      let sent: string = "unknown";
-      if (message.topic === "payout.send" && typeof payoutId === "string") sent = await sendPayout(ctx, payoutId);
-      else if (message.topic === "refund.send" && typeof refundId === "string") sent = await sendRefund(ctx, refundId);
-      return LATER[sent] ?? null;
-    }),
+    handle(
+      ctx,
+      ctx.pool,
+      "outbox",
+      message,
+      options,
+      { name: `outbox ${message.topic}`, attributes: { "messaging.destination.name": message.topic } },
+      async () => {
+        const { payoutId, refundId } = message.payload as { readonly payoutId?: unknown; readonly refundId?: unknown };
+        let sent: string = "unknown";
+        if (message.topic === "payout.send" && typeof payoutId === "string") sent = await sendPayout(ctx, payoutId);
+        else if (message.topic === "refund.send" && typeof refundId === "string") sent = await sendRefund(ctx, refundId);
+        return LATER[sent] ?? null;
+      },
+    ),
   );
 }

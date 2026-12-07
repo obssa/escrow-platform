@@ -21,7 +21,7 @@ import { addPasskey, listPasskeys, passkeyRegistrationOptions, passkeySignInOpti
 import { endAllSessions } from "../accounts/staff-sessions.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
-import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange } from "../deals/agreement-flow.js";
+import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange, UUID } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { appealDispute, decideAppealFinally, decideDispute } from "../deals/case-flow.js";
@@ -64,6 +64,7 @@ import type { LiveFeed } from "../platform/live.js";
 import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import type { Reads } from "../platform/replica.js";
+import { type Attributes, annotate, inSpan } from "../platform/tracing.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
 import { recordView, VIEW_REASONS, type Viewed, viewReasonOf } from "../staff/views.js";
@@ -128,6 +129,26 @@ type Access =
   | "provider";
 
 /** Everything a request may need: the deal and money code's context, and the accounts'. */
+/**
+ * Runs a request in a server span (ADR 0012). A refusal is an answer, not a failure: the span records its code and is
+ * not marked failed; the refusal still goes on to be answered as a problem.
+ */
+async function traced<T>(name: string, attributes: Attributes, work: () => Promise<T>): Promise<T> {
+  const held: { refused?: Refusal } = {};
+  const done = await inSpan(name, "server", attributes, async () => {
+    try {
+      return await work();
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      annotate({ "escrow.outcome": error.error.code });
+      held.refused = error;
+      return null;
+    }
+  });
+  if (held.refused !== undefined) throw held.refused;
+  return done as T;
+}
+
 export type ServerContext = ReleaseContext &
   AccountContext &
   Pick<WebhookContext, "webhooks"> &
@@ -2148,24 +2169,33 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   app.get("/openapi.json", (_request, reply) => reply.send(description));
 
   for (const route of [...routes, ...(options.testRoutes ?? [])]) {
+    const answer = async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
+      const call = await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) =>
+        options.onError?.(error),
+      );
+      // The deal it is about, to follow it through the worker: only an id the service made, never what a caller typed.
+      const dealId = call.params["id"];
+      if (route.path.startsWith("/v1/deals/:id") && dealId !== undefined && UUID.test(dealId)) annotate({ "escrow.deal_id": dealId });
+      // Why it is opened is said before anything is looked up, and every answer it gets is recorded with it.
+      const viewed = route.records === undefined ? null : { what: route.records, reason: viewReasonOf(call.query) };
+      const response = await route.handle(call);
+      if (viewed !== null && response.status === 200) await recordView(ctx, call.staff.staffId, viewed.what, String(call.params["id"]), viewed.reason);
+      if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
+      // Only a live route answers with `live`.
+      if (response.live !== undefined) return stream(request, reply, response.live);
+      annotate({ "http.response.status_code": response.status });
+      return reply.code(response.status).send(response.body);
+    };
     app.route({
       method: route.method,
       url: route.path,
       // A HEAD of a stream would hold a stream's place for its whole life, with nothing to show for it.
       ...(route.live === true ? { exposeHeadRoute: false } : {}),
-      handler: async (request, reply) => {
-        const call = await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) =>
-          options.onError?.(error),
-        );
-        // Why it is opened is said before anything is looked up, and every answer it gets is recorded with it.
-        const viewed = route.records === undefined ? null : { what: route.records, reason: viewReasonOf(call.query) };
-        const response = await route.handle(call);
-        if (viewed !== null && response.status === 200) await recordView(ctx, call.staff.staffId, viewed.what, String(call.params["id"]), viewed.reason);
-        if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
-        // Only a live route answers with `live`.
-        if (response.live !== undefined) return stream(request, reply, response.live);
-        return reply.code(response.status).send(response.body);
-      },
+      handler: (request, reply) =>
+        route.live === true
+          ? answer(request, reply)
+          : // Each request in a span of its own (ADR 0012), named by its route's pattern; a refusal is an answer, not a failure.
+            traced(`${route.method} ${route.path}`, { "http.request.method": route.method, "http.route": route.path }, () => answer(request, reply)),
     });
   }
 

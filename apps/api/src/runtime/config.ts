@@ -40,6 +40,19 @@ const schema = z.object({
     .string()
     .regex(/^postgres(ql)?:\/\//, "must be a postgres:// address")
     .optional(),
+  /**
+   * Where traces are sent (ADR 0012): an OpenTelemetry collector's OTLP over HTTP address, such as
+   * http://collector:4318. Unset, nothing is traced. OTEL_TRACES_SAMPLER_ARG is the share of traces kept (0 to 1).
+   */
+  OTEL_EXPORTER_OTLP_ENDPOINT: z
+    .string()
+    .regex(/^https?:\/\/\S+$/, "must be an http:// or https:// address")
+    .optional(),
+  OTEL_TRACES_SAMPLER_ARG: z.coerce.number().min(0).max(1).default(0.1),
+  OTEL_SERVICE_NAME: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes")
+    .default("escrow-api"),
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
   /**
@@ -145,6 +158,8 @@ export interface Config {
   readonly liveDatabaseUrl?: string;
   /** The replica for dashboards, lists and statements (READ_REPLICA_URL, ADR 0011); unset, none. */
   readonly readReplicaUrl?: string;
+  /** Where traces go and how many are kept (ADR 0012); unset, nothing is traced. */
+  readonly traces?: { readonly endpoint: string; readonly sampleRatio: number; readonly service: string };
   readonly host: string;
   readonly port: number;
   /** Where the measurements are served; null for nowhere. */
@@ -224,6 +239,9 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     auditDatabaseUrl: value.AUDIT_DATABASE_URL ?? null,
     ...(value.LIVE_DATABASE_URL === undefined ? {} : { liveDatabaseUrl: value.LIVE_DATABASE_URL }),
     ...(value.READ_REPLICA_URL === undefined ? {} : { readReplicaUrl: value.READ_REPLICA_URL }),
+    ...(value.OTEL_EXPORTER_OTLP_ENDPOINT === undefined
+      ? {}
+      : { traces: { endpoint: value.OTEL_EXPORTER_OTLP_ENDPOINT, sampleRatio: value.OTEL_TRACES_SAMPLER_ARG, service: value.OTEL_SERVICE_NAME } }),
     host: value.HOST,
     port: value.PORT,
     metrics: value.METRICS_PORT === undefined ? null : { host: value.METRICS_HOST, port: value.METRICS_PORT },
