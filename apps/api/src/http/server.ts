@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { type Result, TERMS_CHECK_CODES } from "@escrow/domain";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import {
   type AccountContext,
@@ -60,6 +60,7 @@ import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../orga
 import { getDelivery, listDeliveries, resendDelivery } from "../organisations/webhook-delivery.js";
 import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret, type WebhookContext } from "../organisations/webhooks.js";
 import type { Answer, Json } from "../platform/idempotency.js";
+import type { LiveFeed } from "../platform/live.js";
 import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
@@ -158,6 +159,8 @@ export interface RouteResponse {
   readonly status: number;
   readonly body: Json;
   readonly replayed?: boolean;
+  /** For a route marked `live`: the deal whose changes are streamed instead of a body (ADR 0010). */
+  readonly live?: { readonly dealId: string; readonly person: string };
 }
 
 export interface Route {
@@ -194,6 +197,8 @@ export interface Route {
    * docs/04, section 9). If it cannot be recorded, it is not sent. Such a route takes `viewQuery` as its query.
    */
   readonly records?: Viewed;
+  /** Answers with server-sent events, a `changed` event each time the deal changes, instead of a JSON body (ADR 0010). */
+  readonly live?: true;
   readonly body?: z.ZodType;
   /** The query string's fields, each a string, optional or not. A route without it takes none. */
   readonly query?: z.ZodObject<Record<string, z.ZodType<string | undefined>>>;
@@ -273,6 +278,20 @@ export const routes: readonly Route[] = [
     actsFor: "org.read",
     apiKey: "deals.read",
     handle: async (call) => plain(await getDeal(call.ctx, call.actor, id(call))),
+  },
+  {
+    method: "GET",
+    path: "/v1/deals/:id/live",
+    summary:
+      "Server-sent events: `changed` each time the deal changes, so the page reads it again. Nothing about the deal is in the stream. It ends after ten minutes; the browser opens it again.",
+    access: "user",
+    actsFor: "org.read",
+    live: true,
+    handle: async (call) => {
+      // Only someone who may read the deal hears of its changes: the same check as reading it.
+      plain(await getDeal(call.ctx, call.actor, id(call)));
+      return { status: 200, body: null, live: { dealId: id(call), person: call.actor.userId } };
+    },
   },
   {
     method: "POST",
@@ -1776,7 +1795,7 @@ async function callFor(
   const presented = /^Bearer (esk_\S+)$/.exec(headers["authorization"] ?? "")?.[1];
   if (presented !== undefined) actor = await keyActor(route, ctx, request, headers, presented, address);
   else if (route.access === "user") {
-    const found = await auth.user(headers);
+    const found = await auth.user(headers, route.live === true ? { quiet: true } : {});
     if (found === null) throw new Refusal("UNAUTHENTICATED");
     actor = found;
   }
@@ -2002,6 +2021,7 @@ function opened(piece: Json): Json {
 
 /** A route's success: its body's schema where the document describes it (answers.ts; every route that takes a key). */
 function successOf(route: Route): Json {
+  if (route.live === true) return { description: "Server-sent events", content: { "text/event-stream": { schema: { type: "string" } } } };
   const schema = (ANSWERS as Readonly<Record<string, z.ZodType>>)[`${route.method} ${route.path}`];
   if (schema === undefined) return { description: "Success" };
   return { description: "Success", content: { "application/json": { schema: forDocument(schema) } } };
@@ -2024,7 +2044,29 @@ export interface ServerOptions {
   readonly officeClientSecret?: string;
   /** Where each request's answer and time are counted (docs/02, section 11). */
   readonly metrics?: Metrics;
+  /** Where deals' changes are heard (ADR 0010). Unset: the live route answers LIVE_UNAVAILABLE, and pages check by themselves. */
+  readonly live?: LiveFeed;
+  /** How many live streams one process and one person may hold, how long each lasts, and how often it says it is still there. */
+  readonly liveLimits?: Partial<LiveLimits>;
 }
+
+export interface LiveLimits {
+  readonly perProcess: number;
+  readonly perPerson: number;
+  readonly lifetimeMs: number;
+  readonly heartbeatMs: number;
+  /** Changes within this time are told once. */
+  readonly settleMs: number;
+}
+
+/**
+ * About 10,000 connections per app server (docs/02, section 9). A stream ends after 10 minutes and the browser opens it
+ * again, so a session that ended or a membership that was taken away stops it within that time. A comment every 25 s
+ * keeps proxies from closing a quiet one.
+ */
+export const LIVE_LIMITS: LiveLimits = { perProcess: 10_000, perPerson: 10, lifetimeMs: 10 * 60_000, heartbeatMs: 25_000, settleMs: 250 };
+/** How long the browser waits before opening a lost stream again. */
+const LIVE_RETRY_MS = 5_000;
 
 const BODY_LIMIT = 64 * 1024;
 
@@ -2072,8 +2114,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
   // Each request counted by its route's pattern, never the address it was called on: no id reaches the measurements, and
   // an address that matches no route counts as one series, whatever it was.
   const { metrics } = options;
+  const liveRoutes = new Set(routes.filter((route) => route.live === true).map((route) => route.path));
   if (metrics !== undefined)
     app.addHook("onResponse", async (request, reply) => {
+      // A live stream lasts minutes by design: it is counted by its own gauge, never as a slow read (review of #191).
+      if (request.routeOptions.url !== undefined && liveRoutes.has(request.routeOptions.url)) return;
       const labels = { method: request.method, route: request.routeOptions.url ?? "unmatched" };
       metrics.count("escrow_http_requests_total", "Requests answered, by method, route and status.", { ...labels, status: String(reply.statusCode) });
       metrics.observe("escrow_http_request_duration_seconds", "Time to answer a request, by method and route.", labels, reply.elapsedTime / 1000);
@@ -2101,6 +2146,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     app.route({
       method: route.method,
       url: route.path,
+      // A HEAD of a stream would hold a stream's place for its whole life, with nothing to show for it.
+      ...(route.live === true ? { exposeHeadRoute: false } : {}),
       handler: async (request, reply) => {
         const call = await callFor(route, ctx, auth, request, { web: options.webClientSecret, office: options.officeClientSecret }, (error) =>
           options.onError?.(error),
@@ -2110,9 +2157,81 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         const response = await route.handle(call);
         if (viewed !== null && response.status === 200) await recordView(ctx, call.staff.staffId, viewed.what, String(call.params["id"]), viewed.reason);
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
+        // Only a live route answers with `live`.
+        if (response.live !== undefined) return stream(request, reply, response.live);
         return reply.code(response.status).send(response.body);
       },
     });
+  }
+
+  // Live streams (ADR 0010): counted per process and per person, each ended when the server stops; none opened after.
+  const limits: LiveLimits = { ...LIVE_LIMITS, ...options.liveLimits };
+  const streams = new Set<() => void>();
+  const perPerson = new Map<string, number>();
+  let closing = false;
+  const counted = (): void => metrics?.set("escrow_live_streams", "Live deal status streams open in this process.", {}, streams.size);
+  counted();
+  app.addHook("preClose", async () => {
+    closing = true;
+    for (const end of [...streams]) end();
+  });
+  function stream(request: FastifyRequest, reply: FastifyReply, live: NonNullable<RouteResponse["live"]>): FastifyReply {
+    const feed = options.live;
+    // A feed that has not proved it hears would tell the page "ready" and then nothing: the page checks by itself instead.
+    if (feed === undefined || !feed.listening || closing) throw new Refusal("LIVE_UNAVAILABLE");
+    if (streams.size >= limits.perProcess) throw new Refusal("LIVE_BUSY");
+    const held = perPerson.get(live.person) ?? 0;
+    if (held >= limits.perPerson) throw new Refusal("TOO_MANY_LIVE");
+    perPerson.set(live.person, held + 1);
+
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "x-request-id": request.id,
+      // A proxy in front must pass each event on at once, never hold it back to fill a buffer.
+      "x-accel-buffering": "no",
+    });
+    raw.write(`retry: ${LIVE_RETRY_MS}\n\nevent: ready\ndata: {}\n\n`);
+    let settling: ReturnType<typeof setTimeout> | null = null;
+    const changed = (): void => {
+      if (settling !== null) return;
+      settling = setTimeout(() => {
+        settling = null;
+        raw.write("event: changed\ndata: {}\n\n");
+      }, limits.settleMs);
+    };
+    const stop = feed.watch(live.dealId, changed);
+    // A feed that stopped hearing ends the stream: the browser comes back, is refused, and checks by itself meanwhile.
+    const beat = setInterval(() => (feed.listening ? raw.write(": still here\n\n") : end()), limits.heartbeatMs);
+    // Spread, so streams opened together (after a deploy) do not all end, and come back, together.
+    const ends = setTimeout(() => end(), limits.lifetimeMs * (0.8 + Math.random() * 0.4));
+    let ended = false;
+    const end = (): void => {
+      if (ended) return;
+      ended = true;
+      stop();
+      clearInterval(beat);
+      clearTimeout(ends);
+      if (settling !== null) clearTimeout(settling);
+      streams.delete(end);
+      // Counted when it opened, so it is there.
+      const left = (perPerson.get(live.person) as number) - 1;
+      if (left <= 0) perPerson.delete(live.person);
+      else perPerson.set(live.person, left);
+      counted();
+      raw.end();
+    };
+    streams.add(end);
+    counted();
+    raw.on("close", end);
+    raw.on("error", end);
+    // Gone before it was watched: nothing would ever end it.
+    if (raw.destroyed || request.raw.socket.destroyed) end();
+    return reply;
   }
   return app;
 }

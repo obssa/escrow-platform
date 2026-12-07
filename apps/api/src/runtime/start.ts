@@ -10,6 +10,7 @@ import { payoutsOnOtherKeys } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
 import { keyFingerprint } from "../platform/key-fingerprint.js";
+import { LIVE_CHANNEL, listenForChanges } from "../platform/live.js";
 import { LoggableError } from "../platform/loggable.js";
 import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
@@ -114,7 +115,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   const auditPool = config.auditDatabaseUrl === null ? null : connect({ databaseUrl: config.auditDatabaseUrl, poolSize: 1 }, report, AUDIT_CHECK_LIMITS);
   // The logins are what they should be, or the service does not start (security review, 1 Dec 2026).
   try {
-    await checkLogins(pool, auditPool);
+    await checkLogins(pool, auditPool, config.liveDatabaseUrl ?? null);
   } catch (error) {
     await pool.end();
     await auditPool?.end();
@@ -192,9 +193,28 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     staffPasskeys: { origin: config.staffPasskeyOrigin, rpID: new URL(config.staffPasskeyOrigin).hostname, rpName: "Escrow" },
   };
 
+  // Live deal status (ADR 0010): one connection that listens for deals' changes, for every page this process streams to.
+  // It proves it hears by a notice of its own, sent through the service's pool, at start and every minute; one that does
+  // not hear it (through a pool in transaction mode, or half-open) is dropped, and pages check by themselves meanwhile.
+  const live = listenForChanges({
+    connectionString: config.liveDatabaseUrl ?? config.databaseUrl,
+    notify: (payload) => pool.query("SELECT pg_notify($1, $2)", [LIVE_CHANNEL, payload]),
+    report: (event, error) =>
+      event === "live_deaf"
+        ? report.error(
+            "live",
+            new LoggableError(
+              "a notice sent through DATABASE_URL was not heard: LIVE_DATABASE_URL must reach the same PostgreSQL, not through a pool in transaction mode",
+            ),
+          )
+        : error === undefined
+          ? report.info(event)
+          : report.error(event, error),
+  });
   const app = buildServer({
     ctx,
     metrics,
+    live,
     auth: either(testAuthenticator(), sessionAuthenticator(ctx)),
     testRoutes: sandbox.routes,
     onError: (error) => report.error("request", error),
@@ -258,6 +278,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await metricsServer?.close();
       scraping.stop();
       await app.close();
+      await live.close();
       await worker;
       await pool.end();
       await auditPool?.end();

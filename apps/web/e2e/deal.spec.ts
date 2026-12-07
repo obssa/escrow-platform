@@ -70,9 +70,12 @@ test("a deal sent by courier is marked delivered by the seller, then accepted by
   const { buyer, seller } = await paidDeal(browser, "Sent by courier or post");
   await seller.getByRole("button", { name: "I have delivered it" }).click();
   await expect(chip(seller)).toHaveText("Buyer is checking");
-  await buyer.reload();
+  // The buyer's page hears of it by itself, without a reload, well before its 15-second check (ADR 0010).
+  await expect(chip(buyer)).toHaveText("Buyer is checking", { timeout: 8_000 });
   await buyer.getByRole("button", { name: "Everything is as agreed: release the money" }).click();
   await expect(chip(buyer)).toHaveText(/Money released|Completed/);
+  // And the seller's, of the buyer's release.
+  await expect(chip(seller)).toHaveText(/Money released|Completed/, { timeout: 8_000 });
 });
 
 test("either side cancels a deal nobody has paid, even with JavaScript turned off", async ({ browser }) => {
@@ -174,6 +177,8 @@ test("terms that changed after the page was opened cannot be confirmed unseen", 
   const seller = await personIn(browser, sellerName);
   const deal = await proposeAsSeller(seller, buyerName);
   const buyer = await personIn(browser, buyerName);
+  // A page that has not heard of the change yet (its stream not open, or lost): the server still refuses.
+  await buyer.route("**/deals/*/live**", (route) => route.fulfill({ status: 204 }));
   await buyer.goto(deal);
 
   // Meanwhile the seller changes the price, straight through the API.
@@ -189,6 +194,27 @@ test("terms that changed after the page was opened cannot be confirmed unseen", 
   await expect(buyer.getByRole("alert")).toContainText("The terms changed since you opened this page");
   await expect(buyer.getByRole("heading", { name: "The terms, version 2" })).toBeVisible();
   await expect(buyer.locator("[data-point=price][data-done=false]")).toBeVisible();
+});
+
+test("terms changed by the other side show on the page without reloading it (ADR 0010)", async ({ browser, request }) => {
+  const buyerName = name("buyer");
+  const sellerName = name("seller");
+  const seller = await personIn(browser, sellerName);
+  const deal = await proposeAsSeller(seller, buyerName);
+  const buyer = await personIn(browser, buyerName);
+  await buyer.goto(deal);
+  await expect(buyer.getByRole("heading", { name: "The terms, version 1" })).toBeVisible();
+
+  const dealId = deal.split("/").pop() ?? "";
+  const current = await (await request.get(`${API_URL}/v1/deals/${dealId}`, { headers: { "x-test-user": sellerName } })).json();
+  const changed = await request.post(`${API_URL}/v1/deals/${dealId}/terms`, {
+    headers: { "x-test-user": sellerName, "idempotency-key": `live-${dealId}`, "content-type": "application/json" },
+    data: { terms: { ...current.terms.document, price: { amount: "10000000", currency: "ETB" } }, reason: "New price" },
+  });
+  expect(changed.status()).toBe(200);
+
+  // Well before the page's own check every 15 seconds.
+  await expect(buyer.getByRole("heading", { name: "The terms, version 2" })).toBeVisible({ timeout: 8_000 });
 });
 
 test("the terms form explains what is wrong", async ({ browser }) => {

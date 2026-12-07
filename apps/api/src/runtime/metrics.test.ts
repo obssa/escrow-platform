@@ -41,6 +41,9 @@ describe("what the database says at a scrape", () => {
     expect(find(samples, "escrow_transfers_oldest_seconds", { kind: "refund", state: "SUBMITTED" })).toBe(0);
     expect(find(samples, "escrow_payouts_paused")).toBe(0);
     expect(find(samples, "escrow_funding_paused")).toBe(0);
+    // The queue of notices is the whole server's, shared with the other tests' databases: read, and nearly empty (ADR 0010).
+    expect(find(samples, "escrow_notify_queue_usage")).toBeGreaterThanOrEqual(0);
+    expect(find(samples, "escrow_notify_queue_usage")).toBeLessThan(0.01);
     expect(find(samples, "escrow_webhook_deliveries_pending")).toBe(0);
     expect(find(samples, "escrow_webhook_deliveries_oldest_seconds")).toBe(0);
     expect(find(samples, "escrow_queue_newest_set_aside_seconds", { queue: "outbox" })).toBeUndefined();

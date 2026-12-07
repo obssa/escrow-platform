@@ -147,6 +147,9 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   PROVIDER_UNANSWERED: [503, "The payment provider could not say whether the buyer has paid. Try again"],
   PROVIDER_UNAVAILABLE: [503, "The payment provider did not answer. Try again"],
   NOT_READY: [503, "The service is not ready"],
+  LIVE_UNAVAILABLE: [503, "Live updates are not available here. Read the deal again to see changes"],
+  LIVE_BUSY: [503, "Too many live updates are open on this server. Read the deal again to see changes"],
+  TOO_MANY_LIVE: [429, "Too many pages are open for live updates. Close one, or read the deal again to see changes"],
   INTERNAL: [500, "Something went wrong on our side"],
 };
 

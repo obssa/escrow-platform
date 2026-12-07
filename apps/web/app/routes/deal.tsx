@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { useEffect } from "react";
-import { data, Form, Link, type MetaArgs, useActionData, useLoaderData, useNavigation, useRevalidator } from "react-router";
+import { useEffect, useRef } from "react";
+import { data, Form, Link, type MetaArgs, useActionData, useLoaderData, useLocation, useNavigation, useRevalidator } from "react-router";
 import { api } from "../lib/api.server.js";
 import { actingFor, type Membership, mayAct } from "../lib/business.js";
 import {
@@ -22,6 +22,7 @@ import {
 import { birr, bothCalendars, KEY_POINTS_TEXT, problemMessage, status } from "../lib/format.js";
 import { metaMessages, useLang, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
+import { type Kept, keepAction, liveUrl, rereader, watchDeal } from "../lib/live.js";
 import { labelOf, messagesFor } from "../lib/messages.js";
 import { requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
 
@@ -77,7 +78,7 @@ export async function loader({ request, params }: { request: Request; params: { 
   const membership = memberships?.ok ? memberships.value.organisations.find((each) => each.id === organisation) : undefined;
   // The role decides what the page offers: a member who may only read sees the deal, not actions the API would refuse.
   const actingAs = organisation === null ? null : { name: membership?.name ?? null, mayAct: membership !== undefined && mayAct(membership.role) };
-  return { deal: deal.value, keys, usesPin: userId.kind === "account", now: Date.now(), actingAs };
+  return { deal: deal.value, keys, usesPin: userId.kind === "account", now: Date.now(), actingAs, organisation };
 }
 
 interface Payment {
@@ -322,9 +323,50 @@ function useWaitForPayment(waiting: boolean) {
   }, [waiting, revalidator]);
 }
 
+/** The last action's answer, kept while the page reads the deal again (see `keepAction`). */
+function useKeptAction<T>(data: T | undefined): T | undefined {
+  const { key } = useLocation();
+  const kept = useRef<Kept<T> | null>(null);
+  kept.current = keepAction(kept.current, key, data);
+  return kept.current.data;
+}
+
+/** Reads the deal again whenever it changes, as told by its live stream, or every 15 seconds while there is none (ADR 0010). */
+function useLiveDeal(dealId: string, organisation: string | null) {
+  const revalidator = useRevalidator();
+  const latest = useRef(revalidator);
+  latest.current = revalidator;
+  // One reader for the page's life: a read owed while busy, hidden or offline is made once it is not (review of #191).
+  const reader = useRef<ReturnType<typeof rereader> | null>(null);
+  reader.current ??= rereader({
+    busy: () => latest.current.state !== "idle",
+    hidden: () => typeof document !== "undefined" && document.hidden,
+    online: () => typeof navigator === "undefined" || navigator.onLine,
+    read: () => void latest.current.revalidate(),
+  });
+  // Each time a read ends: anything heard meanwhile is read now.
+  useEffect(() => {
+    if (revalidator.state === "idle") reader.current?.settle();
+  }, [revalidator.state]);
+  useEffect(() => {
+    const settle = (): void => reader.current?.settle();
+    document.addEventListener("visibilitychange", settle);
+    window.addEventListener("online", settle);
+    const stop = watchDeal(liveUrl(dealId, organisation), {
+      refresh: () => reader.current?.refresh(),
+      open: typeof EventSource === "undefined" ? undefined : (url) => new EventSource(url),
+    });
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", settle);
+      window.removeEventListener("online", settle);
+    };
+  }, [dealId, organisation]);
+}
+
 export default function DealPage() {
-  const { deal, keys, now, usesPin, actingAs } = useLoaderData<typeof loader>();
-  const result = useActionData<typeof action>();
+  const { deal, keys, now, usesPin, actingAs, organisation } = useLoaderData<typeof loader>();
+  const result = useKeptAction(useActionData<typeof action>());
   const navigation = useNavigation();
   const lang = useLang();
   const all = useMessages();
@@ -342,6 +384,7 @@ export default function DealPage() {
   const mine = deal.agreement[deal.yourSide];
   const waitingForPayment = deal.state === "AGREED" && result?.paid === true;
   useWaitForPayment(waitingForPayment);
+  useLiveDeal(deal.id, organisation);
 
   const held = ["ACTIVE", "DELIVERED", "INSPECTING", "RETURNING", "DISPUTED"].includes(deal.state);
   const inPerson = d.delivery.method === "in_person_code";

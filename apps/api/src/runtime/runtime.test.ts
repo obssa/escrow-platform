@@ -14,7 +14,7 @@ import { LoggableError } from "../platform/loggable.js";
 import { allMigrations } from "../platform/migrations.js";
 import { type Config, readConfig } from "./config.js";
 import { jsonReporter } from "./log.js";
-import { loginProblems } from "./logins.js";
+import { checkLogins, loginProblems } from "./logins.js";
 import { createSandbox } from "./sandbox.js";
 import { connect, type Reporter, type Running, start } from "./start.js";
 import { round, runWorker, sleep } from "./worker-loop.js";
@@ -498,10 +498,52 @@ describe("the running service in test mode", () => {
 
   it("migrates the database, listens, and says so", () => {
     expect(running.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(reported.info).toEqual([
+    // Live status's connection says when it listens, in its own time.
+    expect(reported.info.filter(([event]) => event !== "live_listening")).toEqual([
       ["migrated", { applied: allMigrations().length }],
       ["listening", { url: running.url, mode: "test" }],
     ]);
+  });
+
+  it("tells a page watching a deal each time it changes, and only someone who may read the deal (ADR 0010)", async () => {
+    const { buyer, dealId, paymentId } = await agreedDeal();
+    // The feed has heard its own notice, sent through the service's pool, before any stream is opened.
+    const proven = Date.now() + 10_000;
+    while (!reported.info.some(([event]) => event === "live_listening") && Date.now() < proven) await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(reported.info.map(([event]) => event)).toContain("live_listening");
+    expect((await http("GET", `/v1/deals/${dealId}/live`, { user: person() })).status).toBe(404);
+    expect((await http("GET", `/v1/deals/${dealId}/live`)).status).toBe(401);
+    const watching = new AbortController();
+    const response = await fetch(`${running.url}/v1/deals/${dealId}/live`, { headers: { "x-test-user": buyer }, signal: watching.signal });
+    try {
+      expect([response.status, response.headers.get("content-type"), response.headers.get("cache-control")]).toEqual([
+        200,
+        "text/event-stream; charset=utf-8",
+        "no-store",
+      ]);
+      const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+      let heard = "";
+      const hear = async (what: string): Promise<void> => {
+        while (!heard.includes(what)) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error(`the stream ended before ${what}`);
+          heard += decoder.decode(value, { stream: true });
+        }
+      };
+      await hear("event: ready");
+      expect(heard).toContain("retry: 5000");
+      heard = "";
+      // The buyer pays: the payment, then the worker's funding, change the deal. Only that it changed is said.
+      await http("POST", `/v1/test/payments/${paymentId}/pay`, { user: buyer });
+      await hear("event: changed\ndata: {}\n\n");
+      expect(heard).not.toContain(dealId);
+      await until(dealId, buyer, "ACTIVE");
+    } finally {
+      watching.abort();
+    }
+    // Nothing went wrong with live status's connection.
+    expect(reported.errors.filter(([where]) => where.startsWith("live"))).toEqual([]);
   });
 
   it("one deal over real HTTP, with the worker doing the rest", async () => {
@@ -730,8 +772,9 @@ describe("the running service in test mode", () => {
     const second = await start(config, { info: (event) => void events.push(event), error: (where) => void events.push(`error:${where}`) });
     expect((await fetch(`${second.url}/readyz`)).status).toBe(200);
     await second.stop();
-    // The worker may seal audit records before it stops, and says the chain's newest hash when it does: not an error.
-    expect(events.filter((event) => event !== "audit_head")).toEqual(["listening", "stopped"]);
+    // The worker may seal audit records before it stops, and says the chain's newest hash when it does; live status's
+    // connection says when it listens, in its own time. Neither is an error.
+    expect(events.filter((event) => event !== "audit_head" && event !== "live_listening")).toEqual(["listening", "stopped"]);
     await expect(fetch(`${second.url}/healthz`)).rejects.toThrow();
   });
 
@@ -801,6 +844,13 @@ describe("the running service in test mode", () => {
     );
     expect(await loginProblems(db.app, "app")).toEqual([]);
     expect(await loginProblems(db.audit, "audit")).toEqual([]);
+    // Live status's own login is held all the time: no more than the application's (review of #191). One that cannot be
+    // reached now is left to the feed, which keeps trying; pages check by themselves meanwhile.
+    await expect(checkLogins(db.app, db.audit, db.appUri)).resolves.toBeUndefined();
+    await expect(checkLogins(db.app, db.audit, db.ownerUri)).rejects.toThrow(/refused to start: the LIVE_DATABASE_URL login is a superuser/);
+    const unreachable = new URL(db.appUri);
+    unreachable.port = "1";
+    await expect(checkLogins(db.app, null, unreachable.toString())).resolves.toBeUndefined();
     expect(await loginProblems(db.audit, "app")).toEqual([
       "is not a member of escrow_app",
       "is a member of escrow_audit, which only the audit check's login may be",

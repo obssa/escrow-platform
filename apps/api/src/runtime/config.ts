@@ -22,6 +22,16 @@ const schema = z.object({
     .string()
     .regex(/^postgres(ql)?:\/\//, "must be a postgres:// address")
     .optional(),
+  /**
+   * Where live deal status listens for changes (ADR 0010): a connection that keeps its session, straight to PostgreSQL
+   * or through a pool in session mode, never one in transaction mode, where LISTEN hears nothing. Unset, DATABASE_URL,
+   * which is right only when that goes straight to PostgreSQL (the sandbox, the tests). Start-up checks that a notice
+   * sent through DATABASE_URL is heard, and says so when it is not.
+   */
+  LIVE_DATABASE_URL: z
+    .string()
+    .regex(/^postgres(ql)?:\/\//, "must be a postgres:// address")
+    .optional(),
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
   /**
@@ -123,6 +133,8 @@ export interface Config {
   readonly databaseUrl: string;
   readonly migrationDatabaseUrl: string | null;
   readonly auditDatabaseUrl: string | null;
+  /** Where live deal status listens (LIVE_DATABASE_URL); unset, the service's own DATABASE_URL. */
+  readonly liveDatabaseUrl?: string;
   readonly host: string;
   readonly port: number;
   /** Where the measurements are served; null for nowhere. */
@@ -198,6 +210,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     databaseUrl: value.DATABASE_URL,
     migrationDatabaseUrl: value.MIGRATION_DATABASE_URL ?? null,
     auditDatabaseUrl: value.AUDIT_DATABASE_URL ?? null,
+    ...(value.LIVE_DATABASE_URL === undefined ? {} : { liveDatabaseUrl: value.LIVE_DATABASE_URL }),
     host: value.HOST,
     port: value.PORT,
     metrics: value.METRICS_PORT === undefined ? null : { host: value.METRICS_HOST, port: value.METRICS_PORT },

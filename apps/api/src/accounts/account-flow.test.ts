@@ -231,6 +231,16 @@ describe("the PIN, devices and sessions", () => {
     clock.now += LIMITS.sessionIdleHours * HOUR + 1;
     expect(await sessionFor(context(), idle.session)).toBeNull();
 
+    // A page only waiting to be told of a change is let in, but is not use: it never keeps an idle session alive (ADR 0010).
+    const waiting = await account();
+    for (let n = 0; n < 2; n += 1) {
+      clock.now += 50 * MINUTE;
+      expect(await sessionFor(context(), waiting.session, { touch: false }), `wait ${n}`).not.toBeNull();
+    }
+    // 150 minutes after it was last used: gone, though it was asked about every 50.
+    clock.now += 50 * MINUTE;
+    expect(await sessionFor(context(), waiting.session, { touch: false })).toBeNull();
+
     const leaving = await account();
     await signOut(context(), (await sessionFor(context(), leaving.session)) as SessionInfo);
     expect(await sessionFor(context(), leaving.session)).toBeNull();

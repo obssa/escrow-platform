@@ -493,7 +493,7 @@ export type SessionInfo = {
  * hours old, on a device that is still trusted, for an account whose PIN is not blocked. Using it moves its idle time
  * on (written at most once a minute).
  */
-export async function sessionFor(ctx: AccountContext, bearer: string): Promise<SessionInfo | null> {
+export async function sessionFor(ctx: AccountContext, bearer: string, use: { readonly touch: boolean } = { touch: true }): Promise<SessionInfo | null> {
   if (bearer.length < 20 || bearer.length > 100) return null;
   const now = ctx.now();
   const found = await ctx.pool.query(
@@ -505,7 +505,9 @@ export async function sessionFor(ctx: AccountContext, bearer: string): Promise<S
   );
   const row = found.rows[0] as { id: string; account_id: string; proven_at: string; last_used_at: string } | undefined;
   if (row === undefined) return null;
-  if (now - Number(row.last_used_at) > MINUTE) await ctx.pool.query(`UPDATE app.sessions SET last_used_at = ${TS(2)} WHERE id = $1`, [row.id, now]);
+  // A page only waiting to be told of a change is not someone using the service: it never keeps a session alive.
+  if (use.touch && now - Number(row.last_used_at) > MINUTE)
+    await ctx.pool.query(`UPDATE app.sessions SET last_used_at = ${TS(2)} WHERE id = $1`, [row.id, now]);
   return { accountId: row.account_id, sessionId: row.id, provenAt: Number(row.proven_at) };
 }
 
