@@ -94,12 +94,12 @@ export function listenForChanges(options: LiveOptions): LiveFeed {
   };
 
   const lost = (lostClient: pg.Client, error?: unknown): void => {
+    // After close there is no client, so a connection lost then is nobody's.
     if (client !== lostClient) return;
     client = null;
     proven = false;
     if (proving !== null) clearTimeout(proving);
     proving = null;
-    if (closed) return;
     options.report("live_lost", error);
     // What changed while it was down is not known: every page reads its deal again, now and once it is back.
     missed = true;
