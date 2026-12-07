@@ -1,3 +1,4 @@
+import type { Socket } from "node:net";
 import { KEY_POINTS, TERMS_CHECK_CODES } from "@escrow/domain";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { SIGNATURE_HEADER } from "@escrow/payments";
@@ -1659,6 +1660,45 @@ describe("live deal status (ADR 0010)", () => {
       await until(() => heard.ended, "ended once the feed stopped hearing");
       const refused = await open(dealId, buyer);
       expect([refused.status, ((await refused.json()) as { code: string }).code]).toEqual([503, "LIVE_UNAVAILABLE"]);
+    } finally {
+      await server.close();
+      await feed.close();
+    }
+  });
+
+  it("ends a stream whose browser went before it was watched, and frees its place", async () => {
+    const real = listenForChanges({ connectionString: db.appUri, report: () => undefined, retryMs: 50 });
+    const sockets: Socket[] = [];
+    let cut = false;
+    // The browser's connection goes while the stream is being set up: by the time it watches, its socket is gone.
+    const feed: LiveFeed = {
+      watch: (dealId, changed) => {
+        if (cut) for (const each of sockets) each.destroy();
+        return real.watch(dealId, changed);
+      },
+      get watching() {
+        return real.watching;
+      },
+      get listening() {
+        return real.listening;
+      },
+      close: () => real.close(),
+    };
+    const { server, metrics, open, read } = await liveServer({ perPerson: 1, heartbeatMs: 60_000 }, feed);
+    try {
+      await until(() => feed.listening, "listening");
+      const { dealId, buyer } = await agreedOverHttp();
+      server.server.on("connection", (socket: Socket) => sockets.push(socket));
+      cut = true;
+      await expect(open(dealId, buyer)).rejects.toThrow();
+      expect(real.watching).toBe(0);
+      expect(metrics.render()).toContain("escrow_live_streams 0");
+      // Its one place is free again.
+      cut = false;
+      const again = await open(dealId, buyer);
+      expect(again.status).toBe(200);
+      const heard = read(again);
+      await until(() => heard.text.includes("event: ready"), "ready");
     } finally {
       await server.close();
       await feed.close();

@@ -2157,7 +2157,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
         const response = await route.handle(call);
         if (viewed !== null && response.status === 200) await recordView(ctx, call.staff.staffId, viewed.what, String(call.params["id"]), viewed.reason);
         if (response.replayed === true) reply.header("Idempotent-Replayed", "true");
-        if (route.live === true && response.live !== undefined) return stream(request, reply, response.live);
+        // Only a live route answers with `live`.
+        if (response.live !== undefined) return stream(request, reply, response.live);
         return reply.code(response.status).send(response.body);
       },
     });
@@ -2217,7 +2218,8 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       clearTimeout(ends);
       if (settling !== null) clearTimeout(settling);
       streams.delete(end);
-      const left = (perPerson.get(live.person) ?? 1) - 1;
+      // Counted when it opened, so it is there.
+      const left = (perPerson.get(live.person) as number) - 1;
       if (left <= 0) perPerson.delete(live.person);
       else perPerson.set(live.person, left);
       counted();
