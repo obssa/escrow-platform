@@ -133,7 +133,7 @@ R6's gate: every target in `02-architecture.md` met under load, and the findings
 | 15  | Staff say why before a deal, a dispute or an agreement is shown; the reason is kept with the view | Done (#190)        |
 | 16  | Live deal status: the deal page hears of each change at once (ADR 0010, #191)                     | Done (#191)        |
 | 17  | Dashboards, deal lists and statements read from a replica while it is close behind (ADR 0011)     | Done (#192)        |
-| 18  | Traces: a deal followed from the API call through the worker to the provider (ADR 0012)           | Done (#194)         |
+| 18  | Traces: a deal followed from the API call through the worker to the provider (ADR 0012)           | Done (#194)        |
 | 4   | Load test at 30,000 users: the k6 run and a nightly small run in CI ready (#185); the 30,000 run  | Waits on the owner |
 | 5   | Penetration test                                                                                  | Waits on the owner |
 
