@@ -1591,6 +1591,13 @@ describe("live deal status (ADR 0010)", () => {
       heard.text = "";
       await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
       await until(() => heard.text.includes("event: changed"), "changed");
+      // Opening a payment is two commits (made, then opened at the provider): each a change. Quiet once both are told.
+      let quietSince = heard.text.length;
+      for (let settled = 0; settled < 3; ) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        settled = heard.text.length === quietSince ? settled + 1 : 0;
+        quietSince = heard.text.length;
+      }
       heard.text = "";
       await db.owner.query("UPDATE app.payments SET watch_asked_at = now() WHERE deal_id = $1", [dealId]);
       await db.owner.query("UPDATE app.payments SET state = state WHERE deal_id = $1", [dealId]);
