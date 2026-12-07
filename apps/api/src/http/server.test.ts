@@ -3,6 +3,7 @@ import { KEY_POINTS, TERMS_CHECK_CODES } from "@escrow/domain";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { SIGNATURE_HEADER } from "@escrow/payments";
 import type { FastifyInstance } from "fastify";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type CheckedAnswers, checkAnswers, missingFrom } from "../../test/answers.js";
 import { SoftAuthenticator } from "../../test/authenticator.js";
@@ -14,6 +15,7 @@ import { processInbox, processOutbox } from "../deals/worker.js";
 import { LIVE_CHANNEL, type LiveFeed, listenForChanges } from "../platform/live.js";
 import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
+import { followReplica, sqlPositions } from "../platform/replica.js";
 import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
@@ -1492,6 +1494,44 @@ describe("payment links over HTTP (R3 step 4)", () => {
     const period = "from=2026-01-01&to=2026-12-31";
     const statement = await call("GET", `/v1/orgs/${org}/statement?${period}`, { user: owner });
     expect([statement.status, statement.body.deals, statement.body.totals.length]).toEqual([200, 1, 7]);
+
+    // With a replica (ADR 0011), the same answers come from it: here a pool that may only read stands in, so any write
+    // on these routes would fail. Who may read is still checked on the primary.
+    const standIn = new pg.Pool({ connectionString: db.appUri, max: 2, options: "-c default_transaction_read_only=on" });
+    // Its lag is measured elsewhere (level), so every query the stand-in sees is a route's read; a read it failed would
+    // be said in the log and made again on the primary.
+    const failed: unknown[] = [];
+    const reads = followReplica({
+      primary: db.app,
+      replica: standIn,
+      positions: sqlPositions(db.app, db.app, "level"),
+      checkEveryMs: 20,
+      log: { info: () => undefined, error: (_, error) => void failed.push(error) },
+    });
+    const replicated = buildServer({ ctx: { ...context(), reads }, auth: testAuthenticator() });
+    try {
+      for (let wait = 0; !reads.inUse && wait < 250; wait += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads.inUse).toBe(true);
+      const read = async (url: string, user: string) => {
+        const answer = await replicated.inject({ method: "GET", url, headers: { "x-test-user": user } });
+        return { status: answer.statusCode, body: JSON.parse(answer.body) };
+      };
+      const fromReplica = [
+        await read(`/v1/orgs/${org}/deals?view=unpaid`, owner),
+        await read(`/v1/orgs/${org}/summary`, owner),
+        await read(`/v1/orgs/${org}/statement?${period}`, owner),
+      ];
+      expect(fromReplica.map((each) => each.status)).toEqual([200, 200, 200]);
+      expect(fromReplica[0]?.body.deals.map((d: { id: string }) => d.id)).toEqual([bought.body.id]);
+      expect(fromReplica[1]?.body).toEqual(summary.body);
+      expect(fromReplica[2]?.body).toEqual(statement.body);
+      expect([standIn.totalCount > 0, failed, reads.inUse]).toEqual([true, [], true]);
+      expect((await read(`/v1/orgs/${org}/summary`, buyer)).body.code).toBe("NOT_FOUND");
+    } finally {
+      await reads.close();
+      await replicated.close();
+      await standIn.end();
+    }
     for (const query of ["from=2026-01-01", "from=2026-02-30&to=2026-03-01", "from=2026-03-01&to=2026-02-01", "from=2025-01-01&to=2026-12-31"])
       expect((await call("GET", `/v1/orgs/${org}/statement?${query}`, { user: owner })).body.code).toBe("INVALID_REQUEST");
     const exportBody = { kind: "deals", from: "2026-01-01", to: "2026-12-31" };

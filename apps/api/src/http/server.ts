@@ -63,6 +63,7 @@ import type { Answer, Json } from "../platform/idempotency.js";
 import type { LiveFeed } from "../platform/live.js";
 import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
+import type { Reads } from "../platform/replica.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
 import { recordView, VIEW_REASONS, type Viewed, viewReasonOf } from "../staff/views.js";
@@ -130,7 +131,11 @@ type Access =
 export type ServerContext = ReleaseContext &
   AccountContext &
   Pick<WebhookContext, "webhooks"> &
-  Pick<TelegramContext, "telegram" | "pacer"> & { readonly limiter: RateLimiter };
+  Pick<TelegramContext, "telegram" | "pacer"> & {
+    readonly limiter: RateLimiter;
+    /** A replica for dashboards, lists and statements (ADR 0011); unset, they read from the primary. */
+    readonly reads?: Reads;
+  };
 
 export interface Call {
   readonly ctx: ServerContext;

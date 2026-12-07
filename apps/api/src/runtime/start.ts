@@ -15,12 +15,13 @@ import { LoggableError } from "../platform/loggable.js";
 import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
 import { databaseLimiter } from "../platform/rate-limits.js";
+import { followReplica, sqlPositions } from "../platform/replica.js";
 import { telegramClient } from "../platform/telegram-client.js";
 import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import { databasePacer } from "../telegram/pace.js";
 import type { Config } from "./config.js";
-import { checkLogins } from "./logins.js";
+import { checkLogins, loginProblems } from "./logins.js";
 import { type MetricsServer, scrape, serveMetrics } from "./metrics-server.js";
 import { chapaReport, chapaSandbox, createSandbox } from "./sandbox.js";
 import { runWorker, WORKER_STEPS } from "./worker-loop.js";
@@ -75,6 +76,9 @@ export const AUDIT_CHECK_LIMITS = { connectMs: 10_000, queryMs: 120_000 } as con
 
 /** The measurements' own connection: it gives up quickly, and a scrape gives up sooner still (metrics-server.ts). */
 export const OBSERVE_LIMITS = { connectMs: 2_000, queryMs: 5_000 } as const;
+/** A replica's reads, and its checks: one that hangs fails them, never holds a request or the follower for ever. */
+export const REPLICA_LIMITS = { connectMs: 2_000, queryMs: 30_000 } as const;
+export const REPLICA_CHECK_LIMITS = { connectMs: 2_000, queryMs: 2_000 } as const;
 
 /** The application's connection pool. A connection that breaks while idle is reported and replaced; it must never crash the process. */
 export function connect(
@@ -85,10 +89,41 @@ export function connect(
   const pool = new pg.Pool({
     connectionString: config.databaseUrl,
     max: config.poolSize,
+    // A connection whose other end is gone (a failover, a cut link) is noticed, not waited on (review of #192).
+    keepAlive: true,
     ...(limits === undefined ? {} : { connectionTimeoutMillis: limits.connectMs, query_timeout: limits.queryMs }),
   });
   pool.on("error", (error) => report.error("database_pool", error));
   return pool;
+}
+
+/**
+ * Follows the replica at `url` (ADR 0011): its reads on a pool of their own, its lag measured on one connection to each
+ * side, so a busy pool is never counted as lag, and its login checked before it is first used (review of #192).
+ */
+function followReplicaOf(url: string, config: Pick<Config, "databaseUrl" | "poolSize">, primary: pg.Pool, metrics: Metrics, report: Reporter) {
+  const replica = connect({ databaseUrl: url, poolSize: config.poolSize }, report, REPLICA_LIMITS);
+  const checkPrimary = connect({ databaseUrl: config.databaseUrl, poolSize: 1 }, report, REPLICA_CHECK_LIMITS);
+  const checkReplica = connect({ databaseUrl: url, poolSize: 1 }, report, REPLICA_CHECK_LIMITS);
+  const reads = followReplica({
+    primary,
+    replica,
+    positions: sqlPositions(checkPrimary, checkReplica),
+    admit: () => loginProblems(checkReplica, "app"),
+    report: (state) => {
+      metrics.set("escrow_replica_in_use", "1 while reads for dashboards, lists and statements go to the replica.", {}, state.inUse ? 1 : 0);
+      // Not a number while it cannot be measured: an old figure would look current.
+      metrics.set("escrow_replica_lag_seconds", "How far the replica was behind the primary at its last check.", {}, (state.lagMs ?? Number.NaN) / 1000);
+    },
+    log: report,
+  });
+  return {
+    reads,
+    close: async () => {
+      await reads.close();
+      await Promise.all([replica.end(), checkPrimary.end(), checkReplica.end()]);
+    },
+  };
 }
 
 /** How many items the worker handles at once on a pool of this size: half of it, between 1 and 8. */
@@ -115,7 +150,10 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   const auditPool = config.auditDatabaseUrl === null ? null : connect({ databaseUrl: config.auditDatabaseUrl, poolSize: 1 }, report, AUDIT_CHECK_LIMITS);
   // The logins are what they should be, or the service does not start (security review, 1 Dec 2026).
   try {
-    await checkLogins(pool, auditPool, config.liveDatabaseUrl ?? null);
+    await checkLogins(pool, auditPool, [
+      ...(config.liveDatabaseUrl === undefined ? [] : [["LIVE_DATABASE_URL", config.liveDatabaseUrl] as const]),
+      ...(config.readReplicaUrl === undefined ? [] : [["READ_REPLICA_URL", config.readReplicaUrl] as const]),
+    ]);
   } catch (error) {
     await pool.end();
     await auditPool?.end();
@@ -151,8 +189,12 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await auditPool?.end();
       throw error;
     }
+  // A replica for dashboards, lists and statements (ADR 0011): used while it is less than two seconds behind the primary.
+  const replica = config.readReplicaUrl === undefined ? null : followReplicaOf(config.readReplicaUrl, config, pool, metrics, report);
+  const reads = replica?.reads ?? null;
   const ctx: ServerContext = {
     pool,
+    ...(reads === null ? {} : { reads }),
     // Counted in the database, so every process of the service shares the limits (R6).
     limiter: databaseLimiter(pool),
     // Telegram's limits, kept by every worker together by the database's clock (ADR 0009).
@@ -280,6 +322,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await app.close();
       await live.close();
       await worker;
+      await replica?.close();
       await pool.end();
       await auditPool?.end();
       await observePool?.end();

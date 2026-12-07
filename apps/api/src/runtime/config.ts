@@ -32,6 +32,14 @@ const schema = z.object({
     .string()
     .regex(/^postgres(ql)?:\/\//, "must be a postgres:// address")
     .optional(),
+  /**
+   * A replica of the database that dashboards, lists and statements read from (ADR 0011), with a login of the same
+   * power as DATABASE_URL's. Used only while it is less than two seconds behind; unset, everything reads the primary.
+   */
+  READ_REPLICA_URL: z
+    .string()
+    .regex(/^postgres(ql)?:\/\//, "must be a postgres:// address")
+    .optional(),
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(0).max(65_535).default(8080),
   /**
@@ -135,6 +143,8 @@ export interface Config {
   readonly auditDatabaseUrl: string | null;
   /** Where live deal status listens (LIVE_DATABASE_URL); unset, the service's own DATABASE_URL. */
   readonly liveDatabaseUrl?: string;
+  /** The replica for dashboards, lists and statements (READ_REPLICA_URL, ADR 0011); unset, none. */
+  readonly readReplicaUrl?: string;
   readonly host: string;
   readonly port: number;
   /** Where the measurements are served; null for nowhere. */
@@ -173,6 +183,8 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     clash.push("STAFF_CLIENT_SECRET: must differ from API_CLIENT_SECRET, which the public web app holds");
   // A staff passkey must never be usable on the web app, nor a customer's on the back office (review of #74).
   if (value.STAFF_PASSKEY_ORIGIN === value.PASSKEY_ORIGIN) clash.push("STAFF_PASSKEY_ORIGIN: must differ from PASSKEY_ORIGIN");
+  // The primary is no replica: it would only double the connections (review of #192).
+  if (value.READ_REPLICA_URL === value.DATABASE_URL) clash.push("READ_REPLICA_URL: must be a replica, not DATABASE_URL");
   // Each key is its own, so a rotation of one never touches another, a key kept from one purpose is never reused for
   // another, and a rotation that changes nothing is a mistake (review of #97).
   const keys = [
@@ -211,6 +223,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     migrationDatabaseUrl: value.MIGRATION_DATABASE_URL ?? null,
     auditDatabaseUrl: value.AUDIT_DATABASE_URL ?? null,
     ...(value.LIVE_DATABASE_URL === undefined ? {} : { liveDatabaseUrl: value.LIVE_DATABASE_URL }),
+    ...(value.READ_REPLICA_URL === undefined ? {} : { readReplicaUrl: value.READ_REPLICA_URL }),
     host: value.HOST,
     port: value.PORT,
     metrics: value.METRICS_PORT === undefined ? null : { host: value.METRICS_HOST, port: value.METRICS_PORT },
