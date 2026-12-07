@@ -341,12 +341,13 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await live.close();
       await worker;
       await replica?.close();
-      // What is left is sent before the process ends.
       stopTracing();
-      await exporter?.close();
       await pool.end();
       await auditPool?.end();
       await observePool?.end();
+      // What is left is sent before the process ends, with the database already let go: a slow collector holds up
+      // only itself, for at most a few seconds.
+      await exporter?.close();
       report.info("stopped");
     },
   };

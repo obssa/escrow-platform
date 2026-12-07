@@ -48,10 +48,11 @@ const schema = z.object({
     .string()
     .regex(/^https?:\/\/\S+$/, "must be an http:// or https:// address")
     .optional(),
-  OTEL_TRACES_SAMPLER_ARG: z.coerce.number().min(0).max(1).default(0.1),
+  // Set but empty is unset, not 0: an empty number would otherwise read as "keep no traces".
+  OTEL_TRACES_SAMPLER_ARG: z.preprocess((given) => (given === "" ? undefined : given), z.coerce.number().min(0).max(1).default(0.1)),
   OTEL_SERVICE_NAME: z
     .string()
-    .regex(/^[a-z][a-z0-9-]{0,62}$/, "lowercase letters, digits and dashes")
+    .regex(/^[A-Za-z][A-Za-z0-9_.-]{0,62}$/, "a letter, then letters, digits, dots, dashes or underscores")
     .default("escrow-api"),
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(0).max(65_535).default(8080),

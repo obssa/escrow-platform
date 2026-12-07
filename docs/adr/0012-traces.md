@@ -20,12 +20,15 @@ Context, section 3.2; read 7 Dec 2026). `platform/tracing.ts`.
 
 ## 2. What is traced
 
-- **Each API request** (not the live streams, which last minutes): a server span named by the method and the route's
-  pattern (`POST /v1/deals/:id/accept`), never the address called; its status, or the refusal's code.
+- **Each API request** (not the live streams, which last minutes, nor `/healthz` and `/readyz`, which are asked every
+  few seconds): a server span named by the method and the route's pattern (`POST /v1/deals/:id/accept`), never the
+  address called; its status, and a refusal's code. A refusal is an answer, not a failure, unless its status says the
+  service failed (5xx, such as `PROVIDER_UNAVAILABLE`).
 - **Each provider call** (`platform/traced-provider.ts`): a client span per call (`provider createTransfer`), with the
   provider's code and the answer's code (`ok`, `UNAVAILABLE`). Outside the circuit breaker, so a call it answers at once
   is traced too.
 - **Each message the worker handles**: a consumer span (`outbox payout.send`, `inbox collection`), with its outcome.
+  A failure is recorded inside the span, so its log line and the `worker.set_aside` alert it may raise carry the trace.
   The outbox and the inbox keep the `traceparent` they were stored in (migration 0076): the worker's span is a child of
   the API call that published the message, or of the provider's callback that brought it. So a payout is one trace from
   the buyer accepting to the transfer sent, and the provider's callback starts the trace of its settlement.
@@ -47,15 +50,31 @@ request starts its own trace.
 
 - A trace is kept or dropped whole, decided at its first span: `OTEL_TRACES_SAMPLER_ARG` of them (0 to 1, default 0.1).
   Its context travels either way, marked, so a worker never keeps half of a dropped trace.
-- Finished spans wait in memory, at most 4,096, and are sent in batches of 512 every 5 seconds, one request at a time,
-  each with 5 seconds to answer. A span that does not fit, or a batch the collector does not take, is dropped and
-  counted (`escrow_trace_spans_dropped_total`), never sent again: a collector that is down costs no memory and holds no
-  request up. The log says `traces` once when sending starts failing and `traces_sent_again` once it works.
+- Finished spans wait in memory and are sent in batches of 512 every 5 seconds, one request at a time, each with 5
+  seconds to answer. At most 4,096 spans wait or are being sent; one more is dropped. A span that does not fit, or a
+  batch the collector does not take, is dropped and counted (`escrow_trace_spans_dropped_total`), never sent again: a
+  collector that is slow or down costs no more memory and holds no request up. The answer's body is read away so its
+  connection is used again. The log says `traces` once when sending starts failing and `traces_sent_again` once it
+  works.
+- At a stop, what is left is sent after the database connections are closed, for at most 3 seconds; then the rest is
+  dropped and counted.
+- Recording a span never changes what the work did: a span sink that throws loses the span, nothing else.
 - Each log line written inside a kept trace carries its `trace_id`, so Grafana can go from a log line to its trace.
 - Unset `OTEL_EXPORTER_OTLP_ENDPOINT`: nothing is traced, and the code runs as before.
 
-## 5. Not done
+## 5. The stored context
+
+The `trace` columns (migration 0076) are nullable with no default and no check, so adding them changes only the
+catalogue: no scan and no rewrite of the queues, under a 5-second lock timeout. Nothing checks the value as it is
+written, because only the service writes it, from ids it made; the worker reads it through `parseTraceparent`, which
+treats anything that is not a `traceparent` as none, so a bad value can never fail a message.
+
+## 6. Not done
 
 - No collector runs in the sandbox or CI: the tests check the format against the specification, and that a payout's
   trace runs from the API call through the worker to the provider. Tempo and its Grafana data source come with the
   servers.
+- `OTEL_TRACES_SAMPLER` is not read: the sampler is always "a share of new traces, kept whole" (as
+  `parentbased_traceidratio`), and `OTEL_TRACES_SAMPLER_ARG` is its share. Set but empty is unset (0.1).
+- An API request's unexpected failure is logged by the server's error handler after its span has ended, so that log
+  line carries no `trace_id`; the span is marked failed with the error's kind. The worker's failures do carry it.

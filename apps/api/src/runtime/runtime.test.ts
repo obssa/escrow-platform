@@ -48,8 +48,11 @@ describe("configuration", () => {
     expect((readConfig(base) as { value: object }).value).not.toHaveProperty("traces");
     const set = readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector:4318" });
     expect(set.ok && set.value.traces).toEqual({ endpoint: "http://collector:4318", sampleRatio: 0.1, service: "escrow-api" });
-    const all = readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector", OTEL_TRACES_SAMPLER_ARG: "1", OTEL_SERVICE_NAME: "escrow-worker" });
-    expect(all.ok && all.value.traces).toEqual({ endpoint: "https://collector", sampleRatio: 1, service: "escrow-worker" });
+    const all = readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector", OTEL_TRACES_SAMPLER_ARG: "1", OTEL_SERVICE_NAME: "escrow.worker_2" });
+    expect(all.ok && all.value.traces).toEqual({ endpoint: "https://collector", sampleRatio: 1, service: "escrow.worker_2" });
+    // Set but empty is unset: the default share, not none.
+    const empty = readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector", OTEL_TRACES_SAMPLER_ARG: "" });
+    expect(empty.ok && empty.value.traces?.sampleRatio).toBe(0.1);
     for (const wrong of [{ OTEL_EXPORTER_OTLP_ENDPOINT: "collector:4318" }, { OTEL_TRACES_SAMPLER_ARG: "2" }, { OTEL_SERVICE_NAME: "Escrow API" }])
       expect(readConfig({ ...base, OTEL_EXPORTER_OTLP_ENDPOINT: "http://collector:4318", ...wrong }).ok).toBe(false);
   });
@@ -878,8 +881,11 @@ describe("the running service in test mode", () => {
     try {
       const service = await start(config, { info: () => {}, error: () => {} });
       expect((await fetch(`${service.url}/readyz`)).status).toBe(200);
+      expect((await fetch(`${service.url}/v1/links/nosuchcode`)).status).toBe(404);
       await service.stop();
-      expect(bodies.join("\n")).toMatch(/^\/v1\/traces .*"name":"GET \/readyz"/m);
+      // The request, not the health check, which is asked every few seconds and not traced.
+      expect(bodies.join("\n")).toMatch(/^\/v1\/traces .*"name":"GET \/v1\/links\/:code"/m);
+      expect(bodies.join("\n")).not.toContain("readyz");
     } finally {
       stopTracing();
       await new Promise((resolve) => collector.close(resolve));

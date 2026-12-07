@@ -64,7 +64,7 @@ import type { LiveFeed } from "../platform/live.js";
 import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import type { Reads } from "../platform/replica.js";
-import { type Attributes, annotate, inSpan } from "../platform/tracing.js";
+import { type Attributes, annotate, failSpan, inSpan } from "../platform/tracing.js";
 import { enrol, enrolOptions, staffSignIn, staffSignInOptions, staffSignOut, staffSteppedUp, staffStepUp, staffStepUpOptions } from "../staff/staff-flow.js";
 import { approveChange, disableStaff, listChanges, listTeam, proposeInvite, proposePasskey, proposeRole, refuseChange } from "../staff/team-flow.js";
 import { recordView, VIEW_REASONS, type Viewed, viewReasonOf } from "../staff/views.js";
@@ -128,10 +128,10 @@ type Access =
   /** A payment provider, proven by the signature on the body. */
   | "provider";
 
-/** Everything a request may need: the deal and money code's context, and the accounts'. */
 /**
- * Runs a request in a server span (ADR 0012). A refusal is an answer, not a failure: the span records its code and is
- * not marked failed; the refusal still goes on to be answered as a problem.
+ * Runs a request in a server span (ADR 0012). A refusal is an answer: the span records its code and its status, and
+ * is marked failed only when the status says the service failed (5xx); the refusal still goes on to be answered as a
+ * problem.
  */
 async function traced<T>(name: string, attributes: Attributes, work: () => Promise<T>): Promise<T> {
   const held: { refused?: Refusal } = {};
@@ -140,7 +140,9 @@ async function traced<T>(name: string, attributes: Attributes, work: () => Promi
       return await work();
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
-      annotate({ "escrow.outcome": error.error.code });
+      const status = problem(error.error).status;
+      annotate({ "escrow.outcome": error.error.code, "http.response.status_code": status });
+      if (status >= 500) failSpan(error);
       held.refused = error;
       return null;
     }
@@ -149,6 +151,7 @@ async function traced<T>(name: string, attributes: Attributes, work: () => Promi
   return done as T;
 }
 
+/** Everything a request may need: the deal and money code's context, and the accounts'. */
 export type ServerContext = ReleaseContext &
   AccountContext &
   Pick<WebhookContext, "webhooks"> &
@@ -2192,10 +2195,11 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       // A HEAD of a stream would hold a stream's place for its whole life, with nothing to show for it.
       ...(route.live === true ? { exposeHeadRoute: false } : {}),
       handler: (request, reply) =>
-        route.live === true
+        // Each request in a span of its own (ADR 0012), named by its route's pattern; a refusal is an answer, not a
+        // failure. Not the live streams, which last minutes, nor the health checks, which are asked every few seconds.
+        route.live === true || route.path === "/healthz" || route.path === "/readyz"
           ? answer(request, reply)
-          : // Each request in a span of its own (ADR 0012), named by its route's pattern; a refusal is an answer, not a failure.
-            traced(`${route.method} ${route.path}`, { "http.request.method": route.method, "http.route": route.path }, () => answer(request, reply)),
+          : traced(`${route.method} ${route.path}`, { "http.request.method": route.method, "http.route": route.path }, () => answer(request, reply)),
     });
   }
 

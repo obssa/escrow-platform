@@ -168,7 +168,12 @@ describe("one deal over HTTP, from proposal to the seller being paid", () => {
     expect(callback.traceId).not.toBe(acceptance.traceId);
     // A refusal is an answer, not a failure; a deal id that is not one is not recorded.
     const refused = spans.filter((span) => span.name === "GET /v1/deals/:id").at(-1) as FinishedSpan;
-    expect([refused.failed, refused.attributes["escrow.outcome"], refused.attributes["escrow.deal_id"]]).toEqual([false, "NOT_FOUND", undefined]);
+    expect([
+      refused.failed,
+      refused.attributes["escrow.outcome"],
+      refused.attributes["http.response.status_code"],
+      refused.attributes["escrow.deal_id"],
+    ]).toEqual([false, "NOT_FOUND", 404, undefined]);
     expect(spans.some((span) => span.failed)).toBe(false);
     expect(unexpected).toEqual([]);
   });
@@ -756,9 +761,21 @@ describe("refusals", () => {
   it("a provider outage is reported as temporary", async () => {
     const { dealId, buyer } = await agreedOverHttp();
     sim.faults.outages = 1;
-    const down = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
-    expect([down.status, down.body.code]).toEqual([503, "PROVIDER_UNAVAILABLE"]);
-    expect((await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer })).status).toBe(200);
+    // Traced (ADR 0012): a refusal that says the service failed (5xx) marks its span failed; one that does not, not.
+    const spans: FinishedSpan[] = [];
+    startTracing({ add: (span) => void spans.push(span) }, 1);
+    try {
+      const down = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+      expect([down.status, down.body.code]).toEqual([503, "PROVIDER_UNAVAILABLE"]);
+      expect((await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer })).status).toBe(200);
+      expect((await call("GET", "/healthz")).status).toBe(200);
+    } finally {
+      stopTracing();
+    }
+    expect(spans.map((span) => [span.name, span.failed, span.attributes["http.response.status_code"], span.attributes["error.type"]])).toEqual([
+      ["POST /v1/deals/:id/payments", true, 503, "PROVIDER_UNAVAILABLE"],
+      ["POST /v1/deals/:id/payments", false, 200, undefined],
+    ]);
   });
 
   it("the wrong content type, an oversized body, a bad address and an unknown route are each refused cleanly", async () => {

@@ -2,7 +2,7 @@ import { ok } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { transact } from "../platform/db.js";
 import { backoffSeconds, type Claim, failedOnce, finish, publish, type QueueName, retryLater, setAside, takeInbox, takeOutbox } from "../platform/queue.js";
-import { type Attributes, annotate, inSpan } from "../platform/tracing.js";
+import { type Attributes, annotate, failSpan, inSpan } from "../platform/tracing.js";
 import { settlePayment } from "./funding-flow.js";
 import { sendRefund, settleRefund } from "./refund-flow.js";
 import { type ReleaseContext, sendPayout, settlePayout } from "./release-flow.js";
@@ -73,39 +73,41 @@ async function handle(
   span: { readonly name: string; readonly attributes: Attributes },
   run: () => Promise<string | null>,
 ): Promise<keyof Pass> {
-  try {
-    // Continues the trace the row was stored in (ADR 0012): the API call that published it, or the callback that brought it.
-    const later = await inSpan(
-      span.name,
-      "consumer",
-      { "escrow.queue": queue, ...span.attributes },
-      async () => {
-        const outcome = await run();
-        annotate({ "escrow.outcome": outcome ?? "done" });
-        return outcome;
-      },
-      row.trace,
-    );
-    if (later === null) {
-      await finish(db, queue, row);
-      return "handled";
-    }
-    await retryLater(db, queue, row, later, LATER_DELAY_SECONDS[later] ?? options.retrySeconds);
-    return "deferred";
-  } catch (error) {
-    options.onError?.(error);
-    const code = errorCode(error);
-    if (row.failures + 1 >= MAX_FAILURES) {
-      // Only the worker that still holds the row sets it aside and raises the alert, both or neither (review of #52).
-      await transact(ctx.pool, async (tx) => {
-        if (await setAside(tx, queue, row, code)) await publish(tx, ctx.mode, "worker.set_aside", { queue, rowId: row.id, code });
-        return ok(null);
-      });
-    } else {
-      await failedOnce(db, queue, row, code, backoffSeconds(row.failures, options.retrySeconds));
-    }
-    return "failed";
-  }
+  // The row is handled in a span that continues the trace it was stored in (ADR 0012): the API call that published it,
+  // or the callback that brought it. Its failure is recorded inside the span too, so the failure's log line and the
+  // alert it may raise carry the trace.
+  return inSpan(
+    span.name,
+    "consumer",
+    { "escrow.queue": queue, ...span.attributes },
+    async () => {
+      try {
+        const later = await run();
+        annotate({ "escrow.outcome": later ?? "done" });
+        if (later === null) {
+          await finish(db, queue, row);
+          return "handled";
+        }
+        await retryLater(db, queue, row, later, LATER_DELAY_SECONDS[later] ?? options.retrySeconds);
+        return "deferred";
+      } catch (error) {
+        failSpan(error);
+        options.onError?.(error);
+        const code = errorCode(error);
+        if (row.failures + 1 >= MAX_FAILURES) {
+          // Only the worker that still holds the row sets it aside and raises the alert, both or neither (review of #52).
+          await transact(ctx.pool, async (tx) => {
+            if (await setAside(tx, queue, row, code)) await publish(tx, ctx.mode, "worker.set_aside", { queue, rowId: row.id, code });
+            return ok(null);
+          });
+        } else {
+          await failedOnce(db, queue, row, code, backoffSeconds(row.failures, options.retrySeconds));
+        }
+        return "failed";
+      }
+    },
+    row.trace,
+  );
 }
 
 /**

@@ -1,5 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { annotate, type FinishedSpan, inSpan, otlpBody, otlpExporter, parseTraceparent, startTracing, stopTracing, traceId, traceparent } from "./tracing.js";
+import {
+  annotate,
+  type FinishedSpan,
+  failSpan,
+  inSpan,
+  otlpBody,
+  otlpExporter,
+  parseTraceparent,
+  startTracing,
+  stopTracing,
+  traceId,
+  traceparent,
+} from "./tracing.js";
 
 /** Traces (ADR 0012), with no collector: spans are kept in a list. */
 
@@ -61,6 +73,34 @@ describe("trace context", () => {
     expect(JSON.stringify(kept)).not.toContain("1000123");
     expect(BigInt(root.end)).toBeGreaterThanOrEqual(BigInt(child.end));
     expect(BigInt(root.start)).toBeGreaterThan(BigInt(Date.now() - 60_000) * 1_000_000n);
+  });
+
+  it("records a failure handled inside a span, never a name that is not a plain word, and loses only the span when its sink throws", async () => {
+    startTracing(sink, 1);
+    const weird = Object.assign(new Error("x"), { name: "Error: the buyer's account 1000123" });
+    await expect(inSpan("weird", "internal", {}, () => Promise.reject(weird))).rejects.toBe(weird);
+    // Handled inside: the span is failed, the work's answer stands; the first failure's kind is the one kept.
+    const answer = await inSpan("handled", "consumer", {}, async () => {
+      failSpan(Object.assign(new Error("no"), { code: "UNAVAILABLE" }));
+      failSpan(new RangeError("later"));
+      return "failed";
+    });
+    failSpan(new Error("outside any span: nothing happens"));
+    expect(answer).toBe("failed");
+    expect(kept.map((span) => [span.name, span.failed, span.attributes["error.type"]])).toEqual([
+      ["weird", true, "Error"],
+      ["handled", true, "UNAVAILABLE"],
+    ]);
+    // A sink that throws never changes what the work did.
+    startTracing(
+      {
+        add: () => {
+          throw new Error("full");
+        },
+      },
+      1,
+    );
+    expect(await inSpan("money step", "consumer", {}, async () => "done")).toBe("done");
   });
 
   it("continues a stored trace as its child, keeps or drops a trace as a whole, and starts a new one from a bad parent", async () => {
@@ -128,7 +168,7 @@ describe("sending spans", () => {
                     { key: "http.route", value: { stringValue: "/v1/deals" } },
                     { key: "http.response.status_code", value: { intValue: "201" } },
                   ],
-                  status: { code: 1 },
+                  status: { code: 0 },
                 },
                 expect.objectContaining({ spanId: "0000000000000003", parentSpanId: "0000000000000001", kind: 3, status: { code: 2 } }),
               ],
@@ -205,6 +245,70 @@ describe("sending spans", () => {
     ]);
     await slow.close();
     await exporter.close();
+  });
+
+  it("holds no more than it may while the collector hangs, and stops in time however long it hangs", async () => {
+    const dropped: [number, string][] = [];
+    const sent: number[] = [];
+    let started = 0;
+    const hanging = otlpExporter({
+      endpoint: "http://collector:4318",
+      service: "escrow-api",
+      batch: 2,
+      most: 3,
+      everyMs: 60_000,
+      closeMs: 50,
+      // Answers only when told to stop: a collector that takes the connection and never replies.
+      send: (_url, init) => {
+        started += 1;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      },
+      dropped: (count, why) => void dropped.push([count, why]),
+    });
+    // Two go out and hang; the one being sent still counts, so only one more may wait, then each is dropped.
+    for (const n of [1, 2, 3, 4, 5]) hanging.add(span(n));
+    expect([started, dropped]).toEqual([
+      1,
+      [
+        [1, "full"],
+        [1, "full"],
+      ],
+    ]);
+    const stopped = Date.now();
+    await hanging.close();
+    expect(Date.now() - stopped).toBeLessThan(2_000);
+    // What was sending and what waited: abandoned and counted.
+    expect(dropped.slice(2)).toEqual([
+      [2, "failed"],
+      [1, "failed"],
+    ]);
+    hanging.add(span(6));
+    expect(dropped.at(-1)).toEqual([1, "full"]);
+
+    // A collector that answers with a body: read away, and what waits at the close is sent.
+    const answering = otlpExporter({
+      endpoint: "http://collector:4318",
+      service: "escrow-api",
+      everyMs: 60_000,
+      send: async (_url, init) => {
+        sent.push((JSON.parse(String(init?.body)).resourceSpans[0].scopeSpans[0].spans as unknown[]).length);
+        return new Response('{"partialSuccess":{}}');
+      },
+      log: {
+        info: () => {
+          throw new Error("a log that throws");
+        },
+        error: () => {
+          throw new Error("a log that throws");
+        },
+      },
+    });
+    answering.add(span(1));
+    answering.add(span(2));
+    await answering.close();
+    expect(sent).toEqual([2]);
   });
 
   it("sends by itself every few seconds", async () => {

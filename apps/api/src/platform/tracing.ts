@@ -52,6 +52,7 @@ interface Active {
   readonly spanId: string;
   readonly sampled: boolean;
   readonly attributes: Attributes;
+  failed: boolean;
 }
 
 const store = new AsyncLocalStorage<Active>();
@@ -94,6 +95,17 @@ export function traceId(): string | null {
   return active?.sampled === true ? active.traceId : null;
 }
 
+/**
+ * Marks the current span failed by `error`'s kind, for a failure that is handled inside it and not thrown out of it
+ * (the worker records a failed row and carries on).
+ */
+export function failSpan(error: unknown): void {
+  const active = store.getStore();
+  if (active === undefined) return;
+  active.failed = true;
+  active.attributes["error.type"] ??= errorType(error);
+}
+
 /** Adds attributes to the current span, once they are known (a deal's id, an outcome). */
 export function annotate(attributes: Attributes): void {
   const active = store.getStore();
@@ -118,36 +130,47 @@ export async function inSpan<T>(name: string, kind: SpanKind, attributes: Attrib
     // A trace is kept or not as a whole: decided at its first span.
     sampled: outer === undefined ? random() < ratio : outer.sampled,
     attributes: { ...attributes },
+    failed: false,
   };
   const start = nanos();
-  let failed = false;
   try {
     return await store.run(active, work);
   } catch (error) {
-    failed = true;
-    active.attributes["error.type"] = errorType(error);
+    active.failed = true;
+    active.attributes["error.type"] ??= errorType(error);
     throw error;
   } finally {
+    // Recording a span never changes what the work did: a sink that throws loses the span, nothing else.
     if (active.sampled)
-      to.add({
-        traceId: active.traceId,
-        spanId: active.spanId,
-        parentSpanId: outer?.spanId ?? null,
-        name,
-        kind,
-        start,
-        end: nanos(),
-        attributes: active.attributes,
-        failed,
-      });
+      try {
+        to.add({
+          traceId: active.traceId,
+          spanId: active.spanId,
+          parentSpanId: outer?.spanId ?? null,
+          name,
+          kind,
+          start,
+          end: nanos(),
+          attributes: active.attributes,
+          failed: active.failed,
+        });
+      } catch {
+        // Dropped.
+      }
   }
 }
 
-/** A failure by its kind only: its code when it has one, else its class's name. Never its message. */
+const KIND_OF_ERROR = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/**
+ * A failure by its kind only: its code when it has one, else its class's name, else "Error". Never its message, and
+ * never a name that is not a plain word (a class's name can be set to anything).
+ */
 function errorType(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;
-  if (typeof code === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(code)) return code;
-  return error instanceof Error ? error.name : typeof error;
+  if (typeof code === "string" && KIND_OF_ERROR.test(code)) return code;
+  if (!(error instanceof Error)) return typeof error;
+  return KIND_OF_ERROR.test(error.name) ? error.name : "Error";
 }
 
 /* ---- Sending spans: OTLP over HTTP, as JSON ---- */
@@ -165,6 +188,8 @@ export interface ExportOptions {
   readonly batch?: number;
   readonly most?: number;
   readonly timeoutMs?: number;
+  /** How long `close` waits for what is left to be sent before dropping it. */
+  readonly closeMs?: number;
 }
 
 const KINDS: Readonly<Record<SpanKind, number>> = { internal: 1, server: 2, client: 3, consumer: 5 };
@@ -189,7 +214,8 @@ export function otlpBody(service: string, spans: readonly FinishedSpan[]): objec
               startTimeUnixNano: span.start,
               endTimeUnixNano: span.end,
               attributes: Object.entries(span.attributes).map(([key, each]) => ({ key, value: value(each as string | number) })),
-              status: { code: span.failed ? 2 : 1 },
+              // ERROR, or UNSET: OK is for an operator to set, not the code (the specification's "Set Status").
+              status: { code: span.failed ? 2 : 0 },
             })),
           },
         ],
@@ -201,55 +227,75 @@ export function otlpBody(service: string, spans: readonly FinishedSpan[]): objec
 export interface Exporter extends SpanSink {
   /** Sends what is waiting. */
   flush(): Promise<void>;
-  /** Sends what is waiting, then stops. */
+  /** Sends what is waiting, for at most `closeMs`, then stops; what is not sent by then is dropped and counted. */
   close(): Promise<void>;
 }
 
 /**
  * Keeps finished spans and sends them in batches: every few seconds, or as soon as a batch is full. Never holds a request
- * up: at most `most` spans wait, and one more is dropped and counted; a batch the collector does not take is dropped
- * and counted, not sent again, so a collector that is down costs no memory.
+ * up, and costs no more memory when the collector is slow or down: at most `most` spans wait or are being sent, and one
+ * more is dropped and counted; one request is sent at a time; a batch the collector does not take is dropped and
+ * counted, not sent again.
  */
 export function otlpExporter(options: ExportOptions): Exporter {
   const send = options.send ?? fetch;
   const batch = options.batch ?? 512;
   const most = options.most ?? 4_096;
+  const timeoutMs = options.timeoutMs ?? 5_000;
   const url = `${options.endpoint.replace(/\/+$/, "")}/v1/traces`;
   const waiting: FinishedSpan[] = [];
-  let sending: Promise<void> = Promise.resolve();
+  const stopping = new AbortController();
+  let sendingNow = 0;
+  let current: Promise<void> | null = null;
   let failing = false;
 
+  // Never throws: a batch either reaches the collector or is dropped and counted.
   const post = async (spans: readonly FinishedSpan[]): Promise<void> => {
     try {
+      // Stopped: what is left is not sent, only counted.
+      if (stopping.signal.aborted) throw Object.assign(new Error("stopped before the spans were sent"), { code: "STOPPED" });
       const answer = await send(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(otlpBody(options.service, spans)),
-        signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
+        signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), stopping.signal]),
       });
+      // The answer's body is not needed, but it is read away, so its connection can be used again.
+      await answer.body?.cancel().catch(() => undefined);
       if (!answer.ok) throw Object.assign(new Error("the collector refused the spans"), { code: `HTTP_${answer.status}` });
       if (failing) options.log?.info("traces_sent_again");
       failing = false;
     } catch (error) {
-      options.dropped?.(spans.length, "failed");
-      if (!failing) options.log?.error("traces", error);
+      try {
+        options.dropped?.(spans.length, "failed");
+        if (!failing) options.log?.error("traces", error);
+      } catch {
+        // Counting or logging a lost batch never stops the next one.
+      }
       failing = true;
     }
   };
-  // One request at a time, in order.
-  const flush = (): Promise<void> => {
+  const drain = async (): Promise<void> => {
     while (waiting.length > 0) {
       const spans = waiting.splice(0, batch);
-      sending = sending.then(() => post(spans));
+      sendingNow = spans.length;
+      await post(spans);
+      sendingNow = 0;
     }
-    return sending;
+  };
+  // One request at a time: a flush while one is sending joins it, and it goes on until nothing waits.
+  const flush = (): Promise<void> => {
+    current ??= drain().finally(() => {
+      current = null;
+    });
+    return current;
   };
   const timer = setInterval(() => void flush(), options.everyMs ?? 5_000);
   timer.unref();
 
   return {
     add(span) {
-      if (waiting.length >= most) {
+      if (stopping.signal.aborted || waiting.length + sendingNow >= most) {
         options.dropped?.(1, "full");
         return;
       }
@@ -259,7 +305,15 @@ export function otlpExporter(options: ExportOptions): Exporter {
     flush,
     async close() {
       clearInterval(timer);
-      await flush();
+      // A collector that does not answer cannot hold the service's stop up: after `closeMs` what is sending is
+      // abandoned and what waits is dropped, each counted.
+      const deadline = setTimeout(() => stopping.abort(), options.closeMs ?? 3_000);
+      try {
+        while (current !== null || waiting.length > 0) await flush();
+      } finally {
+        clearTimeout(deadline);
+        stopping.abort();
+      }
     },
   };
 }
