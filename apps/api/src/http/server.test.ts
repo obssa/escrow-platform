@@ -1611,16 +1611,21 @@ describe("live deal status (ADR 0010)", () => {
   });
 
   it("ends a stream after its lifetime, and frees its place", async () => {
-    const { server, feed, open, read } = await liveServer({ perPerson: 1, lifetimeMs: 300, heartbeatMs: 60_000, settleMs: 20 });
+    const { server, feed, open, read } = await liveServer({ perPerson: 2, lifetimeMs: 300, heartbeatMs: 60_000, settleMs: 20 });
     try {
       await until(() => feed.listening, "listening");
       const { dealId, buyer } = await agreedOverHttp();
+      // Two pages of one person: each ends in its own time, and each frees its own place.
       const first = read(await open(dealId, buyer));
-      await until(() => first.ended, "the end of the stream's lifetime");
+      const second = read(await open(dealId, buyer));
+      await until(() => first.ended && second.ended, "the end of both streams' lifetimes");
       await until(() => feed.watching === 0, "let go");
       const later = await open(dealId, buyer);
       expect(later.status).toBe(200);
       read(later);
+      const another = await open(dealId, buyer);
+      expect(another.status).toBe(200);
+      read(another);
     } finally {
       await server.close();
       await feed.close();

@@ -147,11 +147,12 @@ export function listenForChanges(options: LiveOptions): LiveFeed {
     const next = new pg.Client({ connectionString: options.connectionString, connectionTimeoutMillis: CONNECT_MS, keepAlive: true });
     next.on("error", (error) => lost(next, error));
     next.on("end", () => lost(next));
+    // It listens on one channel only, and PostgreSQL always sends a payload, empty when none was given.
     next.on("notification", (message) => {
-      if (message.channel !== LIVE_CHANNEL || message.payload === undefined) return;
-      const proof = proofs.get(message.payload);
+      const payload = String(message.payload);
+      const proof = proofs.get(payload);
       if (proof !== undefined) return proof();
-      for (const each of [...(watchers.get(message.payload) ?? [])]) tell(each);
+      for (const each of [...(watchers.get(payload) ?? [])]) tell(each);
     });
     try {
       await next.connect();
