@@ -37,6 +37,10 @@ New payments have been paused for 15 minutes (back office, Switches). Buyers can
 
 The database's queue of notices for live deal status (ADR 0010) is over half full. A notice stays queued until every connection that listens has read it, so one listener that stopped reading (a process hung, or a connection held open in a transaction) fills it. Once full, every write that would notify fails: payments, payouts and refunds among them. Find the listening connections (`SELECT pid, application_name, state, xact_start FROM pg_stat_activity WHERE query LIKE 'LISTEN%'`), and restart the API process that holds the stuck one; ending its connection (`pg_terminate_backend`) frees the queue at once, and the process opens a new one by itself. Pages fall back to checking by themselves meanwhile.
 
+## Replica not in use
+
+Dashboards, lists and statements read from the read replica (ADR 0011) only while it is less than two seconds behind the primary; for ten minutes they have read from the primary instead. Nothing is wrong for customers: they are answered, by the primary, which does more work. `escrow_replica_lag_seconds` says how far behind it was when last measured (none while it cannot be reached), and the log says `replica` when it started failing. Check that the replica is running and still streaming from the primary (`SELECT status, sender_host FROM pg_stat_wal_receiver` on it), and how far behind it is (`SELECT client_addr, replay_lag FROM pg_stat_replication` on the primary). A replica that is far behind catches up by itself; one that stopped streaming needs the database team. Never point `READ_REPLICA_URL` at the primary to silence this: the primary already answers.
+
 ## Audit log problem
 
 The audit log's watch reported a problem: a record changed, a gap in the chain, a seal that does not match, or the audit check could not run. Read the `worker.audit` lines in the log; these errors are written in full. A changed record is an incident: keep a copy of the database and of the logged `audit_head` hashes, and follow the restore procedure (`pnpm drill:restore` shows how) only after the copy is safe.

@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "@escrow/domain";
+import type { Queryable } from "@escrow/ledger";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
-import { transactFor } from "../platform/db.js";
+import { type ReadsFrom, readFor } from "../platform/replica.js";
 import { type Member, memberMay, type OrgContext, type OrgError } from "./org-flow.js";
 import { type LinkContext, linksOn } from "./payment-links.js";
 
@@ -47,7 +48,7 @@ const CURSOR = /^(\d{1,15})\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 
 /** An organisation's deals, newest first, a page at a time; `after` is the `next` of the page before. */
 export async function listOrgDeals(
-  ctx: OrgContext,
+  ctx: OrgContext & ReadsFrom,
   member: Member,
   organisationId: string,
   input: { readonly view: DealListView; readonly after?: string | undefined },
@@ -56,9 +57,9 @@ export async function listOrgDeals(
   const cursor = input.after === undefined ? null : CURSOR.exec(input.after);
   if (input.after !== undefined && cursor === null) return err({ code: "INVALID_REQUEST" });
   const states = DEAL_VIEWS[input.view];
-  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<OrgDealPage, OrgError>> => {
-    const may = await memberMay(tx, ctx, organisationId, member, "org.read", "shared");
-    if (!may.ok) return may;
+  // The role on the primary, the list where reads go (ADR 0011).
+  const may = (tx: Queryable) => memberMay(tx, ctx, organisationId, member, "org.read", "shared");
+  return readFor(ctx, organisationId, may, async (tx): Promise<Result<OrgDealPage, OrgError>> => {
     const found = await tx.query(
       `SELECT d.id, d.state, t.document -> 'item' ->> 'title' AS title, d.price::text AS price,
               t.quote -> 'sellerReceives' ->> 'amount' AS seller_receives, d.payment_link_id,
@@ -122,11 +123,10 @@ const DAY = 24 * 3_600_000;
 const tally = (row: { deals: string | number; amount: string | null }): Tally => ({ deals: Number(row.deals), amount: row.amount ?? "0" });
 
 /** The organisation's dashboard: what is waiting, held, on its way and paid, from its own deals only. */
-export async function orgSummary(ctx: LinkContext, member: Member, organisationId: string): Promise<Result<OrgSummary, OrgError>> {
+export async function orgSummary(ctx: LinkContext & ReadsFrom, member: Member, organisationId: string): Promise<Result<OrgSummary, OrgError>> {
   if (!UUID.test(organisationId)) return err({ code: "NOT_FOUND" });
-  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<OrgSummary, OrgError>> => {
-    const may = await memberMay(tx, ctx, organisationId, member, "org.read", "shared");
-    if (!may.ok) return may;
+  const may = (tx: Queryable) => memberMay(tx, ctx, organisationId, member, "org.read", "shared");
+  return readFor(ctx, organisationId, may, async (tx): Promise<Result<OrgSummary, OrgError>> => {
     const deals = (
       await tx.query(
         `SELECT count(*) FILTER (WHERE state = ANY ($3::text[])) AS unpaid_deals,

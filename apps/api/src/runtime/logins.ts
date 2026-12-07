@@ -66,7 +66,12 @@ export async function loginProblems(db: Queryable, part: "app" | "audit"): Promi
 }
 
 /** Refuses to start with a login that has too much power or the wrong part. */
-export async function checkLogins(app: Queryable, audit: Queryable | null, live: string | null = null): Promise<void> {
+export async function checkLogins(
+  app: Queryable,
+  audit: Queryable | null,
+  /** Other logins the service holds, by the setting that names them, each with its address. */
+  also: readonly (readonly [setting: string, url: string])[] = [],
+): Promise<void> {
   let auditProblems: readonly string[] = [];
   if (audit !== null)
     try {
@@ -74,22 +79,24 @@ export async function checkLogins(app: Queryable, audit: Queryable | null, live:
     } catch {
       // Not reachable now: the service still starts, and the worker says each round that the check failed.
     }
-  // Live status's own login (ADR 0010) is held all the time, so it must be no more than the application's (review of #191).
-  let liveProblems: readonly string[] = [];
-  if (live !== null) {
-    const client = new pg.Client({ connectionString: live, connectionTimeoutMillis: 10_000 });
+  // Live status's own login (ADR 0010) and the replica's (ADR 0011) are held all the time, so each must be no more than
+  // the application's (review of #191).
+  const alsoProblems: string[] = [];
+  for (const [setting, url] of also) {
+    const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 10_000 });
     try {
       await client.connect();
-      liveProblems = await loginProblems(client, "app");
+      for (const problem of await loginProblems(client, "app")) alsoProblems.push(`the ${setting} login ${problem}`);
     } catch {
-      // Not reachable now: the service still starts, the feed keeps trying, and pages check by themselves meanwhile.
+      // Not reachable now: the service still starts. The feed keeps trying and pages check by themselves meanwhile; reads
+      // go to the primary until the replica answers.
     } finally {
       await client.end().catch(() => undefined);
     }
   }
   const problems = [
     ...(await loginProblems(app, "app")).map((problem) => `the DATABASE_URL login ${problem}`),
-    ...liveProblems.map((problem) => `the LIVE_DATABASE_URL login ${problem}`),
+    ...alsoProblems,
     ...auditProblems.map((problem) => `the AUDIT_DATABASE_URL login ${problem}`),
   ];
   if (problems.length > 0) throw new LoggableError(`refused to start: ${problems.join("; ")}`);

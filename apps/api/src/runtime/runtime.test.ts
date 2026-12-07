@@ -846,11 +846,22 @@ describe("the running service in test mode", () => {
     expect(await loginProblems(db.audit, "audit")).toEqual([]);
     // Live status's own login is held all the time: no more than the application's (review of #191). One that cannot be
     // reached now is left to the feed, which keeps trying; pages check by themselves meanwhile.
-    await expect(checkLogins(db.app, db.audit, db.appUri)).resolves.toBeUndefined();
-    await expect(checkLogins(db.app, db.audit, db.ownerUri)).rejects.toThrow(/refused to start: the LIVE_DATABASE_URL login is a superuser/);
+    // So is the replica's (ADR 0011), whose reads go to the primary until it answers.
+    await expect(
+      checkLogins(db.app, db.audit, [
+        ["LIVE_DATABASE_URL", db.appUri],
+        ["READ_REPLICA_URL", db.appUri],
+      ]),
+    ).resolves.toBeUndefined();
+    await expect(checkLogins(db.app, db.audit, [["LIVE_DATABASE_URL", db.ownerUri]])).rejects.toThrow(
+      /refused to start: the LIVE_DATABASE_URL login is a superuser/,
+    );
+    await expect(checkLogins(db.app, db.audit, [["READ_REPLICA_URL", db.ownerUri]])).rejects.toThrow(
+      /refused to start: the READ_REPLICA_URL login is a superuser/,
+    );
     const unreachable = new URL(db.appUri);
     unreachable.port = "1";
-    await expect(checkLogins(db.app, null, unreachable.toString())).resolves.toBeUndefined();
+    await expect(checkLogins(db.app, null, [["READ_REPLICA_URL", unreachable.toString()]])).resolves.toBeUndefined();
     expect(await loginProblems(db.audit, "app")).toEqual([
       "is not a member of escrow_app",
       "is a member of escrow_audit, which only the audit check's login may be",

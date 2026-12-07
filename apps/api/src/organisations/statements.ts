@@ -3,6 +3,7 @@ import type { Queryable } from "@escrow/ledger";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
 import { transactFor } from "../platform/db.js";
 import { validIdempotencyKey } from "../platform/idempotency.js";
+import { type ReadsFrom, readFor } from "../platform/replica.js";
 import { type Member, memberMay, type OrgContext, type OrgError, phoneHint } from "./org-flow.js";
 
 /**
@@ -116,8 +117,9 @@ const LINES = `FROM (${REFERENCES}) r
    JOIN ledger.postings p ON p.entry_id = e.id
   WHERE e.posted_at >= ${TS(3)} AND e.posted_at < ${TS(4)} AND p.account_kind = ANY ($5::text[])`;
 
+/** The member's role is checked on the primary; the period is read where reads go (ADR 0011), unless `ctx` has none. */
 function withPeriod<T>(
-  ctx: OrgContext,
+  ctx: OrgContext & ReadsFrom,
   member: Member,
   organisationId: string,
   from: string,
@@ -127,16 +129,17 @@ function withPeriod<T>(
   if (!UUID.test(organisationId)) return Promise.resolve(err({ code: "NOT_FOUND" }));
   const period = periodOf(from, to);
   if (period === null) return Promise.resolve(err({ code: "INVALID_REQUEST" }));
-  return transactFor(ctx.pool, organisationId, async (tx): Promise<Result<T, StatementError>> => {
-    const may = await memberMay(tx, ctx, organisationId, member, "statements.read", "shared");
-    if (!may.ok) return may;
-    return run(tx, period);
-  });
+  return readFor(
+    ctx,
+    organisationId,
+    (tx) => memberMay(tx, ctx, organisationId, member, "statements.read", "shared"),
+    (tx) => run(tx, period),
+  );
 }
 
 /** A period's statement: how many deals and movements, and each account's totals. Seeing it is not an export. */
 export function statementOf(
-  ctx: OrgContext,
+  ctx: OrgContext & ReadsFrom,
   member: Member,
   organisationId: string,
   input: { readonly from: string; readonly to: string },
@@ -243,7 +246,9 @@ export function exportStatement(
   input: { readonly idempotencyKey: string; readonly kind: ExportKind; readonly from: string; readonly to: string },
 ): Promise<Result<Export, StatementError>> {
   if (!validIdempotencyKey(input.idempotencyKey)) return Promise.resolve(err({ code: "IDEMPOTENCY_KEY_INVALID" }));
-  return withPeriod(ctx, member, organisationId, input.from, input.to, async (tx, period): Promise<Result<Export, StatementError>> => {
+  // An export is recorded as it is made: on the primary, in the transaction that reads it.
+  const primary: OrgContext = { pool: ctx.pool, mode: ctx.mode, now: ctx.now };
+  return withPeriod(primary, member, organisationId, input.from, input.to, async (tx, period): Promise<Result<Export, StatementError>> => {
     const made: Export =
       input.kind === "deals"
         ? { kind: "deals", from: period.from, to: period.to, rows: await dealRows(tx, ctx, organisationId, period) }

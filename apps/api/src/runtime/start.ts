@@ -15,6 +15,7 @@ import { LoggableError } from "../platform/loggable.js";
 import { Metrics } from "../platform/metrics.js";
 import { allMigrations } from "../platform/migrations.js";
 import { databaseLimiter } from "../platform/rate-limits.js";
+import { followReplica } from "../platform/replica.js";
 import { telegramClient } from "../platform/telegram-client.js";
 import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
@@ -115,7 +116,10 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
   const auditPool = config.auditDatabaseUrl === null ? null : connect({ databaseUrl: config.auditDatabaseUrl, poolSize: 1 }, report, AUDIT_CHECK_LIMITS);
   // The logins are what they should be, or the service does not start (security review, 1 Dec 2026).
   try {
-    await checkLogins(pool, auditPool, config.liveDatabaseUrl ?? null);
+    await checkLogins(pool, auditPool, [
+      ...(config.liveDatabaseUrl === undefined ? [] : [["LIVE_DATABASE_URL", config.liveDatabaseUrl] as const]),
+      ...(config.readReplicaUrl === undefined ? [] : [["READ_REPLICA_URL", config.readReplicaUrl] as const]),
+    ]);
   } catch (error) {
     await pool.end();
     await auditPool?.end();
@@ -151,8 +155,28 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await auditPool?.end();
       throw error;
     }
+  // A replica for dashboards, lists and statements (ADR 0011): used while it is less than two seconds behind the primary.
+  const replicaPool = config.readReplicaUrl === undefined ? null : connect({ databaseUrl: config.readReplicaUrl, poolSize: config.poolSize }, report);
+  // Checked twice a second: said in the log when it starts failing, and when it is back, not at every check.
+  let replicaFailing = false;
+  const reads =
+    replicaPool === null
+      ? null
+      : followReplica({
+          primary: pool,
+          replica: replicaPool,
+          report: (state, error) => {
+            metrics.set("escrow_replica_in_use", "1 while reads for dashboards, lists and statements go to the replica.", {}, state.inUse ? 1 : 0);
+            if (state.lagMs !== null)
+              metrics.set("escrow_replica_lag_seconds", "How far the replica was behind the primary at its last check.", {}, state.lagMs / 1000);
+            if (error !== undefined && !replicaFailing) report.error("replica", error);
+            else if (error === undefined && replicaFailing) report.info("replica_back");
+            replicaFailing = error !== undefined;
+          },
+        });
   const ctx: ServerContext = {
     pool,
+    ...(reads === null ? {} : { reads }),
     // Counted in the database, so every process of the service shares the limits (R6).
     limiter: databaseLimiter(pool),
     // Telegram's limits, kept by every worker together by the database's clock (ADR 0009).
@@ -280,6 +304,8 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       await app.close();
       await live.close();
       await worker;
+      reads?.close();
+      await replicaPool?.end();
       await pool.end();
       await auditPool?.end();
       await observePool?.end();
