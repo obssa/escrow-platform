@@ -23,7 +23,7 @@ import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import { databasePacer } from "../telegram/pace.js";
 import type { Config } from "./config.js";
-import { checkLogins, loginProblems } from "./logins.js";
+import { checkLogins, loginProblems, statementsUnbounded } from "./logins.js";
 import { type MetricsServer, scrape, serveMetrics } from "./metrics-server.js";
 import { chapaReport, chapaSandbox, createSandbox } from "./sandbox.js";
 import { runWorker, WORKER_STEPS } from "./worker-loop.js";
@@ -174,6 +174,13 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     await auditPool?.end();
     throw error;
   }
+  // A query outside a transaction is bounded only by the login's own statement_timeout (S6). Told of, not refused, so a
+  // local database made before init.sql set it still starts.
+  if (await statementsUnbounded(pool))
+    report.error(
+      "statement_timeout",
+      new LoggableError("the DATABASE_URL login has no statement_timeout: set one with ALTER ROLE <login> SET statement_timeout = '30s'"),
+    );
   // The measurements, and their own port when one is set (docs/02, section 11). A port that cannot be had stops the start.
   const now = (): number => Date.now();
   const metrics = new Metrics();

@@ -354,9 +354,15 @@ async function judgePin(ctx: AccountContext, pin: string, salt: Buffer | null, s
 type Judged = { readonly verdict: Verdict; readonly against: Buffer | null };
 
 async function judgeAccount(ctx: AccountContext, accountId: string, pin: string): Promise<Judged> {
-  const found = await ctx.pool.query("SELECT pin_hash, pin_salt FROM app.accounts WHERE id = $1", [accountId]);
-  const row = found.rows[0] as { pin_hash: Buffer | null; pin_salt: Buffer | null } | undefined;
-  return { verdict: await judgePin(ctx, pin, row?.pin_salt ?? null, row?.pin_hash ?? null), against: row?.pin_hash ?? null };
+  const found = await ctx.pool.query(`SELECT pin_hash, pin_salt, pin_blocked, ${MS("pin_locked_until")} AS pin_locked_until FROM app.accounts WHERE id = $1`, [
+    accountId,
+  ]);
+  const row = found.rows[0] as { pin_hash: Buffer | null; pin_salt: Buffer | null; pin_blocked: boolean; pin_locked_until: string | null } | undefined;
+  // A PIN that is blocked or locked is refused without being judged: no Argon2 for a request that cannot succeed (security
+  // audit, S6). Judged against nothing, so checkPin judges it under the row's lock if that changed meanwhile.
+  if (row === undefined || row.pin_blocked || (row.pin_locked_until !== null && Number(row.pin_locked_until) > ctx.now()))
+    return { verdict: "wrong", against: null };
+  return { verdict: await judgePin(ctx, pin, row.pin_salt, row.pin_hash), against: row.pin_hash };
 }
 
 /**
@@ -445,15 +451,20 @@ export async function trustDevice(
  */
 export async function signInWithProof(ctx: AccountContext, input: { readonly proof: string; readonly pin: string }): Promise<Result<SignedIn, SignInError>> {
   const proofHash = sha256(input.proof);
-  // The slow part first, with nothing locked: the PIN judged against the account the proof is for, or hashed anew.
+  // The cheap checks first: a proof that is not good now is refused before any Argon2 (security audit, S6).
   const before = await ctx.pool.query(
-    `SELECT a.id FROM app.phone_codes c JOIN app.accounts a ON a.mode = c.mode AND a.phone = c.phone WHERE c.proof_hash = $1 AND c.mode = $2`,
-    [proofHash, ctx.mode],
+    `SELECT a.id, a.pin_hash IS NOT NULL AS has_pin FROM app.phone_codes c LEFT JOIN app.accounts a ON a.mode = c.mode AND a.phone = c.phone
+      WHERE c.proof_hash = $1 AND c.mode = $2 AND c.used_at IS NULL AND c.proven_at > ${TS(3)}`,
+    [proofHash, ctx.mode, ctx.now() - LIMITS.proofMinutes * MINUTE],
   );
-  const knownId = (before.rows[0] as { id: string } | undefined)?.id;
+  const proven = before.rows[0] as { id: string | null; has_pin: boolean | null } | undefined;
+  if (proven === undefined) return err({ code: "PROOF_INVALID" });
+  // Then the slow part, with nothing locked: the PIN judged against the account the proof is for, or hashed anew when
+  // the account has none yet. Never both.
+  const knownId = proven.id ?? undefined;
   const judged: Judged = knownId === undefined ? { verdict: "wrong", against: null } : await judgeAccount(ctx, knownId, input.pin);
   const salt = newSalt();
-  const fresh = pinProblem(input.pin) === null ? await hashPin(input.pin, salt, ctx.secrets.accounts) : null;
+  const fresh = proven.has_pin !== true && pinProblem(input.pin) === null ? await hashPin(input.pin, salt, ctx.secrets.accounts) : null;
 
   const outcome = await transact(ctx.pool, async (tx): Promise<Result<SignedIn | SignInError, never>> => {
     await shortLocks(tx);
@@ -480,7 +491,10 @@ export async function signInWithProof(ctx: AccountContext, input: { readonly pro
     let created = false;
     if (account === undefined || account.pin_hash === null) {
       const problem = pinProblem(input.pin);
-      if (problem !== null || fresh === null || account === undefined) return ok({ code: "WEAK_PIN", reason: problem ?? "NOT_SIX_DIGITS" });
+      if (problem !== null) return ok({ code: "WEAK_PIN", reason: problem });
+      // No PIN made beforehand: the account had one when looked at without the lock and has none now. Nothing does that
+      // today; a PIN reset would. The proof stays usable, so the person simply tries again (review of #199).
+      if (fresh === null || account === undefined) return ok({ code: "PROOF_INVALID" });
       await tx.query("UPDATE app.accounts SET pin_hash = $2, pin_salt = $3, pin_key = $4 WHERE id = $1", [
         account.id,
         fresh,
