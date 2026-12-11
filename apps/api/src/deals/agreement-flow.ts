@@ -516,9 +516,9 @@ export async function recordEvent(
 /* ---- Limits and the money breakdown, shared by proposing and changing ---- */
 
 async function used(tx: Queryable, ctx: Context, since: number, userId: string | null, exceptDealId: string | null): Promise<Money> {
-  // Limits count the money each deal holds: what the buyer pays in, in the current version of its terms, on the day
-  // that version was set. A change of terms counts like a new deal on the day of the change. Every deal on the
-  // platform counts, whatever the transaction acts for: the function sees them all and returns only the sum (0053).
+  // Limits count the money each agreed deal holds: what the buyer pays in, in the current version of its terms, on the
+  // day both sides agreed to it. A proposal counts for nothing until it is accepted (security audit, S2; 0077). Every
+  // deal on the platform counts, whatever the transaction acts for: the function sees them all and returns only the sum.
   const result = await tx.query(`SELECT app.held_since($1, ${TS(2)}, $3, $4)::text AS total`, [ctx.mode, since, userId, exceptDealId]);
   return unwrap(money(BigInt((result.rows[0] as { total: string }).total)));
 }
@@ -526,10 +526,10 @@ async function used(tx: Queryable, ctx: Context, since: number, userId: string |
 /**
  * The platform-wide daily cap, checked exactly as the last step before the transaction commits.
  *
- * Every new deal and change of terms on the platform passes through this one lock, so it is taken as late
- * as possible and held only for one count and the commit. The count includes this transaction's own deal,
- * which counts on the day its terms were set (`now`, the instant the whole transaction uses), even when the
- * clock passes midnight while it waits for the lock. A pass is kept as a decision record; a refusal rolls the
+ * Every deal agreed on the platform (an acceptance by both sides, a purchase through a link) passes through this one
+ * lock, so it is taken as late as possible and held only for one count and the commit. The count includes this
+ * transaction's own deal, which counts on the day it was agreed (`now`, the instant the whole transaction uses), even
+ * when the clock passes midnight while it waits for the lock. A pass is kept as a decision record; a refusal rolls the
  * whole transaction back, so nothing of it remains.
  * (The first load run found this lock held for the whole transaction made everyone wait in one queue.)
  * The earlier check in `assess` still refuses a deal that is clearly over the cap without waiting here.
@@ -567,8 +567,9 @@ export interface Assessed {
 }
 
 /**
- * Checks the terms, the limits of both sides and of the platform, and works out the money breakdown.
- * Takes locks so that two deals created at the same moment cannot both slip under one limit.
+ * Checks the terms, the limits of both sides and of the platform, and works out the money breakdown. When terms are
+ * written this is an early answer only: a proposal counts for nothing, and the check that holds is made again, exactly,
+ * when both sides agree (acceptTerms, S2).
  */
 export async function assess(
   tx: Queryable,
@@ -585,6 +586,33 @@ export async function assess(
   if (found.length > 0) return err({ code: "INVALID_TERMS", problems: found.map((c) => c.text), checks: found.map(({ text: _text, ...check }) => check) });
   const price = unwrap(priceOf(terms));
 
+  // The breakdown first: limits count the money the deal will hold, which includes the fee when the buyer pays it.
+  const quoted = quote(rules, price, terms.feePayer);
+  if (!quoted.ok) return err({ code: "QUOTE_REFUSED", reason: quoted.error.code });
+  const decision = await withinLimits(tx, ctx, rules, { held: quoted.value.buyerPays, category: terms.category, buyerId, sellerId, exceptDealId, now });
+  if (!decision.ok) return decision;
+  return ok({ quote: quoted.value, decision: decision.value, price });
+}
+
+/**
+ * Both sides' limits and the platform's, for a deal that would hold `held`. Checked when terms are written, and again,
+ * exactly, when they are agreed: only agreed deals count (S2), so the check at acceptance is the one that holds.
+ * Takes locks so that two deals agreed at the same moment cannot both slip under one person's limit.
+ */
+async function withinLimits(
+  tx: Queryable,
+  ctx: Context,
+  rules: RuleSet,
+  deal: {
+    readonly held: Money;
+    readonly category: Terms["category"];
+    readonly buyerId: string;
+    readonly sellerId: string;
+    readonly exceptDealId: string | null;
+    readonly now: number;
+  },
+): Promise<Result<ReturnType<typeof checkDealLimits>, DealError>> {
+  const { buyerId, sellerId, exceptDealId, now } = deal;
   const buyerLevel = await ctx.parties.levelOf(buyerId);
   if (buyerLevel === null) return err({ code: "UNKNOWN_PARTY", side: "buyer" });
   const sellerLevel = await ctx.parties.levelOf(sellerId);
@@ -597,21 +625,17 @@ export async function assess(
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
   }
 
-  // The breakdown first: limits count the money the deal will hold, which includes the fee when the buyer pays it.
-  const quoted = quote(rules, price, terms.feePayer);
-  if (!quoted.ok) return err({ code: "QUOTE_REFUSED", reason: quoted.error.code });
-
   const today = dayStart(now);
   const month = monthStart(now);
   const decision = checkDealLimits(rules, {
-    held: quoted.value.buyerPays,
-    category: terms.category,
+    held: deal.held,
+    category: deal.category,
     buyer: { level: buyerLevel, today: await used(tx, ctx, today, buyerId, exceptDealId), thisMonth: await used(tx, ctx, month, buyerId, exceptDealId) },
     seller: { level: sellerLevel, today: await used(tx, ctx, today, sellerId, exceptDealId), thisMonth: await used(tx, ctx, month, sellerId, exceptDealId) },
     platformToday: await used(tx, ctx, today, null, exceptDealId),
   });
   if (decision.outcome !== "allow") return err({ code: "OVER_LIMITS", reasons: decision.reasons });
-  return ok({ quote: quoted.value, decision, price });
+  return ok(decision);
 }
 
 export const quoteView = (q: Quote): QuoteView =>
@@ -691,7 +715,7 @@ export function proposeDeal(
       await storeVersion(tx, dealId, agreement, input.terms, assessed.value, input.side, "", now);
       await recordEvidence(tx, ctx, { id: dealId, agreement }, input.side, actor, "proposed", null);
       await recordEvent(tx, ctx, dealId, "send", "DRAFT", state, input.side, actor.userId);
-      if (!(await withinPlatformCap(tx, ctx, rules.value, now, dealId))) return err(OVER_DAILY_CAP);
+      // Not counted yet, so no platform cap here: it is checked, exactly, when the other side accepts (S2).
       return ok(await view(tx, unwrap(await mustLoad(tx, ctx, dealId)), input.side));
     }),
   );
@@ -796,16 +820,50 @@ export function acceptTerms(
       if (isAgreed(saved.agreement)) {
         const rules = ruleSetVersion(ctx.ruleSets, deal.rule_set_version, ctx.mode);
         if (!rules.ok) return err({ code: "RULES_UNAVAILABLE", reason: rules.error.code });
+        // The limits and the cap bind as they stand today as well as under the deal's own rule set: a proposal made
+        // under an older one, with higher limits, is held to both, so a lowered limit binds from the day it starts
+        // (review of #196). Everything else about the deal keeps its own version (docs/03, section 5.3).
+        const today = ruleSetAt(ctx.ruleSets, now, ctx.mode);
+        if (!today.ok) return err({ code: "RULES_UNAVAILABLE", reason: today.error.code });
+        const binding = today.value.version === rules.value.version ? [rules.value] : [rules.value, today.value];
+        // Only agreed deals count against limits (S2): this is the check that holds. Over a limit, the acceptance is
+        // refused and nothing of it is kept; the proposal stays open, to be accepted once there is room or changed.
+        const held = await heldBy(tx, deal.id, saved.agreement.version);
+        for (const set of binding) {
+          const limits = await withinLimits(tx, ctx, set, {
+            held,
+            category: deal.category as Terms["category"],
+            buyerId: deal.buyer_id,
+            sellerId: deal.seller_id,
+            exceptDealId: deal.id,
+            now,
+          });
+          if (!limits.ok) return limits;
+          await recordDecision(tx, deal.id, limits.value, now);
+        }
         const state = unwrap(transition(dealMachine, deal.state, "both_accepted", "system"));
         const deadline = fundingDeadline(rules.value, now);
-        await tx.query(`UPDATE app.deals SET state = $2, funding_deadline = ${TS(3)}, updated_at = ${TS(4)} WHERE id = $1`, [deal.id, state, deadline, now]);
+        // From now it counts, on today's totals.
+        await tx.query(`UPDATE app.deals SET state = $2, funding_deadline = ${TS(3)}, updated_at = ${TS(4)}, terms_set_at = ${TS(4)} WHERE id = $1`, [
+          deal.id,
+          state,
+          deadline,
+          now,
+        ]);
         await recordEvent(tx, ctx, deal.id, "both_accepted", deal.state, state, "system", "");
         await openHolding(tx, ctx, saved);
+        for (const set of binding) if (!(await withinPlatformCap(tx, ctx, set, now, deal.id))) return err(OVER_DAILY_CAP);
         saved = { ...saved, state, funding_deadline: String(deadline) };
       }
       return ok(await view(tx, saved, side));
     }),
   );
+}
+
+/** What the buyer pays in under one version of a deal's terms: the money it holds once agreed. */
+async function heldBy(tx: Queryable, dealId: string, version: number): Promise<Money> {
+  const terms = await tx.query("SELECT quote FROM app.deal_terms WHERE deal_id = $1 AND version = $2", [dealId, version]);
+  return unwrap(fromJson((terms.rows[0] as { quote: QuoteView }).quote.buyerPays));
 }
 
 /** Creates the holding the buyer pays into, with the amounts of the version both sides accepted. */
@@ -912,7 +970,7 @@ export function requestTermsChange(
       };
       await storeVersion(tx, deal.id, changed.value, input.terms, assessed.value, side, input.reason, now);
       await recordEvidence(tx, ctx, saved, side, actor, "proposed", null);
-      if (!(await withinPlatformCap(tx, ctx, rules.value, now, deal.id))) return err(OVER_DAILY_CAP);
+      // Changed terms are a proposal again, which counts for nothing until accepted; the cap is checked then (S2).
       return ok(await view(tx, saved, side));
     }),
   );

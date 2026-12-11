@@ -1,4 +1,4 @@
-import { PLACEHOLDER_RULE_SET, type RuleSet } from "@escrow/domain";
+import { KEY_POINTS, PLACEHOLDER_RULE_SET, type RuleSet } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -120,39 +120,40 @@ describe("races between different actions on one deal", () => {
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
 
-  it("many people starting deals at once never take the platform past its daily cap", async () => {
+  it("many people agreeing deals at once never take the platform past its daily cap", async () => {
     // A cap with room for exactly three deals of 1,000.00, on a fresh day.
     const tight: RuleSet = { ...PLACEHOLDER_RULE_SET, launchCaps: { perDeal: 200_000n, perDay: 300_000n } };
     clock.now = START + 10 * DAY;
     const ctx = context({ ruleSets: [tight] });
-    const results = await Promise.all(
-      Array.from({ length: 10 }, () =>
-        proposeDeal(
-          ctx,
-          { userId: kit.person() },
-          { idempotencyKey: key(), side: "buyer", counterpartyId: kit.person(), terms: terms({ delivery: { method: "shipped", deadline: START + 40 * DAY } }) },
-        ),
-      ),
-    );
+    const shipped = { delivery: { method: "shipped" as const, deadline: START + 40 * DAY } };
+    // Ten proposals: each counts for nothing until it is agreed (security audit, S2), so all ten are made.
+    const deals: { id: string; buyer: string; seller: string }[] = [];
+    for (let n = 0; n < 10; n += 1) {
+      const buyer = kit.person();
+      const seller = kit.person();
+      const made = value(await proposeDeal(ctx, { userId: buyer }, { idempotencyKey: key(), side: "buyer", counterpartyId: seller, terms: terms(shipped) }));
+      for (const point of KEY_POINTS)
+        value(await confirmKeyPoint(ctx, { userId: seller }, { idempotencyKey: key(), dealId: made.response.id, point, version: 1 }));
+      deals.push({ id: made.response.id, buyer, seller });
+    }
+    // All ten sellers accept at once: only three fit under the cap.
+    const results = await Promise.all(deals.map((deal) => acceptTerms(ctx, { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.id, version: 1 })));
     expect(results.filter((r) => r.ok)).toHaveLength(3);
     for (const r of results) if (!r.ok) expect(r.error).toEqual({ code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] });
+    // A refused acceptance leaves the proposal as it was, open.
+    const refused = deals[results.findIndex((r) => !r.ok)] as { id: string; seller: string };
+    expect(value(await getDeal(ctx, { userId: refused.seller }, refused.id)).state).toBe("PROPOSED");
 
-    // Raising the price of one of them past the cap is refused too, and changes nothing.
-    const first = results.find((r) => r.ok);
-    if (!first?.ok) throw new Error("no deal was made");
-    const deal = first.value.response;
+    // Raising the price of an agreed one past the cap is refused when it is asked for, since the cap has no room for it
+    // even then, and changes nothing.
+    const agreedOne = deals[results.findIndex((r) => r.ok)] as { id: string; buyer: string; seller: string };
     const raised = await requestTermsChange(
       ctx,
-      { userId: deal.buyerId },
-      {
-        idempotencyKey: key(),
-        dealId: deal.id,
-        terms: terms({ price: { amount: "150000", currency: "ETB" }, delivery: { method: "shipped", deadline: START + 40 * DAY } }),
-        reason: "more",
-      },
+      { userId: agreedOne.buyer },
+      { idempotencyKey: key(), dealId: agreedOne.id, terms: terms({ price: { amount: "150000", currency: "ETB" }, ...shipped }), reason: "more" },
     );
     expect(raised).toEqual({ ok: false, error: { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] } });
-    expect(value(await getDeal(ctx, { userId: deal.buyerId }, deal.id)).terms.version).toBe(1);
+    expect(value(await getDeal(ctx, { userId: agreedOne.buyer }, agreedOne.id))).toMatchObject({ state: "AGREED", terms: { version: 1 } });
   });
 
   it("pausing payouts while one is being handed over: once the pause has returned, nothing more is handed over", async () => {

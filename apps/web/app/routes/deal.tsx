@@ -19,7 +19,7 @@ import {
   stepOf,
   steps,
 } from "../lib/deal.js";
-import { birr, bothCalendars, KEY_POINTS_TEXT, problemMessage, status } from "../lib/format.js";
+import { acceptRefusedMessage, birr, bothCalendars, KEY_POINTS_TEXT, problemMessage, status } from "../lib/format.js";
 import { metaMessages, useLang, useMessages } from "../lib/lang.js";
 import { langOf } from "../lib/lang.server.js";
 import { type Kept, keepAction, liveUrl, rereader, watchDeal } from "../lib/live.js";
@@ -213,6 +213,7 @@ export async function action({ request, params }: { request: Request; params: { 
   if (!result.ok) {
     await throwIfSignedOut(request, result.problem);
     if (result.problem.code === "TERMS_CHANGED") return { error: t.errors.termsChanged };
+    if (result.problem.code === "OVER_LIMITS") return { error: acceptRefusedMessage(result.problem.reasons ?? [], lang) };
     return { error: problemMessage(result.problem.code, lang) };
   }
   return {};
