@@ -63,6 +63,7 @@ import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret,
 import { type Answer, type Json, validIdempotencyKey } from "../platform/idempotency.js";
 import type { LiveFeed } from "../platform/live.js";
 import type { Metrics } from "../platform/metrics.js";
+import { isPublicAddress } from "../platform/public-address.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
 import type { Reads } from "../platform/replica.js";
 import { type Attributes, annotate, failSpan, inSpan } from "../platform/tracing.js";
@@ -2118,6 +2119,9 @@ function successOf(route: Route): Json {
 
 /* ---- The server ---- */
 
+/** Requests that came through a proxy TRUST_PROXY does not name (S6). */
+export const FORWARDED_IGNORED = "escrow_forwarded_for_ignored_total";
+
 export interface ServerOptions {
   readonly ctx: ServerContext;
   readonly auth: Authenticator;
@@ -2229,6 +2233,17 @@ export function buildServer(options: ServerOptions): FastifyInstance {
       const labels = { method: request.method, route: request.routeOptions.url ?? "unmatched" };
       metrics.count("escrow_http_requests_total", "Requests answered, by method, route and status.", { ...labels, status: String(reply.statusCode) });
       metrics.observe("escrow_http_request_duration_seconds", "Time to answer a request, by method and route.", labels, reply.elapsedTime / 1000);
+    });
+
+  // A proxy in front that TRUST_PROXY does not name: every request then seems to come from the proxy, so everyone
+  // shares its address's limits. Counted when a request from a private address carries X-Forwarded-For (security
+  // audit, Dec 2026, S6); from a public address the header is only someone's claim, and ignored as it should be.
+  if (metrics !== undefined && (options.trustProxy === undefined || options.trustProxy.length === 0))
+    app.addHook("onRequest", async (request) => {
+      if (request.headers["x-forwarded-for"] === undefined) return;
+      const from = plainAddress(request.socket.remoteAddress ?? "");
+      if (from !== null && !isPublicAddress(from))
+        metrics.count(FORWARDED_IGNORED, "Requests from a private address carrying X-Forwarded-For while TRUST_PROXY is empty: a proxy not named.");
     });
 
   app.setNotFoundHandler((_request, reply) => refuse(reply, { code: "NOT_FOUND" }));

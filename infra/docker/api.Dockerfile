@@ -15,13 +15,17 @@ WORKDIR /src
 COPY . .
 # Only what the API needs at run time, exactly as the lockfile says.
 RUN pnpm install --frozen-lockfile --prod --filter "@escrow/api..."
+# Tests and their helpers are not shipped: nothing at run time imports them (security audit, Dec 2026, S6).
+RUN find apps/api packages -path '*/node_modules' -prune -o -type f \( -name '*.test.ts' -o -name 'vitest*.ts' \) -print -delete \
+ && rm -rf apps/api/test packages/*/test
 
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 # Listening on every address inside the container; what is reachable is decided by the ports published. Set HOST in the
 # environment only to narrow it: .env.example's 127.0.0.1 would make the API unreachable from outside the container.
-# Measurements (METRICS_PORT, unset by default) likewise listen inside the container and must never be published to
-# the load balancer.
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080 METRICS_HOST=0.0.0.0
+# Measurements (METRICS_PORT, unset by default) listen on 127.0.0.1 unless METRICS_HOST says otherwise: a deployment
+# whose scraper reaches the container from outside sets METRICS_HOST=0.0.0.0 itself, and never publishes that port to
+# the load balancer (security audit, S6).
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=8080
 WORKDIR /app
 COPY --from=install /src/node_modules ./node_modules
 COPY --from=install /src/package.json /src/pnpm-workspace.yaml /src/tsconfig.base.json ./

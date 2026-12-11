@@ -179,14 +179,19 @@ describe("a webhook endpoint", () => {
     expect(Number(row.until)).toBe(START + HOUR + WEBHOOK_LIMITS.previousSecretHours * HOUR);
   });
 
-  it("refuses what it cannot read, and a name that cannot be looked up", async () => {
+  it("refuses what it cannot read, and a name that cannot be looked up as it refuses one inside a network", async () => {
     const shop = await business("Strict Hooks PLC");
     const me = { userId: shop.owner };
     const asked = { idempotencyKey: key(), organisationId: shop.id, url: "https://hooks.example.com/s", events: ["deal.funded"] };
     expect(failure(await addEndpoint(context(), me, { ...asked, idempotencyKey: "" }))).toEqual({ code: "IDEMPOTENCY_KEY_INVALID" });
     expect(failure(await addEndpoint(context(), me, { ...asked, organisationId: "nope" }))).toEqual({ code: "NOT_FOUND" });
     const failing = context({ webhooks: { ...context().webhooks, secretsKey: "w".repeat(32), resolve: () => Promise.reject(new Error("no answer")) } });
-    expect(failure(await addEndpoint(failing, me, asked))).toEqual({ code: "WEBHOOK_ADDRESS_REFUSED", reason: "NOT_FOUND" });
+    // The same answer as for a name that leads to a private address, so names inside a network cannot be found out (S6).
+    expect(failure(await addEndpoint(failing, me, asked))).toEqual({ code: "WEBHOOK_ADDRESS_REFUSED", reason: "NOT_PUBLIC" });
+    const nothing = context({ webhooks: { ...context().webhooks, secretsKey: "w".repeat(32), resolve: () => Promise.resolve([]) } });
+    expect(failure(await addEndpoint(nothing, me, asked))).toEqual({ code: "WEBHOOK_ADDRESS_REFUSED", reason: "NOT_PUBLIC" });
+    const inside = context({ webhooks: { ...context().webhooks, secretsKey: "w".repeat(32), resolve: () => Promise.resolve(["10.1.2.3"]) } });
+    expect(failure(await addEndpoint(inside, me, asked))).toEqual({ code: "WEBHOOK_ADDRESS_REFUSED", reason: "NOT_PUBLIC" });
     const made = value(await addEndpoint(context(), me, asked)).response.endpoint;
 
     const target = { idempotencyKey: key(), organisationId: shop.id, endpointId: made.id };

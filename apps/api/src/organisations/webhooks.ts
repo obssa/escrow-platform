@@ -50,7 +50,7 @@ export type WebhookContext = OrgContext & { readonly webhooks: WebhookSettings }
 export type WebhookError =
   | OrgError
   | { readonly code: "WEBHOOKS_UNAVAILABLE" }
-  | { readonly code: "WEBHOOK_ADDRESS_REFUSED"; readonly reason: "NOT_HTTPS" | "NOT_A_NAME" | "NOT_ALLOWED" | "NOT_PUBLIC" | "NOT_FOUND" }
+  | { readonly code: "WEBHOOK_ADDRESS_REFUSED"; readonly reason: "NOT_HTTPS" | "NOT_A_NAME" | "NOT_ALLOWED" | "NOT_PUBLIC" }
   | { readonly code: "WEBHOOK_LIMIT" };
 
 export function isWebhookEvent(value: unknown): value is WebhookEvent {
@@ -101,20 +101,18 @@ export function newWebhookSecret(): string {
 /* ---- Where an address leads ---- */
 
 /** Why the address will not do, or null: its form, then every address its name leads to now must be public. */
-export async function addressProblem(
-  settings: WebhookSettings,
-  url: string,
-): Promise<"NOT_HTTPS" | "NOT_A_NAME" | "NOT_ALLOWED" | "NOT_PUBLIC" | "NOT_FOUND" | null> {
+export async function addressProblem(settings: WebhookSettings, url: string): Promise<"NOT_HTTPS" | "NOT_A_NAME" | "NOT_ALLOWED" | "NOT_PUBLIC" | null> {
   const form = webhookUrlProblem(url);
   if (form !== null) return form;
+  // A name that cannot be found and one that leads inside a network get the same answer: told apart, they would let
+  // anyone who may add an address map the names inside ours (security audit, Dec 2026, S6).
   let found: readonly string[];
   try {
     found = await settings.resolve(new URL(url).hostname);
   } catch {
-    return "NOT_FOUND";
+    return "NOT_PUBLIC";
   }
-  if (found.length === 0) return "NOT_FOUND";
-  return found.every(isPublicAddress) ? null : "NOT_PUBLIC";
+  return found.length > 0 && found.every(isPublicAddress) ? null : "NOT_PUBLIC";
 }
 
 /* ---- Endpoints ---- */

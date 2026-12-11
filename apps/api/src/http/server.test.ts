@@ -22,7 +22,7 @@ import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
-import { buildServer, isLocalHost, type LiveLimits, openApi, type Route, routes } from "./server.js";
+import { buildServer, FORWARDED_IGNORED, isLocalHost, type LiveLimits, openApi, type Route, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
@@ -1855,5 +1855,23 @@ describe("audit S4: sign-in codes counted by the wider network that asked", () =
     expect(JSON.parse(again.body).code).toBe("TOO_MANY_CODES");
     const kept = await db.owner.query("SELECT sender FROM app.phone_codes WHERE phone = $1 ORDER BY created_at, id", [number]);
     expect(kept.rows.map((row) => row.sender)).toEqual(["198.51.100.77", null]);
+  });
+});
+
+describe("audit S6: a proxy in front that TRUST_PROXY does not name", () => {
+  it("counts requests from a private address that carry X-Forwarded-For, and nothing from the internet or once named", async () => {
+    const ask = (server: FastifyInstance, remoteAddress: string, forwarded = true) =>
+      server.inject({ method: "GET", url: "/healthz", remoteAddress, headers: forwarded ? { "x-forwarded-for": "203.0.113.40" } : {} });
+    const metrics = new Metrics();
+    const unnamed = buildServer({ ctx: context(), auth: testAuthenticator(), metrics });
+    await ask(unnamed, "10.0.0.5");
+    await ask(unnamed, "10.0.0.5");
+    await ask(unnamed, "10.0.0.5", false);
+    // From the internet (documentation ranges count as reserved) the header is only someone's claim: not a sign of a proxy.
+    await ask(unnamed, "1.1.1.1");
+    expect(metrics.render()).toMatch(new RegExp(`^${FORWARDED_IGNORED} 2$`, "m"));
+    const named = new Metrics();
+    await ask(buildServer({ ctx: context(), auth: testAuthenticator(), metrics: named, trustProxy: ["10.0.0.5"] }), "10.0.0.5");
+    expect(named.render()).not.toContain(FORWARDED_IGNORED);
   });
 });
