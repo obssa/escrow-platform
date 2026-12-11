@@ -284,3 +284,71 @@ describe("findings 4 and 5: the worker's lanes", () => {
     expect([1, 2, 3, 10, 16, 100].map(workerConcurrency)).toEqual([1, 1, 1, 5, 8, 8]);
   });
 });
+
+describe("review of #196: what counts is the day and the rules of the agreement", () => {
+  /** Room for one person's 3,000.00 a day, with the platform's day out of the way. */
+  const roomy: RuleSet = { ...tight, launchCaps: { perDeal: 200_000n, perDay: 10_000_000n } };
+
+  async function proposed(ctx: Context, buyer: string, amount: string): Promise<{ id: string; seller: string }> {
+    const seller = person();
+    const made = await proposeDeal(ctx, { userId: buyer }, { idempotencyKey: key(), side: "buyer", counterpartyId: seller, terms: priced(amount) });
+    if (!made.ok) throw new Error(JSON.stringify(made.error));
+    return { id: made.value.response.id, seller };
+  }
+
+  it("a deal proposed yesterday and accepted today counts on today, against today's room", async () => {
+    clock.now = START + 130 * DAY;
+    const ctx = context({ ruleSets: [tight] });
+    const waiting = await proposed(ctx, person(), "150000");
+    clock.now = START + 131 * DAY;
+    expect((await accept(ctx, waiting.seller, waiting.id)).ok).toBe(true);
+    const set = await db.app.query("SELECT terms_set_at >= to_timestamp($2 / 1000.0) AS today FROM app.deals WHERE id = $1", [waiting.id, dayStart(clock.now)]);
+    expect(set.rows[0].today).toBe(true);
+    // Had it counted on the day it was proposed, today would still have room for this one.
+    const fresh = await proposeDeal(ctx, { userId: person() }, { idempotencyKey: key(), side: "buyer", counterpartyId: person(), terms: priced("200000") });
+    expect(fresh).toEqual({ ok: false, error: { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] } });
+  });
+
+  it("two proposals that each fit alone: the second acceptance is refused, stays a proposal, and goes through the next day", async () => {
+    clock.now = START + 140 * DAY;
+    const ctx = context({ ruleSets: [roomy] });
+    const buyer = person();
+    const first = await proposed(ctx, buyer, "200000");
+    const second = await proposed(ctx, buyer, "200000");
+    expect((await accept(ctx, first.seller, first.id)).ok).toBe(true);
+    expect(await accept(ctx, second.seller, second.id)).toEqual({
+      ok: false,
+      error: { code: "OVER_LIMITS", reasons: [{ code: "OVER_DAILY_LIMIT", side: "buyer" }] },
+    });
+    expect((await getDeal(ctx, { userId: buyer }, second.id)).ok && (await getDeal(ctx, { userId: buyer }, second.id))).toMatchObject({
+      value: { state: "PROPOSED" },
+    });
+    // The check that decided is kept for the deal that was agreed: an early answer at the proposal, the binding one at acceptance.
+    const kept = await db.app.query("SELECT count(*)::int AS n FROM app.decisions WHERE deal_id = $1 AND kind = 'deal_limits' AND outcome = 'allow'", [
+      first.id,
+    ]);
+    expect(kept.rows[0].n).toBe(2);
+    clock.now = START + 141 * DAY;
+    const later = await acceptTerms(ctx, { userId: second.seller }, { idempotencyKey: key(), dealId: second.id, version: 1 });
+    expect(later.ok, JSON.stringify(later)).toBe(true);
+  });
+
+  it("proposals made under an older rule set are held to the limits in force on the day they are agreed", async () => {
+    const monday = dayStart(START + 150 * DAY) + DAY;
+    const older: RuleSet = { ...roomy, version: 1, effectiveFrom: 0 };
+    const lowered: RuleSet = { ...tight, version: 2, effectiveFrom: monday };
+    clock.now = monday - 3 * 3_600_000;
+    const sunday = context({ ruleSets: [older] });
+    const deals = [await proposed(sunday, person(), "150000"), await proposed(sunday, person(), "150000"), await proposed(sunday, person(), "150000")];
+    clock.now = monday + 3_600_000;
+    const ctx = context({ ruleSets: [older, lowered] });
+    const [a, b, c] = deals as [{ id: string; seller: string }, { id: string; seller: string }, { id: string; seller: string }];
+    expect((await accept(ctx, a.seller, a.id)).ok).toBe(true);
+    expect((await accept(ctx, b.seller, b.id)).ok).toBe(true);
+    // Under its own version the platform's day had room; under the one in force today it has none.
+    expect(await accept(ctx, c.seller, c.id)).toEqual({ ok: false, error: { code: "OVER_LIMITS", reasons: [{ code: "OVER_LAUNCH_CAP_DAY" }] } });
+    // The deal keeps its own version for everything else.
+    const version = await db.app.query("SELECT rule_set_version FROM app.deals WHERE id = $1", [a.id]);
+    expect(version.rows[0].rule_set_version).toBe(1);
+  });
+});
