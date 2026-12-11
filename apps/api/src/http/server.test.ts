@@ -1855,6 +1855,8 @@ describe("audit S4: sign-in codes counted by the wider network that asked", () =
     expect(JSON.parse(again.body).code).toBe("TOO_MANY_CODES");
     const kept = await db.owner.query("SELECT sender FROM app.phone_codes WHERE phone = $1 ORDER BY created_at, id", [number]);
     expect(kept.rows.map((row) => row.sender)).toEqual(["198.51.100.77", null]);
+  });
+});
 
 describe("audit S6: slow clients cannot hold connections", () => {
   it("closes a connection that goes quiet, and gives every request a deadline to arrive", async () => {
