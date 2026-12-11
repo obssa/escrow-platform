@@ -46,6 +46,8 @@ export async function freshDatabase(options: { readonly migrated?: boolean; read
   // The group role is made by the first migration. Make it here too so an unmigrated database still gets a login.
   await owner.query("DO $$ BEGIN CREATE ROLE escrow_app NOLOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$");
   await owner.query(`CREATE ROLE ${login} LOGIN PASSWORD '${password}' IN ROLE escrow_app`);
+  // As infra/local/init.sql sets it for the application's login: statements outside a transaction are bounded too.
+  await owner.query(`ALTER ROLE ${login} SET statement_timeout = '30s'`);
 
   const appUri = new URL(ownerUri);
   appUri.username = login;
