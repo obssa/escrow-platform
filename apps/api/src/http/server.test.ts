@@ -1815,3 +1815,23 @@ describe("live deal status (ADR 0010)", () => {
     }
   });
 });
+
+describe("audit S4: sign-in codes counted by the wider network that asked", () => {
+  it("holds one IPv6 /48 to thirty codes an hour across its /64s, and keeps the network with each code", async () => {
+    resetAddressLimits();
+    const ask = (address: string) =>
+      app.inject({
+        method: "POST",
+        url: "/v1/auth/codes",
+        remoteAddress: address,
+        headers: { "content-type": "application/json" },
+        payload: JSON.stringify({ phone: `+2519${String(40_000_000 + Math.floor(Math.random() * 9_999_999)).slice(-8)}` }),
+      });
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour * 3; n += 1) expect((await ask(`2001:db8:aa:${(n + 1).toString(16)}::1`)).statusCode).toBe(202);
+    const over = await ask("2001:db8:aa:ffff::1");
+    expect([over.statusCode, JSON.parse(over.body).code, over.headers["ratelimit-policy"]]).toEqual([429, "TOO_MANY_REQUESTS", '"code_wide";q=30;w=3600']);
+    expect((await ask("2001:db8:bb:1::1")).statusCode).toBe(202);
+    const kept = await db.owner.query("SELECT DISTINCT sender FROM app.phone_codes WHERE sender LIKE '2001:db8:%'");
+    expect(kept.rows.map((row) => row.sender).sort()).toEqual(["2001:db8:aa::/48", "2001:db8:bb::/48"]);
+  });
+});

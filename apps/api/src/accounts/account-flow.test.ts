@@ -381,10 +381,10 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
     clock.now += 2 * HOUR;
     const number = phone();
     const outsider = "198.51.100.7";
-    // The outsider asks for codes all day, and enters wrong ones.
+    // The outsider asks for codes all day, and enters wrong ones (fewer than would stop them sooner).
     for (let n = 0; n < LIMITS.codesPerDay; n += 1) {
       const { challengeId } = value(await sendCode(context(), { phone: number, sender: outsider }));
-      if (n < 2) for (let t = 0; t < 5; t += 1) await verifyCode(context(), { challengeId, code: sms.lastCodeTo(number) === "000000" ? "000001" : "000000" });
+      if (n < 1) for (let t = 0; t < 5; t += 1) await verifyCode(context(), { challengeId, code: sms.lastCodeTo(number) === "000000" ? "000001" : "000000" });
       clock.now += 13 * MINUTE;
     }
     expect(failure(await sendCode(context(), { phone: number, sender: outsider }))).toEqual({ code: "TOO_MANY_CODES" });
@@ -414,10 +414,12 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
     value(await verifyCode(context(), { challengeId: owner.challengeId, code: sms.lastCodeTo(number) ?? "" }));
     // Thirty wrong from anyone in a day stops the number from everywhere: a ceiling on guessing.
     clock.now += 2 * MINUTE;
-    for (const sender of ["198.51.100.9", "198.51.100.9", "198.51.100.10", "198.51.100.10"]) await wrongFrom(sender);
+    for (const sender of ["198.51.100.9", "198.51.100.9", "198.51.100.10"]) await wrongFrom(sender);
     const late = value(await sendCode(context(), { phone: number, sender: "203.0.113.6" }));
-    expect(failure(await verifyCode(context(), { challengeId: late.challengeId, code: sms.lastCodeTo(number) ?? "" }))).toEqual({ code: "TOO_MANY_CODES" });
-    clock.now += 2 * MINUTE;
+    const lateCode = sms.lastCodeTo(number) ?? "";
+    await wrongFrom("198.51.100.10");
+    // Thirty now: a code already sent cannot be used, and no network gets a new one today.
+    expect(failure(await verifyCode(context(), { challengeId: late.challengeId, code: lateCode }))).toEqual({ code: "TOO_MANY_CODES" });
     expect(failure(await sendCode(context(), { phone: number, sender: "203.0.113.7" }))).toEqual({ code: "TOO_MANY_CODES" });
   });
 
