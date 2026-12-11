@@ -25,7 +25,7 @@ import { categoryOf, LINK_ID, type LinkTermsView, linkState, linkTermsOf, type O
 import { ConfirmPin, LinkTermsFields } from "../lib/link-terms-fields.js";
 import { messagesFor } from "../lib/messages.js";
 import { qrDrawing } from "../lib/qr.js";
-import { requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
+import { addressOf, requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
 import type { OrgOutlet } from "./business.org.js";
 
 /**
@@ -50,7 +50,7 @@ async function theLink(request: Request, params: { org?: string; link?: string }
 export async function loader({ request, params }: { request: Request; params: { org?: string; link?: string } }) {
   const { caller, link } = await theLink(request, params);
   // What a buyer is quoted now: the public page's own answer, so the two never differ.
-  const shown = await api<PublicLink>("GET", `/v1/links/${link.code}`, {});
+  const shown = await api<PublicLink>("GET", `/v1/links/${link.code}`, { address: addressOf(request) });
   const address = linkAddress(webConfig().publicUrl, link.code);
   return {
     link,

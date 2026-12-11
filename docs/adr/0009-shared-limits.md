@@ -31,19 +31,36 @@ Valkey without touching the routes.
 - **Counted only while it fits**: one upsert that adds one only if the total stays within the limit, so two processes
   at the same moment cannot both pass the last place. A request refused is not counted: a client that keeps trying
   while refused is not kept out for longer.
-- **Partitions**: an address (an IPv6 address by its /64, as before) or an API key's id.
+- **Partitions**: an address (an IPv6 address by its /64, as before), an API key's id, a person's account id or an
+  organisation's id.
 - **Forgotten**: counts older than two of the longest window are deleted in the worker's polling rounds, a thousand at a time.
 - **Tests and a single process** use the same interface counted in memory (`memoryLimiter`); the service uses the
   database (`databaseLimiter`).
 
-| Limit         | Partition | Quota                    | Window     |
-| ------------- | --------- | ------------------------ | ---------- |
-| `code`        | Address   | Sign-in codes asked for  | An hour    |
-| `try`         | Address   | Codes, PINs, devices     | 10 minutes |
-| `options`     | Address   | Challenges and pages     | 10 minutes |
-| `mini_app`    | Address   | 60 Mini App requests     | A minute   |
-| `api_key`     | Key       | 600 requests             | A minute   |
-| `unknown_key` | Address   | 20 keys that are not one | 10 minutes |
+| Limit          | Partition    | Quota                       | Window     |
+| -------------- | ------------ | --------------------------- | ---------- |
+| `code`         | Address      | Sign-in codes asked for     | An hour    |
+| `try`          | Address      | Codes, PINs, devices        | 10 minutes |
+| `options`      | Address      | Challenges and pages        | 10 minutes |
+| `mini_app`     | Address      | 60 Mini App requests        | A minute   |
+| `api_key`      | Key          | 600 requests                | A minute   |
+| `unknown_key`  | Address      | 20 keys that are not one    | 10 minutes |
+| `person`       | Person       | 600 requests                | A minute   |
+| `organisation` | Organisation | 1,200 requests              | A minute   |
+| `deals_made`   | Person       | 30 deals proposed or bought | An hour    |
+| `payments`     | Person       | 30 payments started         | 10 minutes |
+| `exports`      | Person       | 20 statement exports        | An hour    |
+| `streams`      | Person       | 60 live streams opened      | 10 minutes |
+| `link_read`    | Address      | 120 payment links read      | 10 minutes |
+
+**Limits by who is asking** (audit S3, Dec 2026; docs/04, section 5). Once the caller is known, and before anything is
+read or written, every request of a signed-in person counts for them, and every request for an organisation, by a
+member acting for it or by its key, counts for it. The organisation is counted only after membership is checked, so
+only its own people and keys can use up its allowance. The last five rows are a route's own limit, counted for the
+person, or for the address on the public link page; an attempt counts whatever it then finds, so guessing a link's code
+or a deal's id is slowed too. A key is held by its own limit and its organisation's, not by the per-person ones: an
+integration makes deals for many buyers. The quotas are first guesses, set well above what one person does; the load
+test decides whether they change.
 
 **Unknown keys**: each key that is not a key (a revoked one included) is counted against its address; past twenty in
 ten minutes the next is refused with 429 instead of 401, which slows guessing. A real key is always looked up and never

@@ -228,6 +228,11 @@ export interface Route {
   readonly records?: Viewed;
   /** Answers with server-sent events, a `changed` event each time the deal changes, instead of a JSON body (ADR 0010). */
   readonly live?: true;
+  /**
+   * A limit of the route's own, besides the one on every signed-in person (docs/04, section 6): counted for the
+   * person; on a public route, for the caller's address. A key is held by its own limit and its organisation's.
+   */
+  readonly rate?: Limit;
   readonly body?: z.ZodType;
   /** The query string's fields, each a string, optional or not. A route without it takes none. */
   readonly query?: z.ZodObject<Record<string, z.ZodType<string | undefined>>>;
@@ -292,6 +297,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals",
     summary: "Propose a deal: write the terms and send them to the other side.",
     access: "user",
+    rate: LIMITS.dealsMade,
     apiKey: "deals.write",
     actsFor: "deals.act",
     idempotent: true,
@@ -314,6 +320,7 @@ export const routes: readonly Route[] = [
     summary:
       "Server-sent events: `changed` each time the deal changes, so the page reads it again. Nothing about the deal is in the stream. It ends after ten minutes; the browser opens it again.",
     access: "user",
+    rate: LIMITS.streams,
     actsFor: "org.read",
     live: true,
     handle: async (call) => {
@@ -698,6 +705,7 @@ export const routes: readonly Route[] = [
     path: "/v1/orgs/:id/exports",
     summary: "An owner, admin or finance member exports a period's deals or ledger movements, every row. Each export is recorded.",
     access: "user",
+    rate: LIMITS.exports,
     apiKey: "statements.read",
     idempotent: true,
     body: exportBody,
@@ -751,6 +759,7 @@ export const routes: readonly Route[] = [
     path: "/v1/links/:code",
     summary: "A payment link as anyone with it sees it: the seller's name, the terms, and what a deal made now would cost.",
     access: "public",
+    rate: LIMITS.linkReads,
     handle: async (call) => plain((await publicLink(call.ctx, param(call, "code"))) as Result<Json, Failure>),
   },
   {
@@ -758,6 +767,7 @@ export const routes: readonly Route[] = [
     path: "/v1/links/:code/deals",
     summary: "Buy through a payment link: the deal is made from the version read, with every key point confirmed, agreed and ready to pay.",
     access: "user",
+    rate: LIMITS.dealsMade,
     idempotent: true,
     body: linkBuyBody,
     handle: async (call) =>
@@ -905,6 +915,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/payments",
     summary: "Start or continue paying for an agreed deal. Safe to repeat: a deal has one open payment at a time.",
     access: "user",
+    rate: LIMITS.payments,
     handle: async (call) => plain(await startPayment(call.ctx, call.actor, id(call))),
   },
   {
@@ -1750,6 +1761,22 @@ function backOfficeOnly(route: Route, mode: string, clients: Clients, headers: R
   throw new Refusal("BACK_OFFICE_ONLY");
 }
 
+/**
+ * Limits by who is asking (docs/04, section 6), checked once they are known and before anything is read or written:
+ * every request for an organisation, by a member acting for it or its key, counts for it, so only its own people can
+ * use its allowance; every request of a person counts for them; a route's own limit counts for the person, or on a
+ * public route for the address. A key's own limit is counted where it is checked (keyActor).
+ */
+async function withinRates(route: Route, ctx: ServerContext, request: FastifyRequest, actor: Actor, address: string | null): Promise<void> {
+  const organisation = actor.apiKey?.organisationId ?? actor.organisation?.id;
+  if (organisation !== undefined) await checkLimit(ctx, request, LIMITS.organisation, organisation);
+  const person = route.access === "user" && actor.apiKey === undefined;
+  if (person) await checkLimit(ctx, request, LIMITS.person, actor.userId);
+  if (route.rate === undefined) return;
+  if (person) await checkLimit(ctx, request, route.rate, actor.userId);
+  else if (route.access === "public" && address !== null) await checkLimit(ctx, request, route.rate, address);
+}
+
 /** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */
 async function tryFrom(call: Call): Promise<void> {
   if (call.address !== null) await call.limit(LIMITS.tries, call.address);
@@ -1842,6 +1869,7 @@ async function callFor(
     if (route.permission === undefined || !allowed(found, route.permission)) throw new Refusal("FORBIDDEN");
     staff = found;
   }
+  await withinRates(route, ctx, request, actor, address);
   const idempotencyKey = headers["idempotency-key"] ?? "";
   if (route.idempotent === true && idempotencyKey === "") throw new Refusal("IDEMPOTENCY_KEY_INVALID");
 

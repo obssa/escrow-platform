@@ -9,7 +9,7 @@ import { langOf } from "../lib/lang.server.js";
 import { LINK_CODE, linkAddress, linkPlainWords, type PublicLink } from "../lib/link.js";
 import { labelOf, messagesFor } from "../lib/messages.js";
 import { qrDrawing } from "../lib/qr.js";
-import { currentCaller, requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
+import { addressOf, currentCaller, requireSameOrigin, requireUser, throwIfSignedOut } from "../lib/session.server.js";
 
 /**
  * Hosted checkout (R3 step 5; ADR 0006, section 3): the page a payment link or its QR code opens. Anyone may read the
@@ -26,7 +26,7 @@ export async function loader({ request, params }: { request: Request; params: { 
   const code = params.code ?? "";
   // Only a code a link can have is ever asked for.
   if (!LINK_CODE.test(code)) throw data("Not found", { status: 404 });
-  const found = await api<PublicLink>("GET", `/v1/links/${code}`, {});
+  const found = await api<PublicLink>("GET", `/v1/links/${code}`, { address: addressOf(request) });
   if (!found.ok) {
     if (found.problem.status === 404) throw data("Not found", { status: 404 });
     throw data(problemMessage(found.problem.code, langOf(request)), { status: found.problem.status });
