@@ -68,6 +68,20 @@ describe("the handover code", () => {
     expect((await checkLedger(db.app)).ok).toBe(true);
   });
 
+  it("a code given out before the handover key was changed still works while the old key is kept (audit S6)", async () => {
+    const { deal, buyer, seller } = await active(inPerson);
+    const { code } = value(await issue(deal.id, buyer));
+    const old = context().secrets.handoverCode;
+    const rotated = (previous: string | null) => context({ secrets: { ...context().secrets, handoverCode: "n".repeat(32), handoverCodePrevious: previous } });
+    // With only the new key, the code is wrong, and counted as a try.
+    expect(value(await enter(deal.id, seller, code as string, rotated(null))).response).toMatchObject({ accepted: false, triesLeft: HANDOVER_TRIES - 1 });
+    expect(value(await enter(deal.id, seller, code as string, rotated(old))).response).toMatchObject({ accepted: true, deal: { state: "ACCEPTED" } });
+    // A code given out after the change is made with the new key.
+    const next = await active(inPerson);
+    const fresh = value(await issueHandoverCode(rotated(old), { userId: next.buyer }, { idempotencyKey: key(), dealId: next.deal.id }));
+    expect(value(await enter(next.deal.id, next.seller, fresh.code as string, rotated(null))).response).toMatchObject({ accepted: true });
+  });
+
   it("where the rule set wants a checking time even after a correct code, the deal is delivered and the checking time starts", async () => {
     const checking: RuleSet = { ...PLACEHOLDER_RULE_SET, timers: { ...PLACEHOLDER_RULE_SET.timers, handoverReleasesAtOnce: false } };
     const { deal, buyer, seller } = await active(inPerson);

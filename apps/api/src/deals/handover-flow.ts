@@ -34,8 +34,19 @@ export type HandoverError =
   | { readonly code: "HANDOVER_CODES_EXHAUSTED" };
 
 /** The keyed hash of a code, for one deal: the same code for another deal gives another hash. */
-function hashOf(ctx: ReleaseContext, dealId: string, code: string): string {
-  return createHmac("sha256", ctx.secrets.handoverCode).update(`${dealId}:${code}`).digest("hex");
+function hashOf(ctx: ReleaseContext, dealId: string, code: string, key = ctx.secrets.handoverCode): string {
+  return createHmac("sha256", key).update(`${dealId}:${code}`).digest("hex");
+}
+
+/**
+ * Whether a code entered is the one stored: made with the current key, or with the one before a rotation, so a code
+ * the buyer already holds still works while HANDOVER_CODE_SECRET_PREVIOUS is set (security audit, S6). Both are
+ * compared every time, so the time taken says nothing about which key made it.
+ */
+function isTheCode(ctx: ReleaseContext, dealId: string, code: string, stored: string): boolean {
+  const kept = Buffer.from(stored, "hex");
+  const keys = [ctx.secrets.handoverCode, ctx.secrets.handoverCodePrevious ?? ctx.secrets.handoverCode];
+  return keys.map((key) => timingSafeEqual(Buffer.from(hashOf(ctx, dealId, code, key), "hex"), kept)).includes(true);
 }
 
 async function inPerson(tx: Queryable, deal: DealRow): Promise<boolean> {
@@ -131,8 +142,7 @@ export function enterHandoverCode(
       if (current === undefined) return err({ code: "NO_CODE_ISSUED" });
       if (current.locked_at !== null) return err({ code: "HANDOVER_LOCKED" });
 
-      const given = Buffer.from(hashOf(ctx, deal.id, input.code), "hex");
-      if (!timingSafeEqual(given, Buffer.from(current.code_hash, "hex"))) {
+      if (!isTheCode(ctx, deal.id, input.code, current.code_hash)) {
         const failed = current.failed_attempts + 1;
         const locked = failed >= HANDOVER_TRIES;
         await tx.query(`UPDATE app.handover_codes SET failed_attempts = $2, locked_at = ${locked ? TS(3) : "NULL"} WHERE deal_id = $1`, [

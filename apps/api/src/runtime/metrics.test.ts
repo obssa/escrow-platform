@@ -278,6 +278,7 @@ describe("the service with a measurements port", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),

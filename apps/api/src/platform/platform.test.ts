@@ -8,6 +8,8 @@ import {
   backoffSeconds,
   failedOnce,
   finish,
+  forgetCallbackBodies,
+  KEEP_CALLBACK_BODIES_DAYS,
   type OutboxMessage,
   publish,
   retryLater,
@@ -388,6 +390,36 @@ describe("the callback inbox", () => {
   it("keeps the raw bytes exactly as they arrived", async () => {
     const stored = await db.app.query("SELECT raw_body FROM app.inbox WHERE event_id = 'evt_1'");
     expect(new Uint8Array(stored.rows[0].raw_body)).toEqual(body);
+  });
+
+  it("forgets the bytes 30 days after a callback was handled, never before it is handled (audit S6)", async () => {
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
+    const add = async (eventId: string, doneDaysAgo: number | null, setAside = false) => {
+      await storeCallback(db.app, "forget", { eventId, kind: "collection", reference: `ref_${eventId}` }, body);
+      await db.owner.query("UPDATE app.inbox SET done_at = $2, dead_at = $3 WHERE provider = 'forget' AND event_id = $1", [
+        eventId,
+        doneDaysAgo === null ? null : daysAgo(doneDaysAgo),
+        setAside ? daysAgo(40) : null,
+      ]);
+    };
+    await add("old", KEEP_CALLBACK_BODIES_DAYS + 1);
+    await add("recent", KEEP_CALLBACK_BODIES_DAYS - 1);
+    await add("waiting", null);
+    await add("set_aside", null, true);
+    expect(await forgetCallbackBodies(db.app, Date.now(), 1_000)).toBe(1);
+    expect(await forgetCallbackBodies(db.app, Date.now(), 1_000)).toBe(0);
+    const kept = await db.owner.query("SELECT event_id, raw_body IS NOT NULL AS kept, reference FROM app.inbox WHERE provider = 'forget' ORDER BY event_id");
+    expect(kept.rows).toEqual([
+      { event_id: "old", kept: false, reference: "ref_old" },
+      { event_id: "recent", kept: true, reference: "ref_recent" },
+      { event_id: "set_aside", kept: true, reference: "ref_set_aside" },
+      { event_id: "waiting", kept: true, reference: "ref_waiting" },
+    ]);
+    // A callback not yet handled keeps its bytes, whoever asks.
+    await expect(db.owner.query("UPDATE app.inbox SET raw_body = NULL WHERE provider = 'forget' AND event_id = 'waiting'")).rejects.toThrow(
+      /inbox_body_kept_until_done/,
+    );
+    await db.owner.query("DELETE FROM app.inbox WHERE provider = 'forget'");
   });
 
   it("treats the same event id from another provider as a different callback", async () => {

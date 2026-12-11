@@ -228,6 +228,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     sms: sandbox.sms,
     secrets: {
       handoverCode: config.handoverCodeSecret,
+      handoverCodePrevious: config.handoverCodeSecretPrevious,
       accounts: config.accountsSecret,
       ...(config.accountsSecretPrevious === null ? {} : { accountsPrevious: config.accountsSecretPrevious }),
       payoutFingerprint: config.payoutFingerprintSecret,
