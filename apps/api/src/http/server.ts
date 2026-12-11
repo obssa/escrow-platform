@@ -21,7 +21,7 @@ import { addPasskey, listPasskeys, passkeyRegistrationOptions, passkeySignInOpti
 import { endAllSessions } from "../accounts/staff-sessions.js";
 import { agreementFor, getDisputeCase, inspectDeal } from "../backoffice/cases.js";
 import { handleWork, listWork, retrySetAside } from "../backoffice/work.js";
-import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange, UUID } from "../deals/agreement-flow.js";
+import { type Actor, acceptTerms, confirmKeyPoint, getDeal, proposeDeal, requestTermsChange, scopeOf, UUID } from "../deals/agreement-flow.js";
 import { answerCancelRequest, askToCancel, withdrawCancelRequest } from "../deals/cancel-agreement-flow.js";
 import { cancelDeal } from "../deals/cancel-flow.js";
 import { appealDispute, decideAppealFinally, decideDispute } from "../deals/case-flow.js";
@@ -59,7 +59,7 @@ import { type OrgPermission, orgMay } from "../organisations/roles.js";
 import { EXPORT_KINDS, exportStatement, listExports, statementOf } from "../organisations/statements.js";
 import { getDelivery, listDeliveries, resendDelivery } from "../organisations/webhook-delivery.js";
 import { addEndpoint, disableEndpoint, getEndpoint, listEndpoints, rotateSecret, type WebhookContext } from "../organisations/webhooks.js";
-import type { Answer, Json } from "../platform/idempotency.js";
+import { type Answer, type Json, validIdempotencyKey } from "../platform/idempotency.js";
 import type { LiveFeed } from "../platform/live.js";
 import type { Metrics } from "../platform/metrics.js";
 import { LIMITS, type Limit, type RateLimiter, rateLimitHeaders, type Verdict } from "../platform/rate-limits.js";
@@ -228,6 +228,16 @@ export interface Route {
   readonly records?: Viewed;
   /** Answers with server-sent events, a `changed` event each time the deal changes, instead of a JSON body (ADR 0010). */
   readonly live?: true;
+  /**
+   * A limit of the route's own, for a signed-in person, besides the one on all their requests (docs/04, section 5). A
+   * key is held by its own limit and its organisation's.
+   */
+  readonly rate?: Limit;
+  /**
+   * For an idempotent route with a limit of its own: the scope its answers are kept under, so a request sent again with
+   * the same key, whose answer is already kept, is not counted against that limit again (review of #197).
+   */
+  readonly replayScope?: (actor: Actor) => string;
   readonly body?: z.ZodType;
   /** The query string's fields, each a string, optional or not. A route without it takes none. */
   readonly query?: z.ZodObject<Record<string, z.ZodType<string | undefined>>>;
@@ -292,6 +302,8 @@ export const routes: readonly Route[] = [
     path: "/v1/deals",
     summary: "Propose a deal: write the terms and send them to the other side.",
     access: "user",
+    rate: LIMITS.dealsMade,
+    replayScope: (actor) => `${scopeOf(actor)} deals.propose`,
     apiKey: "deals.write",
     actsFor: "deals.act",
     idempotent: true,
@@ -314,6 +326,7 @@ export const routes: readonly Route[] = [
     summary:
       "Server-sent events: `changed` each time the deal changes, so the page reads it again. Nothing about the deal is in the stream. It ends after ten minutes; the browser opens it again.",
     access: "user",
+    rate: LIMITS.streams,
     actsFor: "org.read",
     live: true,
     handle: async (call) => {
@@ -698,6 +711,7 @@ export const routes: readonly Route[] = [
     path: "/v1/orgs/:id/exports",
     summary: "An owner, admin or finance member exports a period's deals or ledger movements, every row. Each export is recorded.",
     access: "user",
+    rate: LIMITS.exports,
     apiKey: "statements.read",
     idempotent: true,
     body: exportBody,
@@ -751,13 +765,20 @@ export const routes: readonly Route[] = [
     path: "/v1/links/:code",
     summary: "A payment link as anyone with it sees it: the seller's name, the terms, and what a deal made now would cost.",
     access: "public",
-    handle: async (call) => plain((await publicLink(call.ctx, param(call, "code"))) as Result<Json, Failure>),
+    handle: async (call) => {
+      const found = await publicLink(call.ctx, param(call, "code"));
+      // Only codes that are no link are counted: guessing is slowed, and a real link is never refused (review of #197).
+      if (!found.ok && found.error.code === "NOT_FOUND") await call.limit(LIMITS.linkMisses, call.address ?? WEB_WITHOUT_ADDRESS);
+      return plain(found as Result<Json, Failure>);
+    },
   },
   {
     method: "POST",
     path: "/v1/links/:code/deals",
     summary: "Buy through a payment link: the deal is made from the version read, with every key point confirmed, agreed and ready to pay.",
     access: "user",
+    rate: LIMITS.dealsMade,
+    replayScope: (actor) => `${actor.userId} links.buy`,
     idempotent: true,
     body: linkBuyBody,
     handle: async (call) =>
@@ -905,6 +926,7 @@ export const routes: readonly Route[] = [
     path: "/v1/deals/:id/payments",
     summary: "Start or continue paying for an agreed deal. Safe to repeat: a deal has one open payment at a time.",
     access: "user",
+    rate: LIMITS.payments,
     handle: async (call) => plain(await startPayment(call.ctx, call.actor, id(call))),
   },
   {
@@ -1750,6 +1772,37 @@ function backOfficeOnly(route: Route, mode: string, clients: Clients, headers: R
   throw new Refusal("BACK_OFFICE_ONLY");
 }
 
+/**
+ * Limits by who is asking (docs/04, section 5), checked once they are known and before anything is read or written.
+ * Narrowest first, so a request one person is refused for never spends their organisation's allowance (review of
+ * #197): every request of a person counts for them, and a route's own limit too, unless it is a request sent again
+ * whose answer is kept; then every request for an organisation counts for it, its members' apart from its keys', and
+ * only after membership is checked, so only its own people can use it. A key's own limit is counted where it is
+ * checked (keyActor).
+ */
+async function withinRates(route: Route, ctx: ServerContext, request: FastifyRequest, actor: Actor, idempotencyKey: string): Promise<void> {
+  const person = route.access === "user" && actor.apiKey === undefined;
+  if (person) {
+    await checkLimit(ctx, request, LIMITS.person, actor.userId);
+    if (route.rate !== undefined && !(await kept(ctx, route, actor, idempotencyKey))) await checkLimit(ctx, request, route.rate, actor.userId);
+  }
+  const organisation = actor.apiKey?.organisationId ?? actor.organisation?.id;
+  if (organisation !== undefined) await checkLimit(ctx, request, LIMITS.organisation, `${actor.apiKey === undefined ? "members" : "keys"}:${organisation}`);
+}
+
+/** Whether the answer to this idempotent request is already kept: it is a request sent again, and does nothing new. */
+async function kept(ctx: ServerContext, route: Route, actor: Actor, idempotencyKey: string): Promise<boolean> {
+  if (route.replayScope === undefined || !validIdempotencyKey(idempotencyKey)) return false;
+  const found = await ctx.pool.query("SELECT 1 FROM app.idempotency_keys WHERE scope = $1 AND key = $2 AND response <> 'null'::jsonb", [
+    route.replayScope(actor),
+    idempotencyKey,
+  ]);
+  return found.rows.length > 0;
+}
+
+/** Where link codes that are no link are counted when the web app could not name the person's address. */
+const WEB_WITHOUT_ADDRESS = "web-without-address";
+
 /** Counts a try at a code, a PIN or a device from the caller's address, and refuses once there were too many. */
 async function tryFrom(call: Call): Promise<void> {
   if (call.address !== null) await call.limit(LIMITS.tries, call.address);
@@ -1843,6 +1896,7 @@ async function callFor(
     staff = found;
   }
   const idempotencyKey = headers["idempotency-key"] ?? "";
+  await withinRates(route, ctx, request, actor, idempotencyKey);
   if (route.idempotent === true && idempotencyKey === "") throw new Refusal("IDEMPOTENCY_KEY_INVALID");
 
   const raw = request.body instanceof Uint8Array ? request.body : new Uint8Array();
