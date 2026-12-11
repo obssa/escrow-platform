@@ -1817,7 +1817,7 @@ describe("live deal status (ADR 0010)", () => {
 });
 
 describe("audit S4: sign-in codes counted by the wider network that asked", () => {
-  it("holds one IPv6 /48 to thirty codes an hour across its /64s, and keeps the network with each code", async () => {
+  it("holds one IPv6 /48 to two hundred codes an hour across its /64s, and keeps the network with each code", async () => {
     resetAddressLimits();
     const ask = (address: string) =>
       app.inject({
@@ -1827,11 +1827,33 @@ describe("audit S4: sign-in codes counted by the wider network that asked", () =
         headers: { "content-type": "application/json" },
         payload: JSON.stringify({ phone: `+2519${String(40_000_000 + Math.floor(Math.random() * 9_999_999)).slice(-8)}` }),
       });
-    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour * 3; n += 1) expect((await ask(`2001:db8:aa:${(n + 1).toString(16)}::1`)).statusCode).toBe(202);
+    // Wide, as a mobile network may give many customers /64s from one /48 (review of #198).
+    for (let n = 0; n < ADDRESS_LIMITS.codesPerHour * 20; n += 1) expect((await ask(`2001:db8:aa:${(n + 1).toString(16)}::1`)).statusCode).toBe(202);
     const over = await ask("2001:db8:aa:ffff::1");
-    expect([over.statusCode, JSON.parse(over.body).code, over.headers["ratelimit-policy"]]).toEqual([429, "TOO_MANY_REQUESTS", '"code_wide";q=30;w=3600']);
+    expect([over.statusCode, JSON.parse(over.body).code, over.headers["ratelimit-policy"]]).toEqual([429, "TOO_MANY_REQUESTS", '"code_wide";q=200;w=3600']);
     expect((await ask("2001:db8:bb:1::1")).statusCode).toBe(202);
     const kept = await db.owner.query("SELECT DISTINCT sender FROM app.phone_codes WHERE sender LIKE '2001:db8:%'");
     expect(kept.rows.map((row) => row.sender).sort()).toEqual(["2001:db8:aa::/48", "2001:db8:bb::/48"]);
+  });
+
+  it("keeps an IPv4 address as itself, and puts requests the web app names no address for in one group per number", async () => {
+    resetAddressLimits();
+    const secret = "w".repeat(32);
+    const web = buildServer({ ctx: context(), auth: testAuthenticator(), webClientSecret: secret });
+    const number = `+2519${String(50_000_000 + Math.floor(Math.random() * 9_999_999)).slice(-8)}`;
+    const ask = (headers: Record<string, string>) =>
+      web.inject({
+        method: "POST",
+        url: "/v1/auth/codes",
+        headers: { "content-type": "application/json", ...headers },
+        payload: JSON.stringify({ phone: number }),
+      });
+    expect((await ask({ "x-escrow-client": secret, "x-client-address": "198.51.100.77" })).statusCode).toBe(202);
+    expect((await ask({ "x-escrow-client": secret })).statusCode).toBe(202);
+    // Another request without an address, in the same minute: the same group, so the number's limit for it applies.
+    const again = await ask({ "x-escrow-client": secret });
+    expect(JSON.parse(again.body).code).toBe("TOO_MANY_CODES");
+    const kept = await db.owner.query("SELECT sender FROM app.phone_codes WHERE phone = $1 ORDER BY created_at, id", [number]);
+    expect(kept.rows.map((row) => row.sender)).toEqual(["198.51.100.77", null]);
   });
 });

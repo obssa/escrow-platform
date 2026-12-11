@@ -150,6 +150,19 @@ export async function observe(pool: Pool, where: { readonly mode: string; readon
         { name: "escrow_funding_paused", help: "1 while new payments are paused by a person.", value: on.get("funding_paused") === true ? 1 : 0 },
       );
 
+      // Sign-in codes withheld in the last hour: the hourly ceiling is reached, so people new to us get no code, and
+      // the answer does not say so (security audit, S4; review of #198).
+      const withheld = await tx.query(
+        `SELECT count(*)::int AS n FROM app.phone_codes
+          WHERE mode = $2 AND withheld AND created_at > to_timestamp($1::float8 / 1000) - interval '1 hour'`,
+        [nowMs, where.mode],
+      );
+      samples.push({
+        name: "escrow_sign_in_codes_withheld",
+        help: "Sign-in codes withheld in the last hour because the hourly ceiling was reached: numbers without an account got no SMS.",
+        value: (withheld.rows[0] as { n: number }).n,
+      });
+
       // How full PostgreSQL's queue of notices is (live deal status, ADR 0010). A listener that stops reading lets it fill;
       // full, every write that would notify fails, payments and payouts among them (review of #191).
       const queue = await tx.query("SELECT pg_notification_queue_usage()::float8 AS used");

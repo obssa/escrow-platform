@@ -33,6 +33,10 @@ Payouts and refunds have been paused for 15 minutes. If a person paused them, co
 
 New payments have been paused for 15 minutes (back office, Switches). Buyers cannot start paying and no deal is made from a payment link; a payment already open can still be paid. Confirm it is still meant, and say in the app why paying waits. Deals' times to pay keep running while it is on: look at the deals waiting for payment, and tell the owner, who decides whether to extend them when paying is allowed again. See [docs/incidents.md](incidents.md).
 
+## Sign-in codes withheld
+
+More than 500 sign-in codes were asked for in the last hour, the ceiling in `apps/api/src/accounts/account-flow.ts` (ADR 0005). Past it, codes to numbers without an account are stored and answered as sent but never sent, so people trying to join get no SMS and are not told; people with an account still get theirs, and those who signed in before need none (a trusted device and PIN, or a passkey). Usually someone is asking for codes from many addresses to run up SMS costs. Look at `escrow_http_requests_total` for `POST /v1/auth/codes` and at the 429s by limit (`code`, `code_wide`) to see where it comes from, and block those networks at the edge. Raise the ceiling only if the demand is real, for example after a launch.
+
 ## Notify queue filling
 
 The database's queue of notices for live deal status (ADR 0010) is over half full. A notice stays queued until every connection that listens has read it, so one listener that stopped reading (a process hung, or a connection held open in a transaction) fills it. Once full, every write that would notify fails: payments, payouts and refunds among them. Find the listening connections (`SELECT pid, application_name, state, xact_start FROM pg_stat_activity WHERE query LIKE 'LISTEN%'`), and restart the API process that holds the stuck one; ending its connection (`pg_terminate_backend`) frees the queue at once, and the process opens a new one by itself. Pages fall back to checking by themselves meanwhile.

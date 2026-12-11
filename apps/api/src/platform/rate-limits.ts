@@ -36,7 +36,7 @@ export const LIMITS = {
   /** Sign-in codes asked for from one address in an hour. */
   codes: { name: "code", quota: ADDRESS_LIMITS.codesPerHour, windowSeconds: 3_600 },
   /** Sign-in codes asked for from one wider network (an IPv6 /48) in an hour: its many /64s together. */
-  codesWide: { name: "code_wide", quota: ADDRESS_LIMITS.codesPerHour * 3, windowSeconds: 3_600 },
+  codesWide: { name: "code_wide", quota: ADDRESS_LIMITS.codesPerHour * 20, windowSeconds: 3_600 },
   /** Codes, PINs and devices tried from one address in ten minutes. */
   tries: { name: "try", quota: ADDRESS_LIMITS.triesPerTenMinutes, windowSeconds: 600 },
   /** Challenges and pages asked for, apart from tries. */

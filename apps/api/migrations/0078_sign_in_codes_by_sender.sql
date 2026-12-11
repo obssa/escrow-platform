@@ -16,5 +16,5 @@ ALTER TABLE app.auth_events ADD CONSTRAINT auth_events_event_check CHECK (
             'ended_by_staff')
 );
 
--- The counts sendCode and verifyCode make for one number and one network.
-CREATE INDEX phone_codes_by_sender ON app.phone_codes (mode, phone, sender, created_at);
+-- The hourly ceiling counts codes for all numbers, and the measurement counts those withheld: by time, not by number.
+CREATE INDEX phone_codes_by_time ON app.phone_codes (mode, created_at);
