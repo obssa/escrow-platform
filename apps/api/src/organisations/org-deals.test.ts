@@ -211,7 +211,9 @@ describe("deals kept apart by row-level security (docs/04, threat 8)", () => {
 
   it("counts every deal towards limits, whatever the transaction acts for", async () => {
     const a = await business("E PLC");
-    const { buyer } = await sold(a.id, a.owner);
+    const { deal, buyer } = await sold(a.id, a.owner);
+    // Only agreed deals count (security audit, S2): the buyer accepts.
+    await kit.agree(deal.id, buyer);
     const other = await business("F PLC");
     const total = async (tenant: string | null) => {
       const read = async (tx: Queryable) =>

@@ -145,8 +145,8 @@ before it.
 
 | Step  | What                                                                                                                                                                 | Status      |
 | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| S1    | Test mode's ways in that trust whoever calls (test headers, the sign-in code route, staff invitations, name sign-in) only in a local sandbox on this computer        | In progress |
-| S2    | Limits count only deals both sides agreed to, so unpaid proposals cannot fill the platform's or a person's limits                                                    | Not started |
+| S1    | Test mode's ways in that trust whoever calls (test headers, the sign-in code route, staff invitations, name sign-in) only in a local sandbox on this computer        | Done (#195) |
+| S2    | Limits count only deals both sides agreed to, so unpaid proposals cannot fill the platform's or a person's limits                                                    | Done (#196) |
 | S3    | Rate limits per session, account and organisation on deal creation, payments, exports, live streams and link reads                                                   | Not started |
 | S4    | SMS sign-in harder to shut off: IPv6 counted by /48, a lockout an outsider cannot extend                                                                             | Not started |
 | S6    | Request and statement timeouts; cheap checks before Argon2; provider callback bodies purged; handover key rotation; one refusal for webhook hosts; slimmer API image | Not started |
