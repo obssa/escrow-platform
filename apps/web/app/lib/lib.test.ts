@@ -15,7 +15,7 @@ import {
   STEPS,
   stepOf,
 } from "./deal.js";
-import { birr, bothCalendars, fieldOfPath, limitMessage, problemMessage, status, termsCheckMessage, whenText } from "./format.js";
+import { acceptRefusedMessage, birr, bothCalendars, fieldOfPath, limitMessage, problemMessage, status, termsCheckMessage, whenText } from "./format.js";
 import { messagesFor } from "./messages.js";
 
 // Obviously not a real secret: long enough for the rule, nothing else.
@@ -58,6 +58,12 @@ describe("money and dates on screen", () => {
     expect(limitMessage({ code: "OVER_DEAL_LIMIT", side: "seller" })).toContain("The seller");
     expect(limitMessage({ code: "OVER_LAUNCH_CAP_DEAL" })).toContain("While the service is new");
     expect(limitMessage({ code: "LEVEL_CANNOT_TRANSACT" })).toContain("This deal");
+    // An acceptance refused for a limit says whose, and that the proposal is still open (review of #196).
+    expect(acceptRefusedMessage([{ code: "OVER_DAILY_LIMIT", side: "buyer" }])).toBe(
+      "The buyer has reached their limit for today. The proposal stays open: you can accept it once there is room.",
+    );
+    expect(acceptRefusedMessage([])).toBe("This deal is over a limit. The proposal stays open: you can accept it once there is room.");
+    expect(acceptRefusedMessage([{ code: "OVER_LAUNCH_CAP_DAY" }], "am")).toMatch(/[\u1200-\u137F]/);
     expect(limitMessage({ code: "NO_SUCH_CODE" })).toBe("This deal is over a limit.");
   });
 });

@@ -375,6 +375,17 @@ export function limitMessage(reason: { readonly code: string; readonly side?: st
   return messages[reason.code] ?? "This deal is over a limit.";
 }
 
+/**
+ * An acceptance refused for a limit (S2: limits are checked when both sides agree): each reason, and that the proposal
+ * is still open, so it can be accepted once there is room.
+ */
+export function acceptRefusedMessage(reasons: readonly { readonly code: string; readonly side?: string }[], lang: Lang = "en"): string {
+  const why =
+    reasons.length > 0 ? reasons.map((reason) => limitMessage(reason, lang)) : [lang === "am" ? "ይህ ስምምነት ከገደብ በላይ ነው።" : "This deal is over a limit."];
+  const open = lang === "am" ? "ሐሳቡ ክፍት ሆኖ ይቆያል፤ ቦታ ሲኖር መቀበል ይችላሉ።" : "The proposal stays open: you can accept it once there is room.";
+  return [...why, open].join(" ");
+}
+
 /** A mistake in the terms, from its code, in the reader's language; null for a code this app does not know. */
 export function termsCheckMessage(check: { readonly code: string; readonly min?: number; readonly max?: number }, lang: Lang = "en"): string | null {
   if (!(TERMS_CHECK_CODES as readonly string[]).includes(check.code)) return null;
