@@ -765,6 +765,30 @@ describe("the running service in test mode", () => {
     }
   });
 
+  it("fails a transaction whose statement runs too long, writes nothing, does not retry, and goes on working (review of #199)", async () => {
+    const pool = connect({ databaseUrl: db.appUri, poolSize: 1 }, { info: () => {}, error: () => {} });
+    let tries = 0;
+    try {
+      await expect(
+        transact(pool, async (tx) => {
+          tries += 1;
+          await tx.query(
+            "INSERT INTO app.idempotency_keys (scope, key, request_hash, response, created_at) VALUES ('timeout-test', 'k', repeat('a', 64), 'null', now())",
+          );
+          // The limit is lowered here only to keep the test short; transact sets 15 s.
+          await tx.query("SET LOCAL statement_timeout = 100");
+          await tx.query("SELECT pg_sleep(1)");
+          return ok(null);
+        }),
+      ).rejects.toMatchObject({ code: "57014" });
+      expect(tries).toBe(1);
+      expect((await pool.query("SELECT count(*)::int AS n FROM app.idempotency_keys WHERE scope = 'timeout-test'")).rows[0].n).toBe(0);
+      expect(await transact(pool, async (tx) => ok((await tx.query("SELECT 1 AS one")).rows[0]))).toEqual(ok({ one: 1 }));
+    } finally {
+      await pool.end();
+    }
+  });
+
   it("ends a transaction left idle, failing it rather than the process, and goes on working", async () => {
     const pool = connect({ databaseUrl: db.appUri, poolSize: 1 }, { info: () => {}, error: () => {} });
     // Set inside each transaction, never as a startup parameter (a pooler in transaction mode refuses those).

@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { err, ok } from "@escrow/domain";
 import { bufferToppedUp, customerLiabilities, post } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
-import { BOOKS_PAUSE_BY, checkBooks, newBooksWatch, watchBooks } from "./books.js";
+import { BOOKS_PAUSE_BY, BOOKS_STATEMENT, checkBooks, newBooksWatch, watchBooks, withLongReads } from "./books.js";
 import { acceptDelivery, markDelivered, payoutsPaused, requeuePayout, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
 
 /** The books' standing checks, and the pause they switch on (docs/03, section 2.3; security review, 1 Dec 2026). */
@@ -47,6 +48,22 @@ const problems = () => {
 };
 
 describe("the books' checks", () => {
+  it("read the whole journal on a connection of their own with 10 minutes a statement, then give it back as it was (review of #199)", async () => {
+    const pool = new pg.Pool({ connectionString: db.appUri, max: 1 });
+    try {
+      // The login's own limit, as infra/local/init.sql sets it.
+      expect((await pool.query("SHOW statement_timeout")).rows[0].statement_timeout).toBe("30s");
+      const inside = await withLongReads(pool, async (one) => (await one.query("SHOW statement_timeout")).rows[0] as { statement_timeout: string });
+      expect(inside.statement_timeout).toBe(BOOKS_STATEMENT);
+      expect((await pool.query("SHOW statement_timeout")).rows[0].statement_timeout).toBe("30s");
+      // A failure inside is passed on, and the connection is still given back with the login's limit.
+      await expect(withLongReads(pool, (one) => one.query("SELECT 1/0"))).rejects.toThrow(/division by zero/);
+      expect((await pool.query("SHOW statement_timeout")).rows[0].statement_timeout).toBe("30s");
+    } finally {
+      await pool.end();
+    }
+  });
+
   it("find nothing wrong after whole deals, money held and paid out", async () => {
     await paidOut();
     await active();
@@ -195,17 +212,21 @@ describe("review of #113: what is in the provider's hands, and whose decision a 
   });
 
   it("says when the coverage check itself fails, naming only the error's code", async () => {
-    const failing = new Proxy(db.app, {
-      get(target, property) {
-        if (property === "query")
-          return (text: string, values?: unknown[]) =>
-            text.includes("app.payouts o")
-              ? Promise.reject(Object.assign(new Error("relation app.payouts is gone"), { code: "42P01" }))
-              : target.query(text, values);
-        const member: unknown = Reflect.get(target, property, target);
-        return typeof member === "function" ? member.bind(target) : member;
-      },
-    });
+    // The coverage query fails, on the pool and on a connection taken from it (the checks run on their own, #199).
+    const breaking = <T extends object>(on: T): T =>
+      new Proxy(on, {
+        get(target, property) {
+          if (property === "query")
+            return (text: string, values?: unknown[]) =>
+              text.includes("app.payouts o")
+                ? Promise.reject(Object.assign(new Error("relation app.payouts is gone"), { code: "42P01" }))
+                : (target as unknown as pg.Pool).query(text, values);
+          if (property === "connect") return async () => breaking(await (target as unknown as pg.Pool).connect());
+          const member: unknown = Reflect.get(target, property, target);
+          return typeof member === "function" ? member.bind(target) : member;
+        },
+      });
+    const failing = breaking(db.app);
     expect(await checkBooks({ ...reporting(1n), pool: failing })).toEqual({
       broken: [],
       found: { items: [], trialBalance: 0n, shortfall: 0n },

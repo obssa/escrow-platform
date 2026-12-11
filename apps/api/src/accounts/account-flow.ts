@@ -491,7 +491,10 @@ export async function signInWithProof(ctx: AccountContext, input: { readonly pro
     let created = false;
     if (account === undefined || account.pin_hash === null) {
       const problem = pinProblem(input.pin);
-      if (problem !== null || fresh === null || account === undefined) return ok({ code: "WEAK_PIN", reason: problem ?? "NOT_SIX_DIGITS" });
+      if (problem !== null) return ok({ code: "WEAK_PIN", reason: problem });
+      // No PIN made beforehand: the account had one when looked at without the lock and has none now. Nothing does that
+      // today; a PIN reset would. The proof stays usable, so the person simply tries again (review of #199).
+      if (fresh === null || account === undefined) return ok({ code: "PROOF_INVALID" });
       await tx.query("UPDATE app.accounts SET pin_hash = $2, pin_salt = $3, pin_key = $4 WHERE id = $1", [
         account.id,
         fresh,

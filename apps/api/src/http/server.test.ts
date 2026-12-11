@@ -1859,7 +1859,7 @@ describe("audit S4: sign-in codes counted by the wider network that asked", () =
 });
 
 describe("audit S6: slow clients cannot hold connections", () => {
-  it("closes a connection that goes quiet, and gives every request a deadline to arrive", async () => {
+  it("closes a connection that goes quiet, and sets a deadline for every request to arrive", async () => {
     const slow = buildServer({ ctx: context(), auth: testAuthenticator(), timeouts: { idleMs: 200 } });
     await slow.listen({ port: 0, host: "127.0.0.1" });
     try {

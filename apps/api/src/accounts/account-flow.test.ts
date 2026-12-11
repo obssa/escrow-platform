@@ -492,6 +492,26 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
     expect((await db.app.query("SELECT pin_key FROM app.accounts WHERE id = $1", [person.accountId])).rows[0].pin_key).toBe(keyFingerprint("a".repeat(64)));
   });
 
+  it("judges the PIN under the lock when its lock ended after the first look, and counts a wrong one (review of #199)", async () => {
+    const person = await account();
+    const device = person.device ?? "";
+    for (let n = 0; n < LIMITS.pinLockAfter; n += 1) await signInOnDevice(context(), { device, pin: "000001" });
+    // The first look sees the PIN locked; the lock ends before the row is locked.
+    const pool = db.app;
+    const ending = {
+      connect: () => pool.connect(),
+      query: async (text: string, values?: unknown[]) => {
+        const result = await pool.query(text, values);
+        if (text.startsWith("SELECT pin_hash, pin_salt, pin_blocked")) clock.now += LIMITS.pinLockMinutes * MINUTE + 1;
+        return result;
+      },
+    } as unknown as typeof pool;
+    expect(failure(await signInOnDevice(context({ pool: ending }), { device, pin: "000001" }))).toEqual({ code: "PIN_WRONG", triesLeft: 4 });
+    expect((await db.app.query("SELECT pin_failures FROM app.accounts WHERE id = $1", [person.accountId])).rows[0].pin_failures).toBe(6);
+    // Now unlocked: the right PIN works.
+    value(await signInOnDevice(context(), { device, pin: person.pin }));
+  });
+
   it("refuses a device revoked while its PIN was being checked", async () => {
     const person = await account();
     // The revoke lands between judging the PIN (no lock held) and the locked check of the device.
