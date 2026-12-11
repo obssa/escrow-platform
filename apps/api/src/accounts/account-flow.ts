@@ -44,12 +44,25 @@ const DAY = 24 * HOUR;
 export const LIMITS = {
   codeMinutes: 10,
   codeTries: 5,
+  /** Codes for one number asked from one network (its sender): in a minute, an hour and a day. */
   codesPerMinute: 1,
-  codesPerHour: 5,
-  codesPerDay: 10,
-  /** Wrong codes for one number, across all its codes, in a day: then no more codes for it that day. */
-  wrongCodesPerDay: 10,
-  /** Codes for all numbers together in an hour: a ceiling on what an attacker can make us send. */
+  codesPerHour: 3,
+  codesPerDay: 5,
+  /** Wrong codes for one number from one network, across its codes, in a day: then no more from there that day. */
+  wrongCodesPerDay: 5,
+  /**
+   * Codes for one number from anyone in a day, and wrong codes for it from anyone: against flooding one person and
+   * against guessing. Eight times one network's allowance and ten times its wrong codes, so shutting a number off
+   * takes many networks (review of #198). A person who has signed in before needs no code: a trusted device and the
+   * PIN, or a passkey, still sign them in.
+   */
+  codesPerDayAnyone: 40,
+  wrongCodesPerDayAnyone: 50,
+  /**
+   * Codes for all numbers together in an hour: a ceiling on what an attacker can make us send to numbers without an
+   * account. Once reached, those are withheld; numbers with an account still get theirs, sent without waiting for the
+   * provider, so the answer is the same at once for both.
+   */
   codesPerHourAll: 500,
   proofMinutes: 10,
   pinLockAfter: 5,
@@ -112,6 +125,7 @@ export async function shortLocks(tx: Queryable): Promise<void> {
 
 type AuthEvent =
   | "code_sent"
+  | "code_withheld"
   | "code_wrong"
   | "phone_proven"
   | "account_created"
@@ -137,47 +151,78 @@ export async function record(tx: Queryable, ctx: AccountContext, accountId: stri
 export type CodeError = { readonly code: "INVALID_PHONE" } | { readonly code: "TOO_MANY_CODES" } | { readonly code: "SMS_UNAVAILABLE" };
 
 /**
- * Sends a six-digit code to a number. The answer is the same whether or not the number has an account. Per number:
- * one code a minute, five an hour, ten a day, and none once ten wrong codes were entered that day. For all numbers
- * together, a ceiling an hour. Limits by the sender's address are kept by the web app, which knows it.
+ * Sends a six-digit code to a number. The answer is the same whether or not the number has an account.
+ *
+ * Counted per number and sender, the network the request came from (an IPv4 address, an IPv6 /48; null when unknown),
+ * so someone who knows only a number uses up their own allowance for it, not its owner's (security audit, Dec 2026,
+ * S4): one code a minute, three an hour, five a day, and none once five wrong codes came from there that day. Per
+ * number from anyone: forty codes and fifty wrong codes a day. For all numbers together, a ceiling an hour, past
+ * which codes to numbers without an account are withheld (stored and answered as if sent, never sent), and codes to
+ * numbers with one are sent without waiting for the provider: neither the time nor the answer tells them apart.
  */
-export async function sendCode(ctx: AccountContext, input: { readonly phone: string }): Promise<Result<{ readonly challengeId: string }, CodeError>> {
+export async function sendCode(
+  ctx: AccountContext,
+  input: { readonly phone: string; readonly sender?: string | null },
+): Promise<Result<{ readonly challengeId: string }, CodeError>> {
   const phone = normalizePhone(input.phone);
   if (phone === null) return err({ code: "INVALID_PHONE" });
+  const sender = input.sender === undefined || input.sender === null || input.sender === "" ? null : input.sender.slice(0, 64);
   const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
   const now = ctx.now();
-  const made = await transact(ctx.pool, async (tx): Promise<Result<string, CodeError>> => {
-    await shortLocks(tx);
-    // One request per number at a time, so two at once cannot both slip under the limit.
-    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`phone:${ctx.mode}:${phone}`]);
-    const recent = await tx.query(
-      `SELECT count(*) FILTER (WHERE created_at > ${TS(3)})::int AS minute, count(*) FILTER (WHERE created_at > ${TS(4)})::int AS hour,
-              count(*)::int AS day, coalesce(sum(tries), 0)::int AS wrong
-         FROM app.phone_codes WHERE mode = $1 AND phone = $2 AND created_at > ${TS(5)}`,
-      [ctx.mode, phone, now - MINUTE, now - HOUR, now - DAY],
-    );
-    const counts = recent.rows[0] as { minute: number; hour: number; day: number; wrong: number };
-    const all = await tx.query(`SELECT count(*)::int AS hour FROM app.phone_codes WHERE mode = $1 AND created_at > ${TS(2)}`, [ctx.mode, now - HOUR]);
-    if (
-      counts.minute >= LIMITS.codesPerMinute ||
-      counts.hour >= LIMITS.codesPerHour ||
-      counts.day >= LIMITS.codesPerDay ||
-      counts.wrong >= LIMITS.wrongCodesPerDay ||
-      (all.rows[0] as { hour: number }).hour >= LIMITS.codesPerHourAll
-    )
-      return err({ code: "TOO_MANY_CODES" });
-    const created = await tx.query(
-      `INSERT INTO app.phone_codes (mode, phone, code_hash, expires_at, created_at) VALUES ($1, $2, $3, ${TS(4)}, ${TS(5)}) RETURNING id`,
-      [ctx.mode, phone, keyed(ctx.secrets.accounts, "code", code), now + LIMITS.codeMinutes * MINUTE, now],
-    );
-    const account = await tx.query("SELECT id FROM app.accounts WHERE mode = $1 AND phone = $2", [ctx.mode, phone]);
-    await record(tx, ctx, (account.rows[0] as { id: string } | undefined)?.id ?? null, "code_sent");
-    return ok((created.rows[0] as { id: string }).id);
-  });
+  const made = await transact(
+    ctx.pool,
+    async (tx): Promise<Result<{ readonly id: string; readonly withheld: boolean; readonly ceiling: boolean }, CodeError>> => {
+      await shortLocks(tx);
+      // One request per number at a time, so two at once cannot both slip under the limit.
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`phone:${ctx.mode}:${phone}`]);
+      const recent = await tx.query(
+        `SELECT count(*) FILTER (WHERE mine AND created_at > ${TS(4)})::int AS minute, count(*) FILTER (WHERE mine AND created_at > ${TS(5)})::int AS hour,
+              count(*) FILTER (WHERE mine)::int AS day, coalesce(sum(tries) FILTER (WHERE mine), 0)::int AS wrong,
+              count(*)::int AS day_anyone, coalesce(sum(tries), 0)::int AS wrong_anyone
+         FROM (SELECT created_at, tries, sender IS NOT DISTINCT FROM $3 AS mine
+                 FROM app.phone_codes WHERE mode = $1 AND phone = $2 AND created_at > ${TS(6)}) AS today`,
+        [ctx.mode, phone, sender, now - MINUTE, now - HOUR, now - DAY],
+      );
+      const counts = recent.rows[0] as { minute: number; hour: number; day: number; wrong: number; day_anyone: number; wrong_anyone: number };
+      if (
+        counts.minute >= LIMITS.codesPerMinute ||
+        counts.hour >= LIMITS.codesPerHour ||
+        counts.day >= LIMITS.codesPerDay ||
+        counts.wrong >= LIMITS.wrongCodesPerDay ||
+        counts.day_anyone >= LIMITS.codesPerDayAnyone ||
+        counts.wrong_anyone >= LIMITS.wrongCodesPerDayAnyone
+      )
+        return err({ code: "TOO_MANY_CODES" });
+      const account = await tx.query("SELECT id FROM app.accounts WHERE mode = $1 AND phone = $2", [ctx.mode, phone]);
+      const accountId = (account.rows[0] as { id: string } | undefined)?.id ?? null;
+      // Counted only up to the ceiling, so a flood makes this no slower (index phone_codes_by_time).
+      const all = await tx.query(
+        `SELECT count(*)::int AS hour FROM (SELECT 1 FROM app.phone_codes WHERE mode = $1 AND created_at > ${TS(2)} LIMIT $3) AS recent`,
+        [ctx.mode, now - HOUR, LIMITS.codesPerHourAll],
+      );
+      const ceiling = (all.rows[0] as { hour: number }).hour >= LIMITS.codesPerHourAll;
+      // The ceiling holds back only numbers without an account, and says nothing: refusing them alone would tell who has one.
+      const withheld = ceiling && accountId === null;
+      const created = await tx.query(
+        `INSERT INTO app.phone_codes (mode, phone, code_hash, expires_at, created_at, sender, withheld) VALUES ($1, $2, $3, ${TS(4)}, ${TS(5)}, $6, $7) RETURNING id`,
+        [ctx.mode, phone, keyed(ctx.secrets.accounts, "code", code), now + LIMITS.codeMinutes * MINUTE, now, sender, withheld],
+      );
+      await record(tx, ctx, accountId, withheld ? "code_withheld" : "code_sent");
+      return ok({ id: (created.rows[0] as { id: string }).id, withheld, ceiling });
+    },
+  );
   if (!made.ok) return made;
+  if (made.value.withheld) return ok({ challengeId: made.value.id });
   // Sent after the code is stored, so no lock is held while the provider answers. A failed send still counts.
-  const sent = await ctx.sms.send(phone, codeMessage(code));
-  return sent.ok ? ok({ challengeId: made.value }) : sent;
+  const sending = ctx.sms.send(phone, codeMessage(code));
+  if (made.value.ceiling) {
+    // Past the ceiling a code withheld is answered at once, so a code sent is too, whatever the provider says
+    // (review of #198): neither the wait nor SMS_UNAVAILABLE may tell a number with an account from one without.
+    void sending.catch(() => undefined);
+    return ok({ challengeId: made.value.id });
+  }
+  const sent = await sending;
+  return sent.ok ? ok({ challengeId: made.value.id }) : sent;
 }
 
 export type VerifyError =
@@ -186,12 +231,22 @@ export type VerifyError =
   | { readonly code: "TOO_MANY_CODES" }
   | { readonly code: "CODE_WRONG"; readonly triesLeft: number };
 
-type CodeRow = { id: string; code_hash: string; tries: number; expires_at: string; proven_at: string | null; phone: string };
+type CodeRow = {
+  id: string;
+  code_hash: string;
+  tries: number;
+  expires_at: string;
+  proven_at: string | null;
+  phone: string;
+  sender: string | null;
+  withheld: boolean;
+};
 
 /**
  * Checks the code. The right code gives a one-time proof of the number, valid ten minutes, to set or enter the PIN,
- * and says whether the number already has an account. Five wrong tries use a code up; ten wrong in a day, across all
- * the number's codes, stop it for the day.
+ * and says whether the number already has an account. Five wrong tries use a code up; five wrong in a day from one
+ * network, or fifty from anyone, across all the number's codes, stop it for the day. A withheld code, never sent, is
+ * never right, though it is answered and counted the same.
  */
 export async function verifyCode(
   ctx: AccountContext,
@@ -202,22 +257,26 @@ export async function verifyCode(
   const outcome = await transact(ctx.pool, async (tx): Promise<Result<{ readonly proof: string; readonly hasAccount: boolean } | VerifyError, never>> => {
     await shortLocks(tx);
     const found = await tx.query(
-      `SELECT id, code_hash, tries, ${MS("expires_at")} AS expires_at, proven_at, phone FROM app.phone_codes WHERE id = $1 AND mode = $2 FOR UPDATE`,
+      `SELECT id, code_hash, tries, ${MS("expires_at")} AS expires_at, proven_at, phone, sender, withheld FROM app.phone_codes WHERE id = $1 AND mode = $2 FOR UPDATE`,
       [input.challengeId, ctx.mode],
     );
     const row = found.rows[0] as CodeRow | undefined;
     if (row === undefined) return ok({ code: "NOT_FOUND" });
     if (row.proven_at !== null || Number(row.expires_at) <= ctx.now() || row.tries >= LIMITS.codeTries) return ok({ code: "CODE_EXPIRED" });
-    // Every code of the number in the last day, under the same lock sendCode takes, so tries cannot race past the cap.
+    // Every code of the number in the last day, under the same lock sendCode takes, so tries cannot race past the cap:
+    // those asked from the same network as this one, and those from anyone.
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`phone:${ctx.mode}:${row.phone}`]);
     const wrongToday = await tx.query(
-      `SELECT coalesce(sum(tries), 0)::int AS wrong FROM app.phone_codes WHERE mode = $1 AND phone = $2 AND created_at > ${TS(3)}`,
-      [ctx.mode, row.phone, ctx.now() - DAY],
+      `SELECT coalesce(sum(tries) FILTER (WHERE sender IS NOT DISTINCT FROM $4), 0)::int AS wrong, coalesce(sum(tries), 0)::int AS wrong_anyone
+         FROM app.phone_codes WHERE mode = $1 AND phone = $2 AND created_at > ${TS(3)}`,
+      [ctx.mode, row.phone, ctx.now() - DAY, row.sender],
     );
-    if ((wrongToday.rows[0] as { wrong: number }).wrong >= LIMITS.wrongCodesPerDay) return ok({ code: "TOO_MANY_CODES" });
+    const wrong = wrongToday.rows[0] as { wrong: number; wrong_anyone: number };
+    if (wrong.wrong >= LIMITS.wrongCodesPerDay || wrong.wrong_anyone >= LIMITS.wrongCodesPerDayAnyone) return ok({ code: "TOO_MANY_CODES" });
     const account = await tx.query("SELECT id, pin_hash IS NOT NULL AS has_pin FROM app.accounts WHERE mode = $1 AND phone = $2", [ctx.mode, row.phone]);
     const accountRow = account.rows[0] as { id: string; has_pin: boolean } | undefined;
-    const right = /^\d{6}$/.test(input.code) && keys(ctx).some((key) => sameHex(keyed(key, "code", input.code), row.code_hash));
+    // A code never sent proves nothing, so guessing it is never right (review of #198).
+    const right = !row.withheld && /^\d{6}$/.test(input.code) && keys(ctx).some((key) => sameHex(keyed(key, "code", input.code), row.code_hash));
     if (!right) {
       // A wrong code is kept as a try even though the answer is a refusal.
       await tx.query("UPDATE app.phone_codes SET tries = tries + 1 WHERE id = $1", [row.id]);

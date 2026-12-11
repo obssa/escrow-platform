@@ -36,6 +36,14 @@ groups:
         annotations:
           summary: New payments have been paused for 15 minutes.
           runbook_url: https://github.com/obssa/escrow-platform/blob/main/docs/runbooks.md#funding-paused
+      - alert: SignInCodesWithheld
+        expr: max without (instance) (escrow_sign_in_codes_withheld) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: The hourly ceiling on sign-in codes is reached; people without an account get no code.
+          runbook_url: https://github.com/obssa/escrow-platform/blob/main/docs/runbooks.md#sign-in-codes-withheld
       - alert: NotifyQueueFilling
         expr: max without (instance) (escrow_notify_queue_usage) > 0.5
         for: 5m

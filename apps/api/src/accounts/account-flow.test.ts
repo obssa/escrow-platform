@@ -89,7 +89,7 @@ describe("the small parts", () => {
 });
 
 describe("proving a phone number", () => {
-  it("sends a six-digit code, at most one a minute and five an hour per number", async () => {
+  it("sends a six-digit code, at most one a minute and three an hour per number", async () => {
     clock.now = START;
     const number = phone();
     expect(failure(await sendCode(context(), { phone: "0811 000000" }))).toEqual({ code: "INVALID_PHONE" });
@@ -135,15 +135,17 @@ describe("proving a phone number", () => {
     expect([proven.proof.length > 20, proven.hasAccount]).toEqual([true, false]);
     expect(failure(await verifyCode(context(), { challengeId, code: right }))).toEqual({ code: "CODE_EXPIRED" });
 
-    clock.now += 2 * MINUTE;
-    const again = value(await sendCode(context(), { phone: number }));
-    for (let n = 0; n < LIMITS.codeTries; n += 1) await verifyCode(context(), { challengeId: again.challengeId, code: wrong });
-    expect(failure(await verifyCode(context(), { challengeId: again.challengeId, code: sms.lastCodeTo(number) ?? "" }))).toEqual({ code: "CODE_EXPIRED" });
+    // Five wrong tries use a code up (another number, as more wrong codes from here would stop this one for the day).
+    const used = phone();
+    const again = value(await sendCode(context(), { phone: used }));
+    const usedWrong = sms.lastCodeTo(used) === "000000" ? "000001" : "000000";
+    for (let n = 0; n < LIMITS.codeTries; n += 1) await verifyCode(context(), { challengeId: again.challengeId, code: usedWrong });
+    expect(failure(await verifyCode(context(), { challengeId: again.challengeId, code: sms.lastCodeTo(used) ?? "" }))).toEqual({ code: "CODE_EXPIRED" });
 
-    clock.now += 2 * MINUTE;
-    const late = value(await sendCode(context(), { phone: number }));
+    const other = phone();
+    const late = value(await sendCode(context(), { phone: other }));
     clock.now += LIMITS.codeMinutes * MINUTE;
-    expect(failure(await verifyCode(context(), { challengeId: late.challengeId, code: sms.lastCodeTo(number) ?? "" }))).toEqual({ code: "CODE_EXPIRED" });
+    expect(failure(await verifyCode(context(), { challengeId: late.challengeId, code: sms.lastCodeTo(other) ?? "" }))).toEqual({ code: "CODE_EXPIRED" });
   });
 });
 
@@ -322,17 +324,14 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
     expect(row.pin_failures).toBe(5);
   });
 
-  it("counts wrong codes sent at the same moment, and stops a number after ten wrong in a day across its codes", async () => {
+  it("counts wrong codes sent at the same moment, and stops a number after five wrong in a day from one network", async () => {
     clock.now += 2 * HOUR;
     const number = phone();
     const first = value(await sendCode(context(), { phone: number }));
     const wrong = sms.lastCodeTo(number) === "000000" ? "000001" : "000000";
     await Promise.all(Array.from({ length: 5 }, () => verifyCode(context(), { challengeId: first.challengeId, code: wrong })));
-    expect((await db.app.query("SELECT tries FROM app.phone_codes WHERE id = $1", [first.challengeId])).rows[0].tries).toBe(5);
-    clock.now += 2 * MINUTE;
-    const second = value(await sendCode(context(), { phone: number }));
-    for (let n = 0; n < 5; n += 1) await verifyCode(context(), { challengeId: second.challengeId, code: wrong });
-    // Ten wrong today: no new code, and a code already sent cannot be tried either.
+    expect((await db.app.query("SELECT tries FROM app.phone_codes WHERE id = $1", [first.challengeId])).rows[0].tries).toBe(LIMITS.wrongCodesPerDay);
+    // Five wrong today: no new code, and a code already sent cannot be tried either.
     clock.now += 2 * MINUTE;
     expect(failure(await sendCode(context(), { phone: number }))).toEqual({ code: "TOO_MANY_CODES" });
     // A fresh code, made as sendCode would (keyed with the kit's accounts key), still cannot be tried today.
@@ -343,21 +342,112 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
     expect(failure(await verifyCode(context(), { challengeId: fresh.rows[0].id, code: "135790" }))).toEqual({ code: "TOO_MANY_CODES" });
   });
 
-  it("sends at most ten codes a day to a number, and a ceiling an hour for all numbers together", async () => {
+  it("sends at most five codes a day to a number, and a ceiling an hour for all numbers together", async () => {
     clock.now += 2 * HOUR;
     const number = phone();
     for (let n = 0; n < LIMITS.codesPerDay; n += 1) {
       value(await sendCode(context(), { phone: number }));
-      clock.now += 13 * MINUTE;
+      clock.now += 21 * MINUTE;
     }
     expect(failure(await sendCode(context(), { phone: number }))).toEqual({ code: "TOO_MANY_CODES" });
+    clock.now += 2 * HOUR;
+    const holder = await account();
     clock.now += 2 * HOUR;
     await db.owner.query(
       `INSERT INTO app.phone_codes (mode, phone, code_hash, expires_at, created_at)
        SELECT 'test', '+2519' || lpad(n::text, 8, '0'), repeat('a', 64), to_timestamp($1 / 1000.0), to_timestamp($1 / 1000.0) FROM generate_series(1, $2) n`,
       [clock.now, LIMITS.codesPerHourAll],
     );
-    expect(failure(await sendCode(context(), { phone: phone() }))).toEqual({ code: "TOO_MANY_CODES" });
+    // Past the ceiling, a number without an account is answered as always, but nothing is sent (audit S4): refusing it
+    // alone would tell who has an account.
+    const unknown = phone();
+    const held = value(await sendCode(context(), { phone: unknown }));
+    expect(held.challengeId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sms.lastCodeTo(unknown)).toBeNull();
+    const row = await db.app.query("SELECT withheld FROM app.phone_codes WHERE id = $1", [held.challengeId]);
+    expect(row.rows[0].withheld).toBe(true);
+    const recorded = await db.app.query("SELECT event FROM app.auth_events WHERE account_id IS NULL ORDER BY id DESC LIMIT 1");
+    expect(recorded.rows[0].event).toBe("code_withheld");
+    // A withheld code was never sent, so even its right digits are wrong; the try counts as any other (review of #198).
+    const guessed = await db.owner.query(
+      "INSERT INTO app.phone_codes (mode, phone, code_hash, expires_at, created_at, withheld) VALUES ('test', $1, $2, to_timestamp($3 / 1000.0), to_timestamp($4 / 1000.0), true) RETURNING id",
+      [phone(), createHmac("sha256", "a".repeat(64)).update("code:135790").digest("hex"), clock.now + 10 * MINUTE, clock.now],
+    );
+    expect(failure(await verifyCode(context(), { challengeId: guessed.rows[0].id, code: "135790" }))).toEqual({ code: "CODE_WRONG", triesLeft: 4 });
+    // Someone who has an account still gets their code, so a flood of new numbers cannot stop everyone signing in; the
+    // code that reaches them is the one for this challenge.
+    const sent = value(await sendCode(context(), { phone: holder.number }));
+    const proven = value(await verifyCode(context(), { challengeId: sent.challengeId, code: sms.lastCodeTo(holder.number) ?? "" }));
+    expect(proven.hasAccount).toBe(true);
+    // Past the ceiling, theirs is answered without waiting for the provider: a failed send does not say they have an
+    // account where a withheld code would have answered at once (review of #198).
+    clock.now += 2 * MINUTE;
+    sms.failing = true;
+    try {
+      expect(value(await sendCode(context(), { phone: holder.number })).challengeId).toMatch(/^[0-9a-f-]{36}$/);
+    } finally {
+      sms.failing = false;
+    }
+    clock.now += 2 * HOUR;
+  });
+
+  it("counts codes for a number by the network that asked, so someone who knows only the number cannot lock its owner out", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    const outsider = "198.51.100.7";
+    // The outsider asks for codes all day, and enters wrong ones (fewer than would stop them sooner).
+    for (let n = 0; n < LIMITS.codesPerDay; n += 1) {
+      const { challengeId } = value(await sendCode(context(), { phone: number, sender: outsider }));
+      if (n < 1)
+        for (let t = 0; t < LIMITS.wrongCodesPerDay - 1; t += 1)
+          await verifyCode(context(), { challengeId, code: sms.lastCodeTo(number) === "000000" ? "000001" : "000000" });
+      clock.now += 21 * MINUTE;
+    }
+    expect(failure(await sendCode(context(), { phone: number, sender: outsider }))).toEqual({ code: "TOO_MANY_CODES" });
+    // The owner, from their own network, still gets a code and can use it.
+    const owner = value(await sendCode(context(), { phone: number, sender: "203.0.113.5" }));
+    const proven = value(await verifyCode(context(), { challengeId: owner.challengeId, code: sms.lastCodeTo(number) ?? "" }));
+    expect(proven.proof.length).toBeGreaterThan(20);
+    // So does someone whose address the web app could not name: their own group.
+    clock.now += 2 * MINUTE;
+    value(await sendCode(context(), { phone: number }));
+  });
+
+  it("stops wrong codes from one network without stopping the owner, and holds every network together to a day's cap", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    const wrongFrom = async (sender: string) => {
+      const { challengeId } = value(await sendCode(context(), { phone: number, sender }));
+      const wrong = sms.lastCodeTo(number) === "000000" ? "000001" : "000000";
+      for (let t = 0; t < 5; t += 1) await verifyCode(context(), { challengeId, code: wrong });
+      clock.now += 2 * MINUTE;
+    };
+    // Five wrong from one network: no more codes, and no more tries, from there today.
+    await wrongFrom("198.51.100.8");
+    expect(failure(await sendCode(context(), { phone: number, sender: "198.51.100.8" }))).toEqual({ code: "TOO_MANY_CODES" });
+    const owner = value(await sendCode(context(), { phone: number, sender: "203.0.113.6" }));
+    value(await verifyCode(context(), { challengeId: owner.challengeId, code: sms.lastCodeTo(number) ?? "" }));
+    // Fifty wrong from anyone in a day stops the number from everywhere: a ceiling on guessing, which takes ten
+    // networks to reach (review of #198).
+    clock.now += 2 * MINUTE;
+    const others = Array.from({ length: LIMITS.wrongCodesPerDayAnyone / LIMITS.wrongCodesPerDay - 1 }, (_, n) => `198.51.100.${9 + n}`);
+    for (const sender of others.slice(0, -1)) await wrongFrom(sender);
+    const late = value(await sendCode(context(), { phone: number, sender: "203.0.113.6" }));
+    const lateCode = sms.lastCodeTo(number) ?? "";
+    await wrongFrom(others.at(-1) as string);
+    // Fifty now: a code already sent cannot be used, and no network gets a new one today.
+    expect(failure(await verifyCode(context(), { challengeId: late.challengeId, code: lateCode }))).toEqual({ code: "TOO_MANY_CODES" });
+    expect(failure(await sendCode(context(), { phone: number, sender: "203.0.113.7" }))).toEqual({ code: "TOO_MANY_CODES" });
+  });
+
+  it("sends at most forty codes a day to one number, however many networks ask", async () => {
+    clock.now += 2 * HOUR;
+    const number = phone();
+    for (let n = 0; n < LIMITS.codesPerDayAnyone; n += 1) {
+      value(await sendCode(context(), { phone: number, sender: `198.51.100.${20 + n}` }));
+      clock.now += MINUTE;
+    }
+    expect(failure(await sendCode(context(), { phone: number, sender: "198.51.100.99" }))).toEqual({ code: "TOO_MANY_CODES" });
     clock.now += 2 * HOUR;
   });
 

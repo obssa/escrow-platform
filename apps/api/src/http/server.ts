@@ -16,6 +16,7 @@ import {
   stepUp,
   verifyCode,
 } from "../accounts/account-flow.js";
+import { networkKey } from "../accounts/address-limits.js";
 import { plainAddress } from "../accounts/addresses.js";
 import { addPasskey, listPasskeys, passkeyRegistrationOptions, passkeySignInOptions, removePasskey, signInWithPasskey } from "../accounts/passkey-flow.js";
 import { endAllSessions } from "../accounts/staff-sessions.js";
@@ -1063,8 +1064,13 @@ export const routes: readonly Route[] = [
     access: "public",
     body: phoneBody,
     handle: async (call) => {
-      if (call.address !== null) await call.limit(LIMITS.codes, call.address);
-      return plain(await sendCode(call.ctx, { phone: (call.body as z.infer<typeof phoneBody>).phone }), 202);
+      // By address and by its wider network; the code is counted for the number and that network too (S4).
+      const sender = call.address === null ? null : networkKey(call.address);
+      if (call.address !== null && sender !== null) {
+        await call.limit(LIMITS.codes, call.address);
+        await call.limit(LIMITS.codesWide, sender);
+      }
+      return plain(await sendCode(call.ctx, { phone: (call.body as z.infer<typeof phoneBody>).phone, sender }), 202);
     },
   },
   {

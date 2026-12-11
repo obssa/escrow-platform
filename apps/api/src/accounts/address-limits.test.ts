@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { addressKey, rememberedAddresses, resetAddressLimits, withinLimit } from "./address-limits.js";
+import { addressKey, networkKey, rememberedAddresses, resetAddressLimits, withinLimit } from "./address-limits.js";
 
 /** Limits by address (review of #67): bounded memory, and an IPv6 network counted as one. */
 
@@ -36,5 +36,17 @@ describe("limits by address", () => {
     expect(addressKey("fe80::1%eth0")).toBe("fe80:0:0:0::/64");
     expect(withinLimit("k", "2001:db8:1:2::a", 1, 60_000, 0)).toBe(true);
     expect(withinLimit("k", "2001:db8:1:2::b", 1, 60_000, 0)).toBe(false);
+  });
+});
+
+describe("the wider network of an address (audit S4)", () => {
+  it("is an IPv6 address's /48 and an IPv4 address itself", () => {
+    expect(networkKey("2001:db8:aa:1::5")).toBe("2001:db8:aa::/48");
+    expect(networkKey("2001:db8:aa:ffff:1:2:3:4")).toBe("2001:db8:aa::/48");
+    expect(networkKey("[2001:db8:ab::1]:443")).toBe("2001:db8:ab::/48");
+    expect(networkKey("2001:db8::1")).toBe("2001:db8:0::/48");
+    expect(networkKey("203.0.113.9")).toBe("203.0.113.9");
+    expect(networkKey("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    expect(networkKey("unknown")).toBe("unknown");
   });
 });
