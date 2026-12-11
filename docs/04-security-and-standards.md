@@ -134,7 +134,12 @@ Technical measures: TLS 1.3 everywhere (database connections included: live mode
 - Rate limits per IP, user, organisation and key; stricter on sign-in, code entry and deal creation. As built: by
   address on sign-in and on link codes that are no link, by key, by person on every route and again on making deals,
   starting payments, exports and live streams, and by organisation (ADR 0009, section 2; audit S3, #197).
-- Webhooks in: signature, timestamp window, replay protection. Webhooks out: signed, timestamped.
+- Webhooks in: signature, timestamp window, replay protection. Webhooks out: signed, timestamped. A webhook address
+  whose name does not resolve, resolves to nothing, or resolves to a private address gets the same refusal
+  (`NOT_PUBLIC`), so registering addresses cannot be used to learn which internal names exist (audit S6).
+- A proxy put in front of the API without being named in `TRUST_PROXY` is counted
+  (`escrow_forwarded_for_ignored_total`, alert ProxyNotNamed in `docs/runbooks.md`): otherwise every caller would
+  share the proxy's own address and its limits (audit S6).
 - Payment pages are the provider's hosted pages; card data never touches our systems, which keeps us outside PCI DSS scope. **[Verify]** PCI DSS current version and scope rules.
 - Dependency and container scanning in CI; patch deadlines: critical 48 hours, high 7 days, others 30 days.
 
@@ -157,7 +162,8 @@ The system provides the tools; the policies behind them are **[Counsel]**.
 
 - pnpm with a frozen lockfile; install scripts disabled by default; new package versions adopted only after a release-age delay; a short allow-list for packages that need scripts.
 - CI on every change: type check, lint, tests, static analysis (Semgrep or CodeQL), secret scan (gitleaks), dependency audit (osv-scanner), container scan (Trivy), CycloneDX bill of materials. Built so far (1 Dec 2026): type check, lint, tests, CodeQL, gitleaks, `pnpm audit` with dated exceptions; osv-scanner, Trivy, the bill of materials and signed images come with the deployment work, before live mode (there is no container image yet).
-- Release images are signed; production runs only signed images.
+- Release images are signed; production runs only signed images. The API image carries no test files, and its
+  measurements listen inside the container only unless `METRICS_HOST` is set (audit S6).
 - Production secrets live only in OpenBao; CI gets short-lived credentials.
 - Branch protection on `main`; every change through a pull request with passing checks.
 
