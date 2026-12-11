@@ -27,6 +27,12 @@ export interface BackofficeConfig {
    * (review of #76). Without it, the API counts all staff at the back office's own address.
    */
   readonly trustForwardedFor: boolean;
+  /**
+   * The local sandbox's sign-in by a chosen name, which the API's test header believes (INSECURE_LOCAL_SANDBOX=1). Anyone
+   * who reaches the app can then be anyone, so it is refused unless the app is opened at this computer's own address
+   * and, when built, listens only there (security audit, Dec 2026, S1).
+   */
+  readonly insecureLocalSandbox: boolean;
 }
 
 export function readConfig(env: Readonly<Record<string, string | undefined>>): BackofficeConfig {
@@ -44,7 +50,31 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): B
   if (staffClientSecret !== null && staffClientSecret.length < 32) throw new Error("STAFF_CLIENT_SECRET: must be at least 32 characters");
   const trust = env["OFFICE_TRUST_FORWARDED_FOR"] ?? "0";
   if (trust !== "0" && trust !== "1") throw new Error("OFFICE_TRUST_FORWARDED_FOR: must be 1 (behind a proxy that adds X-Forwarded-For) or 0");
-  return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://"), staffClientSecret, trustForwardedFor: trust === "1" };
+  const insecureLocalSandbox = readLocalSandbox(env, publicUrl, trust === "1");
+  return {
+    apiUrl,
+    sessionSecret,
+    mode,
+    publicUrl,
+    secureCookies: publicUrl.startsWith("https://"),
+    staffClientSecret,
+    trustForwardedFor: trust === "1",
+    insecureLocalSandbox,
+  };
+}
+
+/** INSECURE_LOCAL_SANDBOX: "1", or unset (or empty); only for an app this computer alone can reach. */
+export function readLocalSandbox(env: Readonly<Record<string, string | undefined>>, publicUrl: string, behindProxy: boolean): boolean {
+  const given = env["INSECURE_LOCAL_SANDBOX"] ?? "";
+  if (given === "") return false;
+  if (given !== "1") throw new Error("INSECURE_LOCAL_SANDBOX: must be 1, or unset");
+  const loopback = (host: string): boolean => host === "localhost" || host === "[::1]" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
+  if (!loopback(new URL(publicUrl).hostname)) throw new Error("INSECURE_LOCAL_SANDBOX: only with a PUBLIC_URL on this computer (localhost or 127.0.0.1)");
+  // The server listens where HOST says, on every address when it is unset; the development scripts read HOST=127.0.0.1
+  // from .env. Whatever NODE_ENV is (review of #195).
+  if (!loopback(env["HOST"] ?? "")) throw new Error("INSECURE_LOCAL_SANDBOX: only with HOST=127.0.0.1");
+  if (behindProxy) throw new Error("INSECURE_LOCAL_SANDBOX: not behind a proxy, which would let others reach it");
+  return true;
 }
 
 function isOrigin(value: string): boolean {
@@ -61,6 +91,11 @@ let cached: BackofficeConfig | undefined;
 export function config(): BackofficeConfig {
   cached ??= readConfig(process.env);
   return cached;
+}
+
+/** For tests: the next read takes the settings from the environment again. */
+export function forgetConfig(): void {
+  cached = undefined;
 }
 
 // A built server reads its settings as it starts, so a wrong or missing value stops it at once, not at the first request.

@@ -208,6 +208,7 @@ describe("the web server's settings", () => {
       secureCookies: false,
       trustForwardedFor: false,
       apiClientSecret: null,
+      insecureLocalSandbox: false,
     });
     expect(readWebConfig({ SESSION_SECRET: SECRET, TRUST_FORWARDED_FOR: "1" }).trustForwardedFor).toBe(true);
     expect(readWebConfig({ SESSION_SECRET: SECRET, API_CLIENT_SECRET: "c".repeat(32) }).apiClientSecret).toBe("c".repeat(32));
@@ -226,14 +227,31 @@ describe("the web server's settings", () => {
     expect(() => readWebConfig({ SESSION_SECRET: SECRET, MODE: "live" })).toThrow("live mode");
     expect(() => readWebConfig({ SESSION_SECRET: SECRET, API_URL: "http://api/with/path" })).toThrow("API_URL");
   });
+
+  it("signs in by a chosen name only in the local sandbox, on this computer alone (S1)", () => {
+    const local = { SESSION_SECRET: SECRET, INSECURE_LOCAL_SANDBOX: "1", HOST: "127.0.0.1" };
+    expect(readWebConfig(local).insecureLocalSandbox).toBe(true);
+    expect(readWebConfig({ ...local, INSECURE_LOCAL_SANDBOX: "" }).insecureLocalSandbox).toBe(false);
+    expect(readWebConfig({ ...local, PUBLIC_URL: "http://127.0.0.1:5173", NODE_ENV: "production" }).insecureLocalSandbox).toBe(true);
+    expect(() => readWebConfig({ ...local, INSECURE_LOCAL_SANDBOX: "yes" })).toThrow("must be 1");
+    expect(() => readWebConfig({ ...local, PUBLIC_URL: "http://app.example.et" })).toThrow("PUBLIC_URL on this computer");
+    // Listening on every address (HOST unset means every address), in any NODE_ENV, or behind a proxy: others could reach it.
+    expect(() => readWebConfig({ ...local, NODE_ENV: "production", HOST: "0.0.0.0" })).toThrow("HOST=127.0.0.1");
+    expect(() => readWebConfig({ ...local, NODE_ENV: "development", HOST: "" })).toThrow("HOST=127.0.0.1");
+    expect(() => readWebConfig({ ...local, TRUST_FORWARDED_FOR: "1" })).toThrow("not behind a proxy");
+  });
 });
 
 describe("signing in (test mode)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "1");
+    vi.stubEnv("HOST", "127.0.0.1");
+    await forgetConfig();
   });
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
+    await forgetConfig();
   });
 
   it("keeps the person in a signed cookie that cannot be edited", async () => {
@@ -575,3 +593,32 @@ describe("the pages' security headers", () => {
     expect(securityHeaders("abc123", true)["Strict-Transport-Security"]).toBe("max-age=31536000; includeSubDomains");
   });
 });
+
+describe("a name signed in by the local sandbox, elsewhere", () => {
+  beforeEach(async () => {
+    vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "1");
+    vi.stubEnv("HOST", "127.0.0.1");
+    await forgetConfig();
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await forgetConfig();
+  });
+
+  it("a name signed in by the local sandbox counts for nothing on an app that is not one (S1)", async () => {
+    const { currentCaller, signIn } = await import("./session.server.js");
+    const cookie = ((await signIn(new Request("http://web/sign-in"), "almaz", "/")).headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const withCookie = new Request("http://web/", { headers: { cookie } });
+    // The cookie works in the sandbox, so its refusal below is the setting's doing.
+    expect(await currentCaller(withCookie)).toEqual({ kind: "test", userId: "almaz" });
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "");
+    await forgetConfig();
+    expect(await currentCaller(withCookie)).toBeNull();
+  });
+});
+
+/** Forgets the settings the session module read: the same copy of the module it imported, whatever a test reset before. */
+async function forgetConfig(): Promise<void> {
+  (await import("./config.server.js")).forgetConfig();
+}

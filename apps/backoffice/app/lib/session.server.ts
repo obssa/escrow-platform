@@ -103,6 +103,8 @@ async function lookUp(request: Request): Promise<StaffSession | null> {
     tokens.set(staff, token);
     return staff;
   }
+  // A name signed in by the local sandbox counts only while this is the local sandbox (S1).
+  if (!config().insecureLocalSandbox) return null;
   const staffId = session.get("staffId");
   const role = session.get("role");
   return typeof staffId === "string" && isStaffId(staffId) && typeof role === "string" && isRole(role) ? { staffId, role, name: null } : null;
@@ -118,7 +120,7 @@ export async function requireStaff(request: Request): Promise<StaffSession> {
   throw redirect(`/sign-in?back=${encodeURIComponent(pageAddress(request.url))}`);
 }
 
-/** Test mode only: signs in by a chosen name and role, which the API's test header believes. */
+/** The local sandbox only (INSECURE_LOCAL_SANDBOX): signs in by a chosen name and role, which the API's test header believes. */
 export async function signInForTest(request: Request, staff: { readonly staffId: string; readonly role: Role }, to: string): Promise<Response> {
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));

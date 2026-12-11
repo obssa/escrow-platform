@@ -479,6 +479,10 @@ describe("review of #77: access is never handed over by one person", () => {
   });
 
   it("leaves one passkey when two links for one person are used at the same moment", async () => {
+    // The second link below is written with the database's clock, so the service's clock is the real one from the start:
+    // set only after the first link was made, that link was already more than a day old once the real date passed the
+    // kit's fixed start (it began failing on 12 Dec 2026).
+    clock.now = Math.max(clock.now, Date.now());
     const { staffId, invite, code } = await approvedInvite("Raced Twice");
     // A second, older-style link for the same person, as the command on the server makes (no code).
     const extra = "r".repeat(43);
@@ -486,7 +490,6 @@ describe("review of #77: access is never handed over by one person", () => {
       "INSERT INTO app.staff_invites (staff_id, token_hash, expires_at, created_at) VALUES ($1, encode(sha256($2::bytea), 'hex'), now() + interval '1 day', now())",
       [staffId, extra],
     );
-    clock.now = Date.now();
     const a = new SoftAuthenticator(OFFICE, "localhost");
     const b = new SoftAuthenticator(OFFICE, "localhost");
     const oa = value(await enrolOptions(context(), { invite, code }));

@@ -149,7 +149,15 @@ describe("the back office's settings", () => {
       secureCookies: false,
       staffClientSecret: null,
       trustForwardedFor: false,
+      insecureLocalSandbox: false,
     });
+    // Signs in by a chosen name only in the local sandbox, on this computer alone (S1).
+    const local = { SESSION_SECRET: SECRET, INSECURE_LOCAL_SANDBOX: "1", HOST: "127.0.0.1" };
+    expect(readConfig(local).insecureLocalSandbox).toBe(true);
+    expect(() => readConfig({ ...local, PUBLIC_URL: "https://office.example.et" })).toThrow("PUBLIC_URL on this computer");
+    expect(() => readConfig({ ...local, OFFICE_TRUST_FORWARDED_FOR: "1" })).toThrow("not behind a proxy");
+    expect(() => readConfig({ ...local, NODE_ENV: "production", HOST: "0.0.0.0" })).toThrow("HOST=127.0.0.1");
+    expect(() => readConfig({ ...local, HOST: "" })).toThrow("HOST=127.0.0.1");
     // Cookies are HTTPS-only when the back office itself is served over HTTPS, whatever address the API has.
     expect(readConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://office.example.et", API_URL: "http://api:8080" }).secureCookies).toBe(true);
     expect(readConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(false);
@@ -207,11 +215,15 @@ describe("every form", () => {
 });
 
 describe("signing in (test mode)", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "1");
+    vi.stubEnv("HOST", "127.0.0.1");
+    await forgetConfig();
   });
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
+    await forgetConfig();
   });
 
   it("keeps the staff member and role in a signed cookie that cannot be edited", async () => {
@@ -455,3 +467,31 @@ describe("the pages' security headers in the back office", () => {
     expect(securityHeaders("n0nce", true)["Strict-Transport-Security"]).toBe("max-age=31536000; includeSubDomains");
   });
 });
+
+describe("a name signed in by the local sandbox, elsewhere", () => {
+  beforeEach(async () => {
+    vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "1");
+    vi.stubEnv("HOST", "127.0.0.1");
+    await forgetConfig();
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await forgetConfig();
+  });
+
+  it("a name signed in by the local sandbox counts for nothing on a back office that is not one (S1)", async () => {
+    const { currentStaff, signInForTest } = await import("./session.server.js");
+    const cookie = ((await signInForTest(new Request("http://bo/sign-in"), staff, "/")).headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    // The cookie works in the sandbox, so its refusal below is the setting's doing. (Each request is asked once, so two.)
+    expect(await currentStaff(new Request("http://bo/", { headers: { cookie } }))).toEqual(staff);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "");
+    await forgetConfig();
+    expect(await currentStaff(new Request("http://bo/", { headers: { cookie } }))).toBeNull();
+  });
+});
+
+/** Forgets the settings the session module read: the same copy of the module it imported, whatever a test reset before. */
+async function forgetConfig(): Promise<void> {
+  (await import("./config.server.js")).forgetConfig();
+}

@@ -43,6 +43,42 @@ describe("configuration", () => {
     expect(same.ok ? [] : same.error).toEqual(["CHAPA_WEBHOOK_SECRET: must differ from PAYOUT_FINGERPRINT_SECRET"]);
   });
 
+  it("opens the local sandbox's ways in only on this computer, and wants the back office's secret anywhere else (S1)", () => {
+    const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout };
+    const office = { STAFF_CLIENT_SECRET: "o".repeat(32) };
+    expect((readConfig(base) as { value: object }).value).not.toHaveProperty("insecureLocalSandbox");
+    expect((readConfig({ ...base, INSECURE_LOCAL_SANDBOX: "" }) as { value: object }).value).not.toHaveProperty("insecureLocalSandbox");
+    for (const host of ["127.0.0.1", "::1", "localhost", "127.0.0.2"]) {
+      const local = readConfig({ ...base, HOST: host, INSECURE_LOCAL_SANDBOX: "1" });
+      expect(local.ok && local.value.insecureLocalSandbox).toBe(true);
+    }
+    const refused = (env: Record<string, string>) => {
+      const read = readConfig({ ...base, ...env });
+      return read.ok ? [] : read.error;
+    };
+    expect(refused({ HOST: "0.0.0.0", INSECURE_LOCAL_SANDBOX: "1", ...office })).toEqual([expect.stringMatching(/^INSECURE_LOCAL_SANDBOX: only with HOST/)]);
+    expect(refused({ INSECURE_LOCAL_SANDBOX: "1", TRUST_PROXY: "10.0.0.1" })).toEqual([expect.stringMatching(/^INSECURE_LOCAL_SANDBOX: not behind a proxy/)]);
+    expect(
+      refused({
+        INSECURE_LOCAL_SANDBOX: "1",
+        TELEGRAM_BOT_TOKEN: ["12345", "a".repeat(35)].join(":"),
+        TELEGRAM_WEBHOOK_SECRET: "s".repeat(32),
+        TELEGRAM_BOT_USERNAME: "escrow_bot",
+      }),
+    ).toContainEqual(expect.stringMatching(/^INSECURE_LOCAL_SANDBOX: not with the Telegram bot/));
+    expect(refused({ INSECURE_LOCAL_SANDBOX: "yes" })).toHaveLength(1);
+    // A hosted service has public passkey origins: never the sandbox, even when its API listens on this computer only.
+    expect(refused({ INSECURE_LOCAL_SANDBOX: "1", PASSKEY_ORIGIN: "https://app.example.et" })).toEqual([
+      expect.stringMatching(/^INSECURE_LOCAL_SANDBOX: only with a PASSKEY_ORIGIN on this computer/),
+    ]);
+    expect(refused({ INSECURE_LOCAL_SANDBOX: "1", STAFF_PASSKEY_ORIGIN: "https://office.example.et" })).toEqual([
+      expect.stringMatching(/^INSECURE_LOCAL_SANDBOX: only with a STAFF_PASSKEY_ORIGIN on this computer/),
+    ]);
+    // Reachable from other computers: never without the back office's secret.
+    expect(refused({ HOST: "0.0.0.0" })).toEqual([expect.stringMatching(/^STAFF_CLIENT_SECRET: needed when HOST/)]);
+    expect(refused({ HOST: "0.0.0.0", ...office })).toEqual([]);
+  });
+
   it("traces only when told where to send them, and keeps a tenth of them unless told otherwise (ADR 0012)", () => {
     const base = { DATABASE_URL: url, HANDOVER_CODE_SECRET: secret, ACCOUNTS_SECRET: `${secret}-accounts`, PAYOUT_FINGERPRINT_SECRET: payout };
     expect((readConfig(base) as { value: object }).value).not.toHaveProperty("traces");
@@ -514,6 +550,7 @@ describe("the running service in test mode", () => {
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
       chapa: null,
+      insecureLocalSandbox: true,
     };
     running = await start(config, reporter);
   });
@@ -689,6 +726,7 @@ describe("the running service in test mode", () => {
       passkeyOrigin: "http://localhost:5173",
       staffPasskeyOrigin: "http://localhost:5174",
       chapa: null,
+      insecureLocalSandbox: true,
     };
     const seen = new Set<string>();
     const service = await start(config, { info: () => {}, error: (where) => void seen.add(where) });
@@ -836,6 +874,45 @@ describe("the running service in test mode", () => {
     expect(errors.filter((line) => line.startsWith("audit_check"))).toEqual([
       "audit_check: LoggableError: AUDIT_DATABASE_URL is not set: the audit log is sealed and watched, but not checked",
     ]);
+  });
+
+  it("believes no header naming the caller, and has no route that trusts whoever calls, unless it is the local sandbox (S1)", async () => {
+    const config: Config = {
+      databaseUrl: db.appUri,
+      migrationDatabaseUrl: null,
+      auditDatabaseUrl: null,
+      host: "127.0.0.1",
+      port: 0,
+      metrics: null,
+      mode: "test",
+      workerIntervalMs: 20,
+      poolSize: 2,
+      handoverCodeSecret: "r".repeat(32),
+      accountsSecret: "c".repeat(32),
+      accountsSecretPrevious: null,
+      payoutFingerprintSecret: "q".repeat(32),
+      payoutFingerprintSecretPrevious: null,
+      webhookSecretsKey: null,
+      webhookSecretsKeyPrevious: null,
+      telegram: null,
+      trustProxy: [],
+      apiClientSecret: null,
+      staffClientSecret: null,
+      passkeyOrigin: "http://localhost:5173",
+      staffPasskeyOrigin: "http://localhost:5174",
+      chapa: null,
+    };
+    const service = await start(config, { info: () => {}, error: () => {} });
+    try {
+      const asked = (path: string, init: RequestInit = {}) => fetch(`${service.url}${path}`, init).then((answer) => answer.status);
+      expect(await asked("/v1/deals/x", { headers: { "x-test-user": "person_1" } })).toBe(401);
+      expect(await asked("/v1/staff/work", { headers: { "x-test-staff": "someone:administrator" } })).toBe(401);
+      expect(await asked("/v1/test/sms/0911000000")).toBe(404);
+      const invite = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "A", role: "administrator" }) };
+      expect(await asked("/v1/test/staff-invites", invite)).toBe(404);
+    } finally {
+      await service.stop();
+    }
   });
 
   it("sends its spans to the collector it is given, and what is left when it stops (ADR 0012)", async () => {
