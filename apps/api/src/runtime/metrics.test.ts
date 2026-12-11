@@ -34,6 +34,22 @@ const noReport = { info: () => undefined, error: () => undefined };
 const WHERE = { mode: "test", provider: "simulator" } as const;
 
 describe("what the database says at a scrape", () => {
+  it("counts sign-in codes withheld in the last hour, in this mode only (review of #198)", async () => {
+    const code = (minutesAgo: number, withheld: boolean, mode = "test") =>
+      db.owner.query(
+        `INSERT INTO app.phone_codes (mode, phone, code_hash, expires_at, created_at, withheld)
+         VALUES ($1, '+251911000001', repeat('a', 64), now(), now() - make_interval(mins => $2), $3)`,
+        [mode, minutesAgo, withheld],
+      );
+    await code(5, true);
+    await code(30, true);
+    await code(90, true);
+    await code(5, false);
+    await code(5, true, "live");
+    expect(find(await observe(db.app, WHERE, Date.now()), "escrow_sign_in_codes_withheld")).toBe(2);
+    await db.owner.query("DELETE FROM app.phone_codes WHERE phone = '+251911000001'");
+  });
+
   it("counts nothing open on a new database, with every unfinished state of a payout or refund at zero", async () => {
     const samples = await observe(db.app, WHERE, Date.now());
     expect(samples.filter((sample) => sample.name === "escrow_transfers_open")).toHaveLength(10);
@@ -41,6 +57,7 @@ describe("what the database says at a scrape", () => {
     expect(find(samples, "escrow_transfers_oldest_seconds", { kind: "refund", state: "SUBMITTED" })).toBe(0);
     expect(find(samples, "escrow_payouts_paused")).toBe(0);
     expect(find(samples, "escrow_funding_paused")).toBe(0);
+    expect(find(samples, "escrow_sign_in_codes_withheld")).toBe(0);
     // The queue of notices is the whole server's, shared with the other tests' databases: read, and nearly empty (ADR 0010).
     expect(find(samples, "escrow_notify_queue_usage")).toBeGreaterThanOrEqual(0);
     expect(find(samples, "escrow_notify_queue_usage")).toBeLessThan(0.01);
