@@ -1,4 +1,4 @@
-import type { Socket } from "node:net";
+import { type AddressInfo, connect as connectTcp, type Socket } from "node:net";
 import { KEY_POINTS, TERMS_CHECK_CODES } from "@escrow/domain";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { SIGNATURE_HEADER } from "@escrow/payments";
@@ -22,7 +22,7 @@ import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
-import { buildServer, isLocalHost, type LiveLimits, openApi, type Route, routes } from "./server.js";
+import { buildServer, HTTP_TIMEOUTS, isLocalHost, LIVE_LIMITS, type LiveLimits, openApi, type Route, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
@@ -1812,6 +1812,29 @@ describe("live deal status (ADR 0010)", () => {
     } finally {
       await server.close();
       await feed.close();
+    }
+  });
+});
+
+describe("audit S6: slow clients cannot hold connections", () => {
+  it("closes a connection that goes quiet, and gives every request a deadline to arrive", async () => {
+    const slow = buildServer({ ctx: context(), auth: testAuthenticator(), timeouts: { idleMs: 200 } });
+    await slow.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      expect([slow.server.requestTimeout, HTTP_TIMEOUTS.requestMs]).toEqual([30_000, 30_000]);
+      // Longer than the live stream's heartbeat, so a quiet stream is never cut.
+      expect(HTTP_TIMEOUTS.idleMs).toBeGreaterThan(LIVE_LIMITS.heartbeatMs);
+      const socket = connectTcp((slow.server.address() as AddressInfo).port, "127.0.0.1");
+      socket.on("error", () => undefined);
+      const started = Date.now();
+      const closed = new Promise<number>((resolve) => socket.on("close", () => resolve(Date.now() - started)));
+      // Half a request, then nothing.
+      socket.write("POST /v1/auth/codes HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+      const after = await closed;
+      expect(after).toBeGreaterThanOrEqual(150);
+      expect(after).toBeLessThan(5_000);
+    } finally {
+      await slow.close();
     }
   });
 });

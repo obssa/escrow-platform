@@ -16,7 +16,7 @@ import { allMigrations } from "../platform/migrations.js";
 import { inSpan, startTracing, stopTracing } from "../platform/tracing.js";
 import { type Config, readConfig } from "./config.js";
 import { jsonReporter } from "./log.js";
-import { checkLogins, loginProblems } from "./logins.js";
+import { checkLogins, loginProblems, statementsUnbounded } from "./logins.js";
 import { createSandbox } from "./sandbox.js";
 import { connect, type Reporter, type Running, start } from "./start.js";
 import { round, runWorker, sleep } from "./worker-loop.js";
@@ -772,6 +772,8 @@ describe("the running service in test mode", () => {
       ok({ idle_in_transaction_session_timeout: "30s" }),
     );
     expect((await pool.query("SHOW idle_in_transaction_session_timeout")).rows).not.toEqual([{ idle_in_transaction_session_timeout: "30s" }]);
+    // One statement may run 15 s, inside the transaction only (security audit, S6); one that runs longer fails it.
+    expect(await transact(pool, async (tx) => ok((await tx.query("SHOW statement_timeout")).rows[0]))).toEqual(ok({ statement_timeout: "15s" }));
     let connections = 0;
     pool.on("connect", () => {
       connections += 1;
@@ -1044,6 +1046,17 @@ describe("the running service in test mode", () => {
     );
     expect(await loginProblems(db.app, "app")).toEqual([]);
     expect(await loginProblems(db.audit, "audit")).toEqual([]);
+    // A login whose statements outside a transaction may run for ever is told of at start-up (S6). The tests' login has
+    // 30 s, as infra/local/init.sql gives the application's.
+    expect(await statementsUnbounded(db.app)).toBe(false);
+    const bounded = await db.app.connect();
+    try {
+      await bounded.query("SET statement_timeout = 0");
+      expect(await statementsUnbounded(bounded)).toBe(true);
+    } finally {
+      await bounded.query("RESET statement_timeout");
+      bounded.release();
+    }
     // Live status's own login is held all the time: no more than the application's (review of #191). One that cannot be
     // reached now is left to the feed, which keeps trying; pages check by themselves meanwhile.
     // So is the replica's (ADR 0011), whose reads go to the primary until it answers.

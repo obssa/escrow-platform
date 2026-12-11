@@ -410,7 +410,7 @@ describe("review of #64: limits across codes, keys, races and least privilege", 
       connect: () => pool.connect(),
       query: async (text: string, values?: unknown[]) => {
         const result = await pool.query(text, values);
-        if (text.startsWith("SELECT pin_hash, pin_salt FROM app.accounts"))
+        if (text.startsWith("SELECT pin_hash, pin_salt, pin_blocked"))
           await db.owner.query("UPDATE app.devices SET revoked_at = now() WHERE account_id = $1", [person.accountId]);
         return result;
       },

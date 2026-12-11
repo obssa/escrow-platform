@@ -2137,7 +2137,22 @@ export interface ServerOptions {
    * neither reaches the routes and headers that trust whoever calls (review of #195).
    */
   readonly localOnly?: boolean;
+  /** How long a request may take to arrive, and how long a connection may say nothing. */
+  readonly timeouts?: Partial<HttpTimeouts>;
 }
+
+export interface HttpTimeouts {
+  /** The whole request, headers and body, must arrive within this: a client sending a byte at a time is cut off. */
+  readonly requestMs: number;
+  /** A connection that sends and receives nothing for this long is closed. Longer than the live stream's heartbeat. */
+  readonly idleMs: number;
+}
+
+/**
+ * Without these a client that opens connections and sends slowly holds them for ever (security audit, Dec 2026, S6).
+ * Node checks the request timeout every 30 s, so a slow request is cut between 30 and 60 s.
+ */
+export const HTTP_TIMEOUTS: HttpTimeouts = { requestMs: 30_000, idleMs: 60_000 };
 
 /** A Host header naming this computer: localhost, 127.x.x.x or [::1], with or without a port. */
 export function isLocalHost(host: string | undefined): boolean {
@@ -2185,9 +2200,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     return (reply as PlainReply).code(status).type("application/problem+json").send(body);
   };
 
+  const timeouts = { ...HTTP_TIMEOUTS, ...options.timeouts };
   const app = Fastify({
     trustProxy: options.trustProxy === undefined || options.trustProxy.length === 0 ? false : [...options.trustProxy],
     bodyLimit: BODY_LIMIT,
+    requestTimeout: timeouts.requestMs,
+    connectionTimeout: timeouts.idleMs,
     logger: false,
     // A request the framework rejects before any route runs, such as a malformed address, gets the same kind of answer as any other.
     frameworkErrors: (_error, _request, reply) => refuse(reply, { code: "INVALID_REQUEST" }),
