@@ -446,8 +446,26 @@ describe("asking for a change", () => {
 
 describe("limits count what each side has already done", () => {
   const big = (amount: string) => terms({ price: { amount, currency: "ETB" } });
-  const send = (buyer: string, t: Terms) =>
-    proposeDeal(context(), { userId: buyer }, { idempotencyKey: key(), side: "buyer", counterpartyId: person("L2"), terms: t });
+  /** A deal proposed and agreed: only agreed deals count (security audit, S2), so the acceptance is what is checked. */
+  const send = async (buyer: string, t: Terms) => {
+    const seller = person("L2");
+    const made = await proposeDeal(context(), { userId: buyer }, { idempotencyKey: key(), side: "buyer", counterpartyId: seller, terms: t });
+    if (!made.ok) return made;
+    for (const point of KEY_POINTS)
+      value(await confirmKeyPoint(context(), { userId: seller }, { idempotencyKey: key(), dealId: made.value.response.id, point, version: 1 }));
+    return acceptTerms(context(), { userId: seller }, { idempotencyKey: key(), dealId: made.value.response.id, version: 1 });
+  };
+
+  it("counts a proposal for nothing until it is agreed: nobody can fill another's limits, or the platform's, by proposing (S2)", async () => {
+    const victim = person();
+    // Far more in proposals naming them than their daily limit allows: none of it counts.
+    for (let n = 0; n < 4; n += 1)
+      value(await proposeDeal(context(), { userId: person("L2") }, { idempotencyKey: key(), side: "seller", counterpartyId: victim, terms: big("9000000") }));
+    value(await send(victim, big("9000000")));
+    value(await send(victim, big("9000000")));
+    // Their own agreed deals still do.
+    expect(failure(await send(victim, big("9000000")))).toEqual({ code: "OVER_LIMITS", reasons: [{ code: "OVER_DAILY_LIMIT", side: "buyer" }] });
+  });
 
   it("refuses the deal that would take a person over their daily limit, and allows it the next day", async () => {
     const buyer = person();
