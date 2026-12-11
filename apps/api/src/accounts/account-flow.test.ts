@@ -135,12 +135,13 @@ describe("proving a phone number", () => {
     expect([proven.proof.length > 20, proven.hasAccount]).toEqual([true, false]);
     expect(failure(await verifyCode(context(), { challengeId, code: right }))).toEqual({ code: "CODE_EXPIRED" });
 
-    clock.now += 2 * MINUTE;
-    const again = value(await sendCode(context(), { phone: number }));
-    for (let n = 0; n < LIMITS.codeTries; n += 1) await verifyCode(context(), { challengeId: again.challengeId, code: wrong });
-    expect(failure(await verifyCode(context(), { challengeId: again.challengeId, code: sms.lastCodeTo(number) ?? "" }))).toEqual({ code: "CODE_EXPIRED" });
+    // Five wrong tries use a code up (another number, as more wrong codes from here would stop this one for the day).
+    const used = phone();
+    const again = value(await sendCode(context(), { phone: used }));
+    const usedWrong = sms.lastCodeTo(used) === "000000" ? "000001" : "000000";
+    for (let n = 0; n < LIMITS.codeTries; n += 1) await verifyCode(context(), { challengeId: again.challengeId, code: usedWrong });
+    expect(failure(await verifyCode(context(), { challengeId: again.challengeId, code: sms.lastCodeTo(used) ?? "" }))).toEqual({ code: "CODE_EXPIRED" });
 
-    // Another number, as seven wrong codes stop this one for the day.
     const other = phone();
     const late = value(await sendCode(context(), { phone: other }));
     clock.now += LIMITS.codeMinutes * MINUTE;
