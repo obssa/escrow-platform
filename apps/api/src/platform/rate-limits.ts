@@ -45,9 +45,12 @@ export const LIMITS = {
   apiKey: { name: "api_key", quota: 600, windowSeconds: 60 },
   /** Keys that are not keys, from one address: after this many, another is refused with 429 for a while. */
   unknownKeys: { name: "unknown_key", quota: 20, windowSeconds: 600 },
-  /** Requests by one signed-in person, whatever the route (docs/04, section 6: per user). */
+  /** Requests by one signed-in person, whatever the route (docs/04, section 5: per user). */
   person: { name: "person", quota: 600, windowSeconds: 60 },
-  /** Requests for one organisation, by its members and its keys together. Only they can use it up. */
+  /**
+   * Requests for one organisation: by its members acting for it, and apart from them by its keys, so neither can lock
+   * the other out. Only they can use it up.
+   */
   organisation: { name: "organisation", quota: 1_200, windowSeconds: 60 },
   /** Deals one person proposes or buys through a link. A key is held by its own limit and its organisation's. */
   dealsMade: { name: "deals_made", quota: 30, windowSeconds: 3_600 },
@@ -57,8 +60,11 @@ export const LIMITS = {
   exports: { name: "exports", quota: 20, windowSeconds: 3_600 },
   /** Live streams opened by one person; a page opens its stream again every ten minutes. */
   streams: { name: "streams", quota: 60, windowSeconds: 600 },
-  /** Payment links read from one address: a link's code is its only secret, so guessing is slowed. */
-  linkReads: { name: "link_read", quota: 120, windowSeconds: 600 },
+  /**
+   * Payment link codes that are no link, read from one address: past this many, another is refused with 429 for a
+   * while, which slows guessing. A real link is always shown, however many buyers share one address (review of #197).
+   */
+  linkMisses: { name: "link_miss", quota: 30, windowSeconds: 600 },
 } as const satisfies Record<string, Limit>;
 
 /** The longest window of any limit: counts older than two of them are forgotten. */
