@@ -1,13 +1,19 @@
 import { browserSupportsWebAuthn, startAuthentication } from "@simplewebauthn/browser";
 import { useEffect, useState } from "react";
-import { data, Form, useActionData, useFetcher, useSearchParams } from "react-router";
+import { data, Form, useActionData, useFetcher, useLoaderData, useSearchParams } from "react-router";
+import { config } from "../lib/config.server.js";
 import { requireSameOrigin, safeBack, signInForTest } from "../lib/session.server.js";
 import { isRole, isStaffId, ROLE_LABEL, ROLES } from "../lib/staff.js";
 
 /**
- * Staff sign in with their passkey (docs/adr/0005-sign-in.md, section 4): no PIN, no SMS, no other way. In test mode a
- * second card signs in by a chosen name and role, for trying the back office out; it does not exist in live mode.
+ * Staff sign in with their passkey (docs/adr/0005-sign-in.md, section 4): no PIN, no SMS, no other way. In the local
+ * sandbox only (INSECURE_LOCAL_SANDBOX) a second card signs in by a chosen name and role, for trying the back office
+ * out; it exists nowhere else (security audit, S1).
  */
+
+export function loader() {
+  return { sandbox: config().insecureLocalSandbox };
+}
 
 export function meta() {
   return [{ title: "Sign in to the back office" }];
@@ -15,6 +21,7 @@ export function meta() {
 
 export async function action({ request }: { request: Request }) {
   requireSameOrigin(request);
+  if (!config().insecureLocalSandbox) return data({ error: "Sign in with your passkey." }, { status: 400 });
   const form = await request.formData();
   const staffId = String(form.get("staffId") ?? "").trim();
   const role = String(form.get("role") ?? "");
@@ -71,6 +78,7 @@ function PasskeySignIn({ back }: { readonly back: string | null }) {
 
 export default function SignIn() {
   const result = useActionData<typeof action>();
+  const { sandbox } = useLoaderData<typeof loader>();
   const [params] = useSearchParams();
   return (
     <main>
@@ -84,35 +92,41 @@ export default function SignIn() {
         </div>
       ) : null}
       <PasskeySignIn back={params.get("back")} />
-      <h2>Test mode only</h2>
-      <p className="muted">Sign in by a name and role you choose, to try the back office out. This does not exist in live mode.</p>
-      {result?.error ? (
-        <div className="banner danger" role="alert">
-          <span>{result.error}</span>
-        </div>
+      {sandbox ? (
+        <>
+          <h2>Test mode only</h2>
+          <p className="muted">
+            Sign in by a name and role you choose, to try the back office out. It exists only on a back office this computer alone can reach.
+          </p>
+          {result?.error ? (
+            <div className="banner danger" role="alert">
+              <span>{result.error}</span>
+            </div>
+          ) : null}
+          <Form method="post" action={`/sign-in?${params.toString()}`} className="card">
+            <label className="field">
+              <span>Your name</span>
+              <input className="input" name="staffId" required autoComplete="username" />
+            </label>
+            <label className="field">
+              <span>Your role</span>
+              <select name="role" required defaultValue="">
+                <option value="" disabled>
+                  Choose one
+                </option>
+                {ROLES.map((role) => (
+                  <option key={role} value={role}>
+                    {ROLE_LABEL[role]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="btn btn-block">
+              Sign in
+            </button>
+          </Form>
+        </>
       ) : null}
-      <Form method="post" action={`/sign-in?${params.toString()}`} className="card">
-        <label className="field">
-          <span>Your name</span>
-          <input className="input" name="staffId" required autoComplete="username" />
-        </label>
-        <label className="field">
-          <span>Your role</span>
-          <select name="role" required defaultValue="">
-            <option value="" disabled>
-              Choose one
-            </option>
-            {ROLES.map((role) => (
-              <option key={role} value={role}>
-                {ROLE_LABEL[role]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="submit" className="btn btn-block">
-          Sign in
-        </button>
-      </Form>
     </main>
   );
 }

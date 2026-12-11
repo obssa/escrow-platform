@@ -149,7 +149,19 @@ const schema = z.object({
     .string()
     .regex(/^[0-9a-fA-F.:/]+(,[0-9a-fA-F.:/]+)*$/, "must be addresses or CIDR ranges, comma-separated")
     .optional(),
+  /**
+   * INSECURE_LOCAL_SANDBOX=1 turns on the ways in that are for one person trying the service on their own computer:
+   * the X-Test-User and X-Test-Staff headers, the route that reads any number's last sign-in code, and the route that
+   * makes staff invitations. Anyone who can reach the service can then be anyone (security audit, Dec 2026, S1). So it
+   * is refused unless the service listens on this computer only and no proxy forwards to it. Set but empty is unset.
+   */
+  INSECURE_LOCAL_SANDBOX: z.preprocess((given) => (given === "" ? undefined : given), z.literal("1").optional()),
 });
+
+/** An address only this computer can reach. */
+export function isLoopback(host: string): boolean {
+  return host === "localhost" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
+}
 
 export interface Config {
   readonly databaseUrl: string;
@@ -181,6 +193,11 @@ export interface Config {
   readonly staffClientSecret: string | null;
   readonly passkeyOrigin: string;
   readonly staffPasskeyOrigin: string;
+  /**
+   * The local sandbox's ways in, which trust whoever calls (INSECURE_LOCAL_SANDBOX): only on a service this computer
+   * alone can reach. Unset, people sign in for real and staff are invited by the command on the server.
+   */
+  readonly insecureLocalSandbox?: true;
   /** Chapa's test mode instead of the simulator; null for the simulator. */
   readonly chapa: {
     readonly secretKey: string;
@@ -231,6 +248,22 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     clash.push("CHAPA_TEST_SECRET_KEY: needed when PAYMENT_PROVIDER is chapa");
   if (value.METRICS_PORT !== undefined && value.METRICS_PORT !== 0 && value.METRICS_PORT === value.PORT)
     clash.push("METRICS_PORT: must differ from PORT, so the measurements are never served where the API is");
+  if (value.INSECURE_LOCAL_SANDBOX === "1") {
+    if (!isLoopback(value.HOST))
+      clash.push("INSECURE_LOCAL_SANDBOX: only with HOST=127.0.0.1 (or ::1, localhost); it lets anyone who reaches the service act as anyone");
+    if (value.TRUST_PROXY !== undefined) clash.push("INSECURE_LOCAL_SANDBOX: not behind a proxy (TRUST_PROXY): a proxy would let others reach it");
+    if (telegram !== 0) clash.push("INSECURE_LOCAL_SANDBOX: not with the Telegram bot, which needs the service reachable from outside");
+    // A hosted service has public passkey origins; the sandbox's are this computer's (review of #195).
+    for (const [name, origin] of [
+      ["PASSKEY_ORIGIN", value.PASSKEY_ORIGIN],
+      ["STAFF_PASSKEY_ORIGIN", value.STAFF_PASSKEY_ORIGIN],
+    ] as const)
+      if (!isLoopback(new URL(origin).hostname.replace(/^\[|\]$/g, "")))
+        clash.push(`INSECURE_LOCAL_SANDBOX: only with a ${name} on this computer (localhost or 127.0.0.1)`);
+  }
+  // Reachable from other computers: the back office's own secret is required, so staff routes answer only the back office.
+  if (!isLoopback(value.HOST) && value.STAFF_CLIENT_SECRET === undefined)
+    clash.push("STAFF_CLIENT_SECRET: needed when HOST is not this computer only, so staff routes answer only the back office");
   if (clash.length > 0) return err(clash);
   // Real money needs real sign-in and a real payment provider. Neither exists yet, so live mode cannot be started at all.
   if (value.MODE !== "test") return err(["MODE: live mode is not available yet. It needs real sign-in and a signed payment provider."]);
@@ -265,6 +298,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     staffClientSecret: value.STAFF_CLIENT_SECRET ?? null,
     passkeyOrigin: value.PASSKEY_ORIGIN,
     staffPasskeyOrigin: value.STAFF_PASSKEY_ORIGIN,
+    ...(value.INSECURE_LOCAL_SANDBOX === "1" ? { insecureLocalSandbox: true as const } : {}),
     chapa:
       value.PAYMENT_PROVIDER === "chapa" && value.CHAPA_TEST_SECRET_KEY !== undefined
         ? {

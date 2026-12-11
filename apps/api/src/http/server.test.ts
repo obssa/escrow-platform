@@ -22,7 +22,7 @@ import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
-import { buildServer, type LiveLimits, openApi, type Route, routes } from "./server.js";
+import { buildServer, isLocalHost, type LiveLimits, openApi, type Route, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
@@ -1428,6 +1428,24 @@ describe("review of #74 and #75: who may decide staff changes over HTTP, and tes
       expect((await call("GET", "/v1/staff-auth/me", { staff: `${spelling}:administrator` })).status, spelling).toBe(401);
       expect((await call("GET", "/v1/deals/d1", { user: spelling })).status, spelling).toBe(401);
     }
+  });
+});
+
+describe("review of #195: the local sandbox answers only requests made on its own computer", () => {
+  it("refuses any host that is not this computer, before anything else runs, and only when told to", async () => {
+    const local = buildServer({ ctx: context(), auth: testAuthenticator(), localOnly: true });
+    const as = (app: typeof local, host: string) => app.inject({ method: "GET", url: "/v1/deals/d1", headers: { host, "x-test-user": "person_1" } });
+    // A proxy or tunnel in front names its own host; a web page that rebinds its name to this computer names its own.
+    for (const host of ["escrow.example.et", "attacker.example:8080", "127.0.0.1.nip.io", "0.0.0.0:8080", "[::2]:8080", "localhost.evil.et"]) {
+      const answer = await as(local, host);
+      expect([answer.statusCode, answer.json().code], host).toEqual([403, "NOT_LOCAL"]);
+    }
+    for (const host of ["127.0.0.1:8080", "localhost:8080", "LOCALHOST", "[::1]:8080", "127.0.0.2"])
+      expect((await as(local, host)).statusCode, host).not.toBe(403);
+    expect((await as(buildServer({ ctx: context(), auth: testAuthenticator() }), "escrow.example.et")).statusCode).not.toBe(403);
+    // No Host at all (an HTTP/1.0 request, say) is not this computer either.
+    expect([isLocalHost(undefined), isLocalHost(""), isLocalHost("localhost:99999999")]).toEqual([false, false, false]);
+    await local.close();
   });
 });
 

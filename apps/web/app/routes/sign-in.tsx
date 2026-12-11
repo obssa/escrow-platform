@@ -35,7 +35,7 @@ export function meta({ matches }: MetaArgs) {
 export async function loader({ request }: { request: Request }) {
   const device = await trustedDevice(request);
   const another = new URL(request.url).searchParams.get("another") === "1";
-  return { device: device === null || another ? null : device.label };
+  return { device: device === null || another ? null : device.label, sandbox: webConfig().insecureLocalSandbox };
 }
 
 const HOUR = 3_600_000;
@@ -77,8 +77,8 @@ export async function action({ request }: { request: Request }) {
     return { error: problem.code === "PIN_WRONG" ? t.pinWrong(problem.triesLeft ?? 0) : problemMessage(problem.code, lang) };
   }
 
-  // Test mode only: any name is a verified test person. A real session open here is ended at the API first.
-  if (webConfig().mode !== "test") return { error: t.badName };
+  // The local sandbox only: any name is a verified test person. A real session open here is ended at the API first.
+  if (!webConfig().insecureLocalSandbox) return { error: t.badName };
   const name = String(form.get("name") ?? "").trim();
   if (!isValidName(name)) return { error: t.badName };
   const caller = await currentCaller(request);
@@ -135,7 +135,7 @@ function PasskeySignIn({ back }: { readonly back: string | null }) {
 }
 
 export default function SignIn() {
-  const { device } = useLoaderData<typeof loader>();
+  const { device, sandbox } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   const [params] = useSearchParams();
   const t = useMessages().signIn;
@@ -191,18 +191,20 @@ export default function SignIn() {
         </Form>
       )}
 
-      <Form method="post" action={here()} className="card">
-        <h2>{t.testHeading}</h2>
-        <p className="small muted">{t.testNote}</p>
-        <input type="hidden" name="intent" value="test" />
-        <label className="field">
-          <span>{t.yourName}</span>
-          <input className="input" name="name" autoComplete="username" required />
-        </label>
-        <button type="submit" className="btn btn-block">
-          {t.submit}
-        </button>
-      </Form>
+      {sandbox ? (
+        <Form method="post" action={here()} className="card">
+          <h2>{t.testHeading}</h2>
+          <p className="small muted">{t.testNote}</p>
+          <input type="hidden" name="intent" value="test" />
+          <label className="field">
+            <span>{t.yourName}</span>
+            <input className="input" name="name" autoComplete="username" required />
+          </label>
+          <button type="submit" className="btn btn-block">
+            {t.submit}
+          </button>
+        </Form>
+      ) : null}
     </main>
   );
 }

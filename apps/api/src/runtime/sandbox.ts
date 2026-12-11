@@ -60,7 +60,13 @@ export interface Sandbox {
   readonly sms: SimulatedSms;
   readonly parties: PartyDirectory;
   readonly destinations: ReleaseContext["destinations"];
+  /** The simulated provider's routes: pay, pay a wrong amount, fail. Each needs a signed-in person. */
   readonly routes: readonly Route[];
+  /**
+   * Routes for one person trying the service on their own computer, which trust whoever calls: any number's last
+   * sign-in code, and a staff invitation for any role. Mounted only with INSECURE_LOCAL_SANDBOX (security audit, S1).
+   */
+  readonly insecureRoutes: readonly Route[];
   /** Does what the provider would do by itself: finishes waiting payouts and delivers its callbacks. Run before each worker pass. */
   pump(ctx: ReleaseContext): Promise<void>;
 }
@@ -112,8 +118,8 @@ export function createSandbox(now: () => number, chapa: ChapaSandbox | null = nu
       handle: (call) => Promise.resolve(act(simulator.customerFails(paymentId(call)))),
     },
   ];
-  const routes: Route[] = [
-    ...(chapa === null ? simulatorRoutes : []),
+  const routes: Route[] = chapa === null ? simulatorRoutes : [];
+  const insecureRoutes: Route[] = [
     {
       method: "POST",
       path: "/v1/test/staff-invites",
@@ -157,6 +163,7 @@ export function createSandbox(now: () => number, chapa: ChapaSandbox | null = nu
       },
     },
     routes,
+    insecureRoutes,
     pump: async (ctx) => {
       // Chapa does its own work; its callbacks, if any reach us, come to the provider route, and the poll asks the rest.
       if (chapa !== null) return;

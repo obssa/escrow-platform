@@ -58,7 +58,9 @@ describe("the sandbox with Chapa's test mode", () => {
     const paths = (routes: typeof withChapa.routes) => routes.map((route) => route.path);
     expect(paths(without.routes)).toContain("/v1/test/payments/:id/pay");
     expect(paths(withChapa.routes).filter((path) => path.startsWith("/v1/test/payments/"))).toEqual([]);
-    expect(paths(withChapa.routes)).toContain("/v1/test/staff-invites");
+    // The routes that trust whoever calls are kept apart, for the local sandbox only (S1).
+    expect(paths(withChapa.routes)).not.toContain("/v1/test/staff-invites");
+    expect(paths(withChapa.insecureRoutes).sort()).toEqual(["/v1/test/sms/:phone", "/v1/test/staff-invites"]);
   });
 
   it("pays every test payout into the one test account, or nowhere without a bank code", async () => {

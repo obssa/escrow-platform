@@ -23,6 +23,12 @@ export interface WebConfig {
   readonly trustForwardedFor: boolean;
   /** The secret shown to the API when naming the person's address (API_CLIENT_SECRET), or null. */
   readonly apiClientSecret: string | null;
+  /**
+   * The local sandbox's sign-in by a chosen name, which the API's test header believes (INSECURE_LOCAL_SANDBOX=1). Anyone
+   * who reaches the app can then be anyone, so it is refused unless the app is opened at this computer's own address
+   * and, when built, listens only there (security audit, Dec 2026, S1).
+   */
+  readonly insecureLocalSandbox: boolean;
 }
 
 export function readWebConfig(env: Readonly<Record<string, string | undefined>>): WebConfig {
@@ -43,7 +49,22 @@ export function readWebConfig(env: Readonly<Record<string, string | undefined>>)
     throw new Error(
       "PUBLIC_URL is https: set TRUST_FORWARDED_FOR=1, only behind a proxy that itself adds X-Forwarded-For (or the client chooses its address), and API_CLIENT_SECRET, the same as the API's",
     );
-  return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://"), trustForwardedFor, apiClientSecret };
+  const insecureLocalSandbox = readLocalSandbox(env, publicUrl, trustForwardedFor);
+  return { apiUrl, sessionSecret, mode, publicUrl, secureCookies: publicUrl.startsWith("https://"), trustForwardedFor, apiClientSecret, insecureLocalSandbox };
+}
+
+/** INSECURE_LOCAL_SANDBOX: "1", or unset (or empty); only for an app this computer alone can reach. */
+export function readLocalSandbox(env: Readonly<Record<string, string | undefined>>, publicUrl: string, behindProxy: boolean): boolean {
+  const given = env["INSECURE_LOCAL_SANDBOX"] ?? "";
+  if (given === "") return false;
+  if (given !== "1") throw new Error("INSECURE_LOCAL_SANDBOX: must be 1, or unset");
+  const loopback = (host: string): boolean => host === "localhost" || host === "[::1]" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
+  if (!loopback(new URL(publicUrl).hostname)) throw new Error("INSECURE_LOCAL_SANDBOX: only with a PUBLIC_URL on this computer (localhost or 127.0.0.1)");
+  // The server listens where HOST says, on every address when it is unset; the development scripts read HOST=127.0.0.1
+  // from .env. Whatever NODE_ENV is (review of #195).
+  if (!loopback(env["HOST"] ?? "")) throw new Error("INSECURE_LOCAL_SANDBOX: only with HOST=127.0.0.1");
+  if (behindProxy) throw new Error("INSECURE_LOCAL_SANDBOX: not behind a proxy, which would let others reach it");
+  return true;
 }
 
 function clientSecret(value: string | undefined): string | null {
@@ -66,6 +87,11 @@ let cached: WebConfig | undefined;
 export function webConfig(): WebConfig {
   cached ??= readWebConfig(process.env);
   return cached;
+}
+
+/** For tests: the next read takes the settings from the environment again. */
+export function forgetConfig(): void {
+  cached = undefined;
 }
 
 // A built server reads its settings as it starts, so a wrong or missing value stops it at once, not at the first request.
