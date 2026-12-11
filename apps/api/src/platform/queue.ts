@@ -68,27 +68,28 @@ export interface InboxMessage extends Claim {
   readonly trace: string | null;
 }
 
-/**
- * Stores a callback whose signature was already checked. Returns false when this notification
- * was stored before, which is normal: providers repeat themselves.
- */
 /** How long a handled callback's bytes are kept before they are forgotten (security audit, S6). Counsel: the period. */
 export const KEEP_CALLBACK_BODIES_DAYS = 30;
 
 /**
  * Forgets the bytes of callbacks handled more than 30 days ago, up to `limit` at a time; the row stays, with its
- * provider, event id, kind, reference and times. Run by the worker.
+ * provider, event id, kind, reference and times. Never one set aside for a person, who may send it round again (review
+ * of #200): it is forgotten 30 days after it is finally handled. Run by the worker.
  */
 export async function forgetCallbackBodies(db: Queryable, now: number, limit: number): Promise<number> {
   const forgotten = await db.query(
     `UPDATE app.inbox SET raw_body = NULL WHERE id IN (
-       SELECT id FROM app.inbox WHERE raw_body IS NOT NULL AND done_at IS NOT NULL AND done_at < to_timestamp($1::float8 / 1000) LIMIT $2)
+       SELECT id FROM app.inbox WHERE raw_body IS NOT NULL AND done_at IS NOT NULL AND dead_at IS NULL AND done_at < to_timestamp($1::float8 / 1000) LIMIT $2)
      RETURNING 1`,
     [now - KEEP_CALLBACK_BODIES_DAYS * 86_400_000, limit],
   );
   return forgotten.rows.length;
 }
 
+/**
+ * Stores a callback whose signature was already checked. Returns false when this notification
+ * was stored before, which is normal: providers repeat themselves.
+ */
 export async function storeCallback(db: Queryable, provider: string, callback: VerifiedCallback, rawBody: Uint8Array): Promise<boolean> {
   const result = await db.query(
     `INSERT INTO app.inbox (provider, event_id, kind, reference, raw_body, trace) VALUES ($1, $2, $3, $4, $5, $6)

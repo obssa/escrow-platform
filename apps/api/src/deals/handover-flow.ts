@@ -1,6 +1,7 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { decideHandover, err, type HoldingState, hoursAfter, ok, type Result } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
+import { transactFor } from "../platform/db.js";
 import { type Answer, idempotent } from "../platform/idempotency.js";
 import { publish } from "../platform/queue.js";
 import { type Actor, asParty, type DealRow, type DealView, recordEvent, scopeOf, TS, transactAs, view } from "./agreement-flow.js";
@@ -36,6 +37,23 @@ export type HandoverError =
 /** The keyed hash of a code, for one deal: the same code for another deal gives another hash. */
 function hashOf(ctx: ReleaseContext, dealId: string, code: string, key = ctx.secrets.handoverCode): string {
   return createHmac("sha256", key).update(`${dealId}:${code}`).digest("hex");
+}
+
+/**
+ * Codes still open (not used, not locked, on a deal still active) that were given out before `before`: while
+ * HANDOVER_CODE_SECRET_PREVIOUS is kept, start-up says how many, and the old key may go once none given out before the
+ * change is left (review of #200). Without it such a code reads as wrong; nothing moves money, the buyer asks again.
+ */
+export async function handoverCodesOpenBefore(ctx: Pick<ReleaseContext, "pool">, before: number): Promise<number> {
+  const found = await transactFor(ctx.pool, "*", async (tx) => {
+    const open = await tx.query(
+      `SELECT count(*)::int AS n FROM app.handover_codes c JOIN app.deals d ON d.id = c.deal_id
+        WHERE c.used_at IS NULL AND c.locked_at IS NULL AND d.state = 'ACTIVE' AND c.issued_at < ${TS(1)}`,
+      [before],
+    );
+    return ok((open.rows[0] as { n: number }).n);
+  });
+  return found.ok ? found.value : 0;
 }
 
 /**

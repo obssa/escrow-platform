@@ -6,6 +6,7 @@ import pg from "pg";
 import { pinsOnOtherKeys } from "../accounts/account-flow.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { BOOKS_CHECK_MS } from "../deals/books.js";
+import { handoverCodesOpenBefore } from "../deals/handover-flow.js";
 import { payoutsOnOtherKeys } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
@@ -309,6 +310,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     beforeRound: () => sandbox.pump(ctx),
     ...(auditPool === null ? {} : { auditChecker: auditPool }),
   });
+  const startedAt = Date.now();
   report.info("listening", { url, mode: config.mode });
   if (metricsServer !== null) report.info("metrics", { port: metricsServer.port });
   // Say how many PINs and staff links were made with another accounts key, while a previous key is kept or whenever
@@ -323,6 +325,14 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       if (n > 0 || config.accountsSecretPrevious !== null) report.info(name, { count: n });
     } catch (error) {
       report.error(name, error);
+    }
+  // While the previous handover key is kept, say how many open codes were given out before this start: once a start-up
+  // after the change reports 0, the previous key may go (review of #200).
+  if (config.handoverCodeSecretPrevious !== null)
+    try {
+      report.info("handover_codes_open_from_before", { count: await handoverCodesOpenBefore(ctx, startedAt) });
+    } catch (error) {
+      report.error("handover_codes_open_from_before", error);
     }
   // Say how many payouts not yet paid were first sent under another payout fingerprint key, while a previous key is
   // kept or whenever there are any: the previous key may be dropped only at zero, and without it they go to a person.

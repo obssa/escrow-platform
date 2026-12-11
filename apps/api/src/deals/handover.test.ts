@@ -4,7 +4,7 @@ import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createKit, failure, HOUR, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
-import { enterHandoverCode, HANDOVER_CODES, HANDOVER_TRIES, issueHandoverCode } from "./handover-flow.js";
+import { enterHandoverCode, HANDOVER_CODES, HANDOVER_TRIES, handoverCodesOpenBefore, issueHandoverCode } from "./handover-flow.js";
 
 /**
  * The handover code for in-person delivery (R2 step 5; docs/03, section 7).
@@ -76,10 +76,28 @@ describe("the handover code", () => {
     // With only the new key, the code is wrong, and counted as a try.
     expect(value(await enter(deal.id, seller, code as string, rotated(null))).response).toMatchObject({ accepted: false, triesLeft: HANDOVER_TRIES - 1 });
     expect(value(await enter(deal.id, seller, code as string, rotated(old))).response).toMatchObject({ accepted: true, deal: { state: "ACCEPTED" } });
+    // A wrong code is one try, not one per key; a locked code stays locked whichever key made it.
+    const other = await active(inPerson);
+    const otherCode = value(await issue(other.deal.id, other.buyer)).code as string;
+    expect(value(await enter(other.deal.id, other.seller, wrongFor(otherCode), rotated(old))).response).toMatchObject({ triesLeft: HANDOVER_TRIES - 1 });
+    for (let n = 1; n < HANDOVER_TRIES; n += 1) await enter(other.deal.id, other.seller, wrongFor(otherCode), rotated(old));
+    expect(failure(await enter(other.deal.id, other.seller, otherCode, rotated(old)))).toEqual({ code: "HANDOVER_LOCKED" });
     // A code given out after the change is made with the new key.
     const next = await active(inPerson);
     const fresh = value(await issueHandoverCode(rotated(old), { userId: next.buyer }, { idempotencyKey: key(), dealId: next.deal.id }));
     expect(value(await enter(next.deal.id, next.seller, fresh.code as string, rotated(null))).response).toMatchObject({ accepted: true });
+  });
+
+  it("counts the open codes given out before a time, for start-up to say when the old key may go (review of #200)", async () => {
+    clock.now += HOUR;
+    const before = await handoverCodesOpenBefore(context(), clock.now + 1);
+    const { deal, buyer, seller } = await active(inPerson);
+    const { code } = value(await issue(deal.id, buyer));
+    expect(await handoverCodesOpenBefore(context(), clock.now + 1)).toBe(before + 1);
+    // Given out at the time asked about or after: not counted.
+    expect(await handoverCodesOpenBefore(context(), clock.now)).toBe(before);
+    value(await enter(deal.id, seller, code as string));
+    expect(await handoverCodesOpenBefore(context(), clock.now + 1)).toBe(before);
   });
 
   it("where the rule set wants a checking time even after a correct code, the deal is delivered and the checking time starts", async () => {
