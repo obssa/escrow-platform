@@ -28,18 +28,21 @@ for attempt in $(seq 1 60); do
 done
 [ "$ready" = 1 ] || { echo "the database did not start"; exit 1; }
 
+# As anywhere but one person's own computer: not the local sandbox (S1), and the back office's secret set, which the
+# API needs when other computers can reach it.
+OFFICE_SECRET=$(node -e 'process.stdout.write(require("node:crypto").randomBytes(24).toString("hex"))')
 docker run -d --name smoke-api --network "$NET" -p 127.0.0.1:18080:8080 --env-file .env.example \
-  -e HOST=0.0.0.0 -e PORT=8080 \
+  -e HOST=0.0.0.0 -e PORT=8080 -e INSECURE_LOCAL_SANDBOX= -e STAFF_CLIENT_SECRET="$OFFICE_SECRET" \
   -e DATABASE_URL="postgres://escrow_api:local-app@db:5432/escrow" -e MIGRATION_DATABASE_URL="$DB" \
   -e AUDIT_DATABASE_URL="postgres://escrow_check:local-check@db:5432/escrow" escrow-api:ci >/dev/null
 wait_for http://127.0.0.1:18080/readyz
 
 docker run -d --name smoke-web --network "$NET" -p 127.0.0.1:13000:3000 --env-file .env.example \
-  -e HOST=0.0.0.0 -e PORT=3000 -e API_URL=http://smoke-api:8080 -e PUBLIC_URL=http://localhost:13000 escrow-web:ci >/dev/null
+  -e HOST=0.0.0.0 -e PORT=3000 -e INSECURE_LOCAL_SANDBOX= -e API_URL=http://smoke-api:8080 -e PUBLIC_URL=http://localhost:13000 escrow-web:ci >/dev/null
 wait_for http://localhost:13000/
 
 docker run -d --name smoke-backoffice --network "$NET" -p 127.0.0.1:13100:3000 --env-file .env.example \
-  -e HOST=0.0.0.0 -e PORT=3000 -e API_URL=http://smoke-api:8080 -e PUBLIC_URL=http://localhost:13100 escrow-backoffice:ci >/dev/null
+  -e HOST=0.0.0.0 -e PORT=3000 -e INSECURE_LOCAL_SANDBOX= -e STAFF_CLIENT_SECRET="$OFFICE_SECRET" -e API_URL=http://smoke-api:8080 -e PUBLIC_URL=http://localhost:13100 escrow-backoffice:ci >/dev/null
 wait_for http://localhost:13100/sign-in
 
 # Not as root, in any of them.

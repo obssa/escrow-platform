@@ -77,6 +77,8 @@ export default async function setup(): Promise<() => Promise<void>> {
     STAFF_CLIENT_SECRET: OFFICE_SECRET,
     MODE: "test",
     WORKER_INTERVAL_MS: "100",
+    // The tests name their people and staff by header, as the local sandbox lets them (security audit, S1).
+    INSECURE_LOCAL_SANDBOX: "1",
   });
   await waitFor(`${API_URL}/readyz`, api, "api");
 
@@ -88,6 +90,7 @@ export default async function setup(): Promise<() => Promise<void>> {
     API_CLIENT_SECRET: "w".repeat(32),
     SESSION_SECRET: "e".repeat(32),
     NODE_ENV: "production",
+    INSECURE_LOCAL_SANDBOX: "1",
   });
   await waitFor(WEB_URL, web, "web");
 
@@ -103,6 +106,7 @@ export default async function setup(): Promise<() => Promise<void>> {
       SESSION_SECRET: "s".repeat(32),
       STAFF_CLIENT_SECRET: OFFICE_SECRET,
       NODE_ENV: "production",
+      INSECURE_LOCAL_SANDBOX: "1",
     },
   );
   await waitFor(`${BACKOFFICE_URL}/sign-in`, backoffice, "backoffice");

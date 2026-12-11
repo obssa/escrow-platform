@@ -149,7 +149,15 @@ describe("the back office's settings", () => {
       secureCookies: false,
       staffClientSecret: null,
       trustForwardedFor: false,
+      insecureLocalSandbox: false,
     });
+    // Signs in by a chosen name only in the local sandbox, on this computer alone (S1).
+    expect(readConfig({ SESSION_SECRET: SECRET, INSECURE_LOCAL_SANDBOX: "1" }).insecureLocalSandbox).toBe(true);
+    expect(() => readConfig({ SESSION_SECRET: SECRET, INSECURE_LOCAL_SANDBOX: "1", PUBLIC_URL: "https://office.example.et" })).toThrow(
+      "PUBLIC_URL on this computer",
+    );
+    expect(() => readConfig({ SESSION_SECRET: SECRET, INSECURE_LOCAL_SANDBOX: "1", OFFICE_TRUST_FORWARDED_FOR: "1" })).toThrow("not behind a proxy");
+    expect(() => readConfig({ SESSION_SECRET: SECRET, INSECURE_LOCAL_SANDBOX: "1", NODE_ENV: "production", HOST: "0.0.0.0" })).toThrow("HOST=127.0.0.1");
     // Cookies are HTTPS-only when the back office itself is served over HTTPS, whatever address the API has.
     expect(readConfig({ SESSION_SECRET: SECRET, PUBLIC_URL: "https://office.example.et", API_URL: "http://api:8080" }).secureCookies).toBe(true);
     expect(readConfig({ SESSION_SECRET: SECRET, API_URL: "https://api.example.et" }).secureCookies).toBe(false);
@@ -209,6 +217,7 @@ describe("every form", () => {
 describe("signing in (test mode)", () => {
   beforeEach(() => {
     vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "1");
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -453,5 +462,27 @@ describe("the pages' security headers in the back office", () => {
     expect(securityHeaders("n0nce", false)["X-Frame-Options"]).toBe("DENY");
     expect(securityHeaders("n0nce", false)["Strict-Transport-Security"]).toBeUndefined();
     expect(securityHeaders("n0nce", true)["Strict-Transport-Security"]).toBe("max-age=31536000; includeSubDomains");
+  });
+});
+
+describe("a name signed in by the local sandbox, elsewhere", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "1");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("a name signed in by the local sandbox counts for nothing on a back office that is not one (S1)", async () => {
+    const { signInForTest } = await import("./session.server.js");
+    const cookie = ((await signInForTest(new Request("http://bo/sign-in"), staff, "/")).headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    vi.resetModules();
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "");
+    const elsewhere = await import("./session.server.js");
+    expect(await elsewhere.currentStaff(new Request("http://bo/", { headers: { cookie } }))).toBeNull();
+    vi.resetModules();
   });
 });

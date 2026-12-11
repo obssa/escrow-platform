@@ -8,7 +8,7 @@ docs/04, section 3, sets the rules: a phone number confirmed by an SMS code iden
 
 The API owns accounts, devices and sessions. The web app and the back office are its clients: each keeps the session token in its own signed, `HttpOnly` cookie and sends it to the API as `Authorization: Bearer`. No browser ever holds an API token in script.
 
-The test-mode authenticator (`X-Test-User`, `X-Test-Staff`) stays for automated tests and demos. It works only in test mode, as now, and the server refuses to start with it in live mode.
+The test-mode authenticator (`X-Test-User`, `X-Test-Staff`) stays for automated tests and demos. It works only in the local sandbox: test mode with `INSECURE_LOCAL_SANDBOX=1`, which the API, the web app and the back office each refuse unless they listen on this computer only and no proxy forwards to them (security audit, Dec 2026, S1). The routes that read a number's last sign-in code and make staff invitations, and the name sign-in cards in both apps, exist only there too. A test-mode service anyone else can reach has real sign-in only, and the API there refuses to start without `STAFF_CLIENT_SECRET`.
 
 ## 2. A person's account
 

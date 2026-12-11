@@ -208,6 +208,7 @@ describe("the web server's settings", () => {
       secureCookies: false,
       trustForwardedFor: false,
       apiClientSecret: null,
+      insecureLocalSandbox: false,
     });
     expect(readWebConfig({ SESSION_SECRET: SECRET, TRUST_FORWARDED_FOR: "1" }).trustForwardedFor).toBe(true);
     expect(readWebConfig({ SESSION_SECRET: SECRET, API_CLIENT_SECRET: "c".repeat(32) }).apiClientSecret).toBe("c".repeat(32));
@@ -226,11 +227,25 @@ describe("the web server's settings", () => {
     expect(() => readWebConfig({ SESSION_SECRET: SECRET, MODE: "live" })).toThrow("live mode");
     expect(() => readWebConfig({ SESSION_SECRET: SECRET, API_URL: "http://api/with/path" })).toThrow("API_URL");
   });
+
+  it("signs in by a chosen name only in the local sandbox, on this computer alone (S1)", () => {
+    const local = { SESSION_SECRET: SECRET, INSECURE_LOCAL_SANDBOX: "1" };
+    expect(readWebConfig(local).insecureLocalSandbox).toBe(true);
+    expect(readWebConfig({ ...local, INSECURE_LOCAL_SANDBOX: "" }).insecureLocalSandbox).toBe(false);
+    expect(readWebConfig({ ...local, PUBLIC_URL: "http://127.0.0.1:5173", NODE_ENV: "production", HOST: "127.0.0.1" }).insecureLocalSandbox).toBe(true);
+    expect(() => readWebConfig({ ...local, INSECURE_LOCAL_SANDBOX: "yes" })).toThrow("must be 1");
+    expect(() => readWebConfig({ ...local, PUBLIC_URL: "http://app.example.et" })).toThrow("PUBLIC_URL on this computer");
+    // Built and listening on every address, or behind a proxy: others could reach it.
+    expect(() => readWebConfig({ ...local, NODE_ENV: "production", HOST: "0.0.0.0" })).toThrow("HOST=127.0.0.1");
+    expect(() => readWebConfig({ ...local, NODE_ENV: "production" })).toThrow("HOST=127.0.0.1");
+    expect(() => readWebConfig({ ...local, TRUST_FORWARDED_FOR: "1" })).toThrow("not behind a proxy");
+  });
 });
 
 describe("signing in (test mode)", () => {
   beforeEach(() => {
     vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "1");
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -573,5 +588,27 @@ describe("the pages' security headers", () => {
     expect(plain["Content-Security-Policy"]).toContain("form-action 'self'");
     expect(plain["Strict-Transport-Security"]).toBeUndefined();
     expect(securityHeaders("abc123", true)["Strict-Transport-Security"]).toBe("max-age=31536000; includeSubDomains");
+  });
+});
+
+describe("a name signed in by the local sandbox, elsewhere", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("SESSION_SECRET", SECRET);
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "1");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("a name signed in by the local sandbox counts for nothing on an app that is not one (S1)", async () => {
+    const { signIn } = await import("./session.server.js");
+    const cookie = ((await signIn(new Request("http://web/sign-in"), "almaz", "/")).headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    vi.resetModules();
+    vi.stubEnv("INSECURE_LOCAL_SANDBOX", "");
+    const elsewhere = await import("./session.server.js");
+    expect(await elsewhere.currentCaller(new Request("http://web/", { headers: { cookie } }))).toBeNull();
+    vi.resetModules();
   });
 });

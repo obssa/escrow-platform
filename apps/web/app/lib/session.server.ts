@@ -79,8 +79,9 @@ export async function currentCaller(request: Request): Promise<Caller | null> {
   const token = session.get("token");
   if (typeof accountId === "string" && UUID.test(accountId) && typeof token === "string" && TOKEN.test(token))
     return { kind: "account", userId: accountId, token };
+  // A name signed in by the local sandbox counts only while this is the local sandbox (S1).
   const userId = session.get("userId");
-  return typeof userId === "string" && isValidName(userId) ? { kind: "test", userId } : null;
+  return webConfig().insecureLocalSandbox && typeof userId === "string" && isValidName(userId) ? { kind: "test", userId } : null;
 }
 
 /** How the signed-in person is shown: their test name, or their number as they can recognise it. */
@@ -121,7 +122,7 @@ export async function requireUser(request: Request): Promise<Caller> {
   throw redirect(`/sign-in?back=${encodeURIComponent(back)}`);
 }
 
-/** Test mode: signs in by a name. */
+/** The local sandbox only (INSECURE_LOCAL_SANDBOX): signs in by a name. */
 export async function signIn(request: Request, userId: string, to: string): Promise<Response> {
   const store = sessions();
   const session = await store.getSession(request.headers.get("cookie"));
