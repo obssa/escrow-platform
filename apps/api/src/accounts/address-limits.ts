@@ -52,6 +52,17 @@ export function countIn(
   return { allowed, used: recent.length, oldest: recent[0] ?? null };
 }
 
+/**
+ * The wider network an address belongs to, for counts a whole network shares (security audit, Dec 2026, S4): an IPv6
+ * address by its /48, a site's usual allocation, since one person can hold 65,536 /64s; an IPv4 address alone, since
+ * many people share one behind a carrier's NAT and a wider count would hold them all.
+ */
+export function networkKey(raw: string): string {
+  const key = addressKey(raw);
+  const v6 = /^([0-9a-f]{1,4}):([0-9a-f]{1,4}):([0-9a-f]{1,4}):[0-9a-f]{1,4}::\/64$/.exec(key);
+  return v6 === null ? key : `${v6[1]}:${v6[2]}:${v6[3]}::/48`;
+}
+
 /** True, and counted, while fewer than `limit` such requests came from this address in the last `windowMs`. */
 export function withinLimit(kind: string, address: string, limit: number, windowMs: number, now = Date.now()): boolean {
   return countIn(kind, address, limit, windowMs, now).allowed;
