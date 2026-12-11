@@ -2077,6 +2077,18 @@ export interface ServerOptions {
   readonly live?: LiveFeed;
   /** How many live streams one process and one person may hold, how long each lasts, and how often it says it is still there. */
   readonly liveLimits?: Partial<LiveLimits>;
+  /**
+   * The local sandbox (INSECURE_LOCAL_SANDBOX): every request must name this computer as its host. A proxy or tunnel in
+   * front names its own, public, host, and a web page that rebinds its name to this computer names its own name, so
+   * neither reaches the routes and headers that trust whoever calls (review of #195).
+   */
+  readonly localOnly?: boolean;
+}
+
+/** A Host header naming this computer: localhost, 127.x.x.x or [::1], with or without a port. */
+export function isLocalHost(host: string | undefined): boolean {
+  const name = /^(\[[^\]]*\]|[^:]*)(:\d{1,5})?$/.exec(host ?? "")?.[1]?.toLowerCase();
+  return name === "localhost" || name === "[::1]" || (name !== undefined && /^127(\.\d{1,3}){3}$/.test(name));
 }
 
 export interface LiveLimits {
@@ -2126,6 +2138,12 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     // A request the framework rejects before any route runs, such as a malformed address, gets the same kind of answer as any other.
     frameworkErrors: (_error, _request, reply) => refuse(reply, { code: "INVALID_REQUEST" }),
   });
+
+  if (options.localOnly === true)
+    app.addHook("onRequest", async (request, reply) => {
+      if (!isLocalHost(request.headers.host)) return refuse(reply, { code: "NOT_LOCAL" });
+      return undefined;
+    });
 
   // Bodies are kept as the exact bytes that arrived. Routes parse them; the webhook checks its signature on them.
   app.removeAllContentTypeParsers();

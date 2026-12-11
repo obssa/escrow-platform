@@ -35,6 +35,7 @@ const STATUS: Readonly<Record<string, readonly [status: number, title: string]>>
   MISCONFIGURED: [503, "This service is set up wrongly and cannot do this now. The operator has been told"],
   CALLBACK_REJECTED: [401, "The callback could not be verified"],
   FORBIDDEN: [403, "You are not allowed to do this"],
+  NOT_LOCAL: [403, "This local sandbox answers only requests made on its own computer"],
   BACK_OFFICE_ONLY: [403, "This answers only the back office"],
   SAME_PERSON: [403, "Someone other than the person who put this forward must approve it"],
   OWN_CHANGE: [403, "Nobody changes or decides their own access. Another administrator must"],

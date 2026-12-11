@@ -70,8 +70,9 @@ export function readLocalSandbox(env: Readonly<Record<string, string | undefined
   if (given !== "1") throw new Error("INSECURE_LOCAL_SANDBOX: must be 1, or unset");
   const loopback = (host: string): boolean => host === "localhost" || host === "[::1]" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
   if (!loopback(new URL(publicUrl).hostname)) throw new Error("INSECURE_LOCAL_SANDBOX: only with a PUBLIC_URL on this computer (localhost or 127.0.0.1)");
-  // The built server listens where HOST says; the development server is started on 127.0.0.1 by its script.
-  if (env["NODE_ENV"] === "production" && !loopback(env["HOST"] ?? "")) throw new Error("INSECURE_LOCAL_SANDBOX: only with HOST=127.0.0.1");
+  // The server listens where HOST says, on every address when it is unset; the development scripts read HOST=127.0.0.1
+  // from .env. Whatever NODE_ENV is (review of #195).
+  if (!loopback(env["HOST"] ?? "")) throw new Error("INSECURE_LOCAL_SANDBOX: only with HOST=127.0.0.1");
   if (behindProxy) throw new Error("INSECURE_LOCAL_SANDBOX: not behind a proxy, which would let others reach it");
   return true;
 }
@@ -90,6 +91,11 @@ let cached: BackofficeConfig | undefined;
 export function config(): BackofficeConfig {
   cached ??= readConfig(process.env);
   return cached;
+}
+
+/** For tests: the next read takes the settings from the environment again. */
+export function forgetConfig(): void {
+  cached = undefined;
 }
 
 // A built server reads its settings as it starts, so a wrong or missing value stops it at once, not at the first request.

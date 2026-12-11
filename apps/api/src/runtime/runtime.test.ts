@@ -67,6 +67,13 @@ describe("configuration", () => {
       }),
     ).toContainEqual(expect.stringMatching(/^INSECURE_LOCAL_SANDBOX: not with the Telegram bot/));
     expect(refused({ INSECURE_LOCAL_SANDBOX: "yes" })).toHaveLength(1);
+    // A hosted service has public passkey origins: never the sandbox, even when its API listens on this computer only.
+    expect(refused({ INSECURE_LOCAL_SANDBOX: "1", PASSKEY_ORIGIN: "https://app.example.et" })).toEqual([
+      expect.stringMatching(/^INSECURE_LOCAL_SANDBOX: only with a PASSKEY_ORIGIN on this computer/),
+    ]);
+    expect(refused({ INSECURE_LOCAL_SANDBOX: "1", STAFF_PASSKEY_ORIGIN: "https://office.example.et" })).toEqual([
+      expect.stringMatching(/^INSECURE_LOCAL_SANDBOX: only with a STAFF_PASSKEY_ORIGIN on this computer/),
+    ]);
     // Reachable from other computers: never without the back office's secret.
     expect(refused({ HOST: "0.0.0.0" })).toEqual([expect.stringMatching(/^STAFF_CLIENT_SECRET: needed when HOST/)]);
     expect(refused({ HOST: "0.0.0.0", ...office })).toEqual([]);

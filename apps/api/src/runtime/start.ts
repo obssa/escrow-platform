@@ -278,6 +278,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     // The headers that name the caller, and the routes that trust whoever calls, only in the local sandbox (S1).
     auth: config.insecureLocalSandbox === true ? either(testAuthenticator(), sessionAuthenticator(ctx)) : sessionAuthenticator(ctx),
     testRoutes: config.insecureLocalSandbox === true ? [...sandbox.routes, ...sandbox.insecureRoutes] : sandbox.routes,
+    ...(config.insecureLocalSandbox === true ? { localOnly: true } : {}),
     onError: (error) => report.error("request", error),
     trustProxy: config.trustProxy,
     ...(config.apiClientSecret === null ? {} : { webClientSecret: config.apiClientSecret }),

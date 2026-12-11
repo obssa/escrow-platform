@@ -268,7 +268,7 @@ How it behaves:
 - Every refusal is an RFC 9457 problem with a stable `code`. An unexpected failure tells the caller nothing and reports the error to the operator.
 - Someone who is not a party to a deal is told it does not exist.
 - Staff permissions are checked in the API from the role table in `04-security-and-standards.md`.
-- The HTTP layer does not know how people sign in. It asks an authenticator who is calling. The only one so far trusts a test header, and the server refuses to start with it in live mode.
+- The HTTP layer does not know how people sign in. It asks an authenticator who is calling: a session made by an SMS code, PIN or passkey (ADR 0005), an organisation's API key, or, in the local sandbox only (`INSECURE_LOCAL_SANDBOX`, on this computer alone), a test header. The server refuses the test header in live mode.
 
 **Running it.** `apps/api/src/runtime` starts the HTTP server and the background worker in one process (`pnpm sandbox`). Settings come from environment variables and are checked at start-up; a wrong value stops the process with a message. The worker does a round of every kind of background work, rests, and repeats; a failure in one kind is reported and does not stop the others. On a stop signal it finishes the round in progress and closes cleanly. Logs are one JSON line per event and carry the kind of error and where it happened, never its message.
 

@@ -253,6 +253,13 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
       clash.push("INSECURE_LOCAL_SANDBOX: only with HOST=127.0.0.1 (or ::1, localhost); it lets anyone who reaches the service act as anyone");
     if (value.TRUST_PROXY !== undefined) clash.push("INSECURE_LOCAL_SANDBOX: not behind a proxy (TRUST_PROXY): a proxy would let others reach it");
     if (telegram !== 0) clash.push("INSECURE_LOCAL_SANDBOX: not with the Telegram bot, which needs the service reachable from outside");
+    // A hosted service has public passkey origins; the sandbox's are this computer's (review of #195).
+    for (const [name, origin] of [
+      ["PASSKEY_ORIGIN", value.PASSKEY_ORIGIN],
+      ["STAFF_PASSKEY_ORIGIN", value.STAFF_PASSKEY_ORIGIN],
+    ] as const)
+      if (!isLoopback(new URL(origin).hostname.replace(/^\[|\]$/g, "")))
+        clash.push(`INSECURE_LOCAL_SANDBOX: only with a ${name} on this computer (localhost or 127.0.0.1)`);
   }
   // Reachable from other computers: the back office's own secret is required, so staff routes answer only the back office.
   if (!isLoopback(value.HOST) && value.STAFF_CLIENT_SECRET === undefined)
