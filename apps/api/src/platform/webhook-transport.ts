@@ -34,8 +34,9 @@ export function publicLookup(resolve: Resolve = dnsLookup as unknown as Resolve)
   return (hostname, options, callback) => {
     resolve(hostname, { all: true }, (error, addresses) => {
       const reply = callback as unknown as (error: Error | null, address: string | LookupAddress[], family?: number) => void;
-      if (error !== null) return reply(error, "", 0);
-      if (addresses.length === 0 || !addresses.every((found) => isPublicAddress(found.address))) return reply(new Error("NOT_PUBLIC"), "", 0);
+      // A name that does not resolve is refused as a private one is: what an attempt records must not tell an internal
+      // name that exists from one that does not (review of #201).
+      if (error !== null || addresses.length === 0 || !addresses.every((found) => isPublicAddress(found.address))) return reply(new Error("NOT_PUBLIC"), "", 0);
       if ((options as { all?: boolean }).all === true) return reply(null, addresses);
       const first = addresses[0] as LookupAddress;
       return reply(null, first.address, first.family);

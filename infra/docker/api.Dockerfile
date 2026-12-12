@@ -16,7 +16,8 @@ COPY . .
 # Only what the API needs at run time, exactly as the lockfile says.
 RUN pnpm install --frozen-lockfile --prod --filter "@escrow/api..."
 # Tests and their helpers are not shipped: nothing at run time imports them (security audit, Dec 2026, S6).
-RUN find apps/api packages -path '*/node_modules' -prune -o -type f \( -name '*.test.ts' -o -name 'vitest*.ts' \) -print -delete \
+# (-exec, not -delete: GNU find refuses -delete with -prune.)
+RUN find apps/api packages -path '*/node_modules' -prune -o -type f \( -name '*.test.ts' -o -name 'vitest*.ts' -o -name 'test-helpers.ts' \) -exec rm -f {} + \
  && rm -rf apps/api/test packages/*/test
 
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530

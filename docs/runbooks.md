@@ -39,7 +39,7 @@ More than 500 sign-in codes were asked for in the last hour, the ceiling in `app
 
 ## Proxy not named
 
-Requests reach the API from a private address with `X-Forwarded-For`, and `TRUST_PROXY` is empty: a load balancer or reverse proxy was put in front without being named. Every request then counts against the proxy's own address, so one busy proxy makes everyone wait on the same limits (sign-in codes, link reads). Name the proxy's addresses in `TRUST_PROXY` (ADR 0005) and restart. If nothing should be in front, find what sends the header from inside the network.
+Requests reach the API from a private address with `X-Forwarded-For`, and `TRUST_PROXY` is empty: a load balancer or reverse proxy was put in front without being named. Every request then counts against the proxy's own address, so one busy proxy makes everyone wait on the same limits (sign-in codes, link reads). Name the proxy's addresses in `TRUST_PROXY` (ADR 0005) and restart, but only if that proxy sets or appends `X-Forwarded-For` itself (an HTTP reverse proxy or application load balancer). A balancer that only passes connections on (TCP mode, a network load balancer, kube-proxy) forwards whatever header the caller wrote: naming it would let anyone choose the address they are counted under and escape the limits by address. For one of those, keep the caller's own source address instead (proxy protocol off, client address preserved), and leave it out of `TRUST_PROXY`. If nothing should be in front, find what sends the header from inside the network.
 
 ## Notify queue filling
 

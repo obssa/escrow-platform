@@ -1860,18 +1860,27 @@ describe("audit S4: sign-in codes counted by the wider network that asked", () =
 
 describe("audit S6: a proxy in front that TRUST_PROXY does not name", () => {
   it("counts requests from a private address that carry X-Forwarded-For, and nothing from the internet or once named", async () => {
-    const ask = (server: FastifyInstance, remoteAddress: string, forwarded = true) =>
-      server.inject({ method: "GET", url: "/healthz", remoteAddress, headers: forwarded ? { "x-forwarded-for": "203.0.113.40" } : {} });
+    const ask = (server: FastifyInstance, remoteAddress: string, forwarded: string | null = "203.0.113.40") =>
+      server.inject({ method: "GET", url: "/healthz", remoteAddress, headers: forwarded === null ? {} : { "x-forwarded-for": forwarded } });
     const metrics = new Metrics();
     const unnamed = buildServer({ ctx: context(), auth: testAuthenticator(), metrics });
     await ask(unnamed, "10.0.0.5");
     await ask(unnamed, "10.0.0.5");
-    await ask(unnamed, "10.0.0.5", false);
+    await ask(unnamed, "10.0.0.5", null);
+    // An empty header says nothing.
+    await ask(unnamed, "10.0.0.5", "");
+    // Private addresses however written: IPv4 inside IPv6, and IPv6's own private range.
+    await ask(unnamed, "::ffff:10.0.0.5");
+    await ask(unnamed, "fd00::1");
     // From the internet (documentation ranges count as reserved) the header is only someone's claim: not a sign of a proxy.
     await ask(unnamed, "1.1.1.1");
-    expect(metrics.render()).toMatch(new RegExp(`^${FORWARDED_IGNORED} 2$`, "m"));
+    expect(metrics.render()).toMatch(new RegExp(`^${FORWARDED_IGNORED} 4$`, "m"));
+    // Named: believed, not counted. A second proxy left out of TRUST_PROXY is still counted (review of #201).
     const named = new Metrics();
-    await ask(buildServer({ ctx: context(), auth: testAuthenticator(), metrics: named, trustProxy: ["10.0.0.5"] }), "10.0.0.5");
-    expect(named.render()).not.toContain(FORWARDED_IGNORED);
+    const partly = buildServer({ ctx: context(), auth: testAuthenticator(), metrics: named, trustProxy: ["10.0.0.5"] });
+    await ask(partly, "10.0.0.5");
+    expect(named.render()).not.toMatch(new RegExp(`^${FORWARDED_IGNORED} [1-9]`, "m"));
+    await ask(partly, "10.0.0.6");
+    expect(named.render()).toMatch(new RegExp(`^${FORWARDED_IGNORED} 1$`, "m"));
   });
 });

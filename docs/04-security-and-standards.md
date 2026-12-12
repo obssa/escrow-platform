@@ -139,7 +139,8 @@ Technical measures: TLS 1.3 everywhere (database connections included: live mode
   (`NOT_PUBLIC`), so registering addresses cannot be used to learn which internal names exist (audit S6).
 - A proxy put in front of the API without being named in `TRUST_PROXY` is counted
   (`escrow_forwarded_for_ignored_total`, alert ProxyNotNamed in `docs/runbooks.md`): otherwise every caller would
-  share the proxy's own address and its limits (audit S6).
+  share the proxy's own address and its limits (audit S6). Only a proxy that sets or appends the header itself is named;
+  behind a balancer that only passes connections on, the caller's own source address is kept instead.
 - Payment pages are the provider's hosted pages; card data never touches our systems, which keeps us outside PCI DSS scope. **[Verify]** PCI DSS current version and scope rules.
 - Dependency and container scanning in CI; patch deadlines: critical 48 hours, high 7 days, others 30 days.
 

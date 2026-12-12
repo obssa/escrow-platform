@@ -2236,13 +2236,14 @@ export function buildServer(options: ServerOptions): FastifyInstance {
     });
 
   // A proxy in front that TRUST_PROXY does not name: every request then seems to come from the proxy, so everyone
-  // shares its address's limits. Counted when a request from a private address carries X-Forwarded-For (security
-  // audit, Dec 2026, S6); from a public address the header is only someone's claim, and ignored as it should be.
-  if (metrics !== undefined && (options.trustProxy === undefined || options.trustProxy.length === 0))
+  // shares its address's limits. Counted when a request from a private address carries X-Forwarded-For and the header
+  // was not believed (security audit, Dec 2026, S6), also when TRUST_PROXY names another proxy but not this one (review
+  // of #201). From a public address the header is only someone's claim, and ignored as it should be.
+  if (metrics !== undefined)
     app.addHook("onRequest", async (request) => {
-      if (request.headers["x-forwarded-for"] === undefined) return;
+      if ((request.headers["x-forwarded-for"] ?? "").toString().trim() === "") return;
       const from = plainAddress(request.socket.remoteAddress ?? "");
-      if (from !== null && !isPublicAddress(from))
+      if (from !== null && !isPublicAddress(from) && plainAddress(request.ip) === from)
         metrics.count(FORWARDED_IGNORED, "Requests from a private address carrying X-Forwarded-For while TRUST_PROXY is empty: a proxy not named.");
     });
 

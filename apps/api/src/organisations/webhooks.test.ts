@@ -88,7 +88,7 @@ describe("a webhook endpoint", () => {
       ["https://hooks.example.com:8443/x", "NOT_ALLOWED"],
       ["https://inside.example.com/x", "NOT_PUBLIC"],
       ["https://metadata.example.com/x", "NOT_PUBLIC"],
-      ["https://nowhere.example.com/x", "NOT_FOUND"],
+      ["https://nowhere.example.com/x", "NOT_PUBLIC"],
     ] as const)
       expect(failure(await add(url)), url).toEqual({ code: "WEBHOOK_ADDRESS_REFUSED", reason });
     for (const events of [[], ["deal.anything"], ["Deal.Funded"]])
