@@ -273,8 +273,8 @@ export type RefundSent =
   | "unknown";
 
 /**
- * Hands one refund to the provider. Safe to run any number of times: a refund already handed over is
- * sent again under the same reference, which the provider treats as the same refund.
+ * Hands one refund to the provider. Safe to run any number of times: a refund already handed over is sent again under
+ * the same reference only after an answer came, or once the provider says it never heard of it (security audit M2).
  */
 export async function sendRefund(ctx: FundingContext, refundId: string): Promise<RefundSent> {
   const refund = await readRefund(ctx.pool, ctx, refundId);
