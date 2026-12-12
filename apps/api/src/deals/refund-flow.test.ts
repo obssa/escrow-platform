@@ -326,7 +326,8 @@ describe("finding out what happened to a refund", () => {
     const { paymentId, refundId } = await unmatched();
     const unsure = context({
       provider: providerLike({
-        createRefund: () => Promise.resolve(err({ code: "REJECTED", reason: "x" })),
+        // Not an outright refusal: a reused reference says the provider may have something (security audit M3).
+        createRefund: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })),
         verifyRefund: () => Promise.resolve(err({ code: "UNAVAILABLE" })),
       }),
     });
@@ -431,7 +432,8 @@ describe("reviews of #22 and #24: one worker at a time sends a refund, a slow on
     let overtaken: string | null = null;
     const slow = context({
       provider: providerLike({
-        createRefund: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })),
+        // Not an outright refusal: a reused reference says the provider may have something (security audit M3).
+        createRefund: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })),
         verifyRefund: async (reference) => {
           const stale = await sim.verifyRefund(reference);
           await claimRunsOut(refundId);

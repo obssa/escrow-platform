@@ -296,7 +296,8 @@ describe("paying the seller", () => {
     const { holdingId, payoutId } = await released();
     const unsure = context({
       provider: provider({
-        createTransfer: () => Promise.resolve(err({ code: "REJECTED", reason: "x" })),
+        // Not an outright refusal: a reused reference says the provider may have something (security audit M3).
+        createTransfer: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })),
         verifyTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" })),
       }),
     });

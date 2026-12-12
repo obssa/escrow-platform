@@ -47,7 +47,10 @@ import {
   ownerOfGivenUp,
   providerHadIt,
   providerHasIt,
+  providerRefusedIt,
   recordAttempt,
+  refusedOutright,
+  statedRefusal,
   unknownTooLong,
   watchedAttempts,
 } from "./attempts.js";
@@ -474,7 +477,7 @@ async function needsAttention(tx: Queryable, mode: ReleaseContext["mode"], payou
  * booked whoever is sending, because sending again under the same reference returns that same failure.
  * Either way it is booked only if the payout is still on the attempt the answer was about (`payout.reference`).
  */
-async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, sender: string | null, onlyIfQuiet = false): Promise<boolean> {
+async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, sender: string | null, onlyIfQuiet = false, refused = false): Promise<boolean> {
   return unwrap(
     await transact(ctx.pool, async (tx): Promise<Result<boolean, never>> => {
       const current = await lockPayout(tx, ctx, payout);
@@ -487,6 +490,8 @@ async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, 
       await movePayout(tx, ctx, current, "system", "", "fail", "give_up");
       // Given up and watched: if the provider later says it was made after all, the payout is held.
       await giveUpAttempt(tx, "payout", current.reference, ctx.now());
+      // Refused outright: a person may send it again without the provider having to say it never made it.
+      if (refused) await providerRefusedIt(tx, current.reference, ctx.now());
       unwrap(
         await post(
           tx,
@@ -603,12 +608,14 @@ export async function requeuePayout(
   const sentBefore = payout.state === "NEEDS_ATTENTION" && payout.attempt > 0 && !payout.unanswered_recent;
   // A provider that held this attempt cannot truly never have heard of it (review of #123).
   const old = sentBefore
-    ? await oldReferenceIsDead(
-        ctx.provider,
-        "transfer",
-        { reference: payout.reference, amount: birrAmount(payout.amount) },
-        await providerHadIt(ctx.pool, payout.reference),
-      )
+    ? (await refusedOutright(ctx.pool, payout.reference))
+      ? "dead"
+      : await oldReferenceIsDead(
+          ctx.provider,
+          "transfer",
+          { reference: payout.reference, amount: birrAmount(payout.amount) },
+          await providerHadIt(ctx.pool, payout.reference),
+        )
     : null;
 
   const id = { scope: `staff:${operatorId} payouts.requeue`, key: input.idempotencyKey, request: { payoutId: payout.id, reason: input.reason } };
@@ -935,6 +942,12 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
   }
   await requestAnswered(ctx.pool, "payouts", payout.id, sender, started);
   if (!transfer.ok) {
+    // Refused outright, and every earlier request under this reference was answered and never held: nothing was made,
+    // so the money is owed to the seller again now. Chapa never says it has no record of a transfer, so asking would
+    // only ever give "unknown" (security audit M3).
+    if (statedRefusal(transfer.error) && started.unansweredBefore === null && !(await providerHadIt(ctx.pool, payout.reference))) {
+      return (await failPayout(ctx, payout, `PROVIDER_${transfer.error.code}`, sender, false, true)) ? "refused" : "nothing_to_do";
+    }
     // A refusal can mean the provider already has a transfer under this reference (an earlier send whose
     // answer was lost). Only when the provider confirms it has none is the money owed to the seller again.
     const known = await bounded(confirmTransfer(ctx.provider, "transfer", expected), PROVIDER_CALL_MS, { outcome: "retry", error: NO_ANSWER.error });

@@ -27,8 +27,11 @@ import {
   ownerOfGivenUp,
   providerHadIt,
   providerHasIt,
+  providerRefusedIt,
   recordAttempt,
+  refusedOutright,
   rememberProviderReference,
+  statedRefusal,
   unknownTooLong,
   watchedAttempts,
 } from "./attempts.js";
@@ -221,7 +224,7 @@ async function flagRefund(ctx: FundingContext, refund: RefundRow, code: string):
  * that worker's send counts and nothing is booked here. A failure the provider reports (`sender` null) is
  * booked whoever is sending, because sending again under the same reference returns that same failure.
  */
-async function failRefund(ctx: FundingContext, refund: RefundRow, code: string, sender: string | null): Promise<boolean> {
+async function failRefund(ctx: FundingContext, refund: RefundRow, code: string, sender: string | null, refused = false): Promise<boolean> {
   return unwrap(
     await transact(ctx.pool, async (tx): Promise<Result<boolean, never>> => {
       const current = await lockRefund(tx, ctx, refund);
@@ -232,6 +235,8 @@ async function failRefund(ctx: FundingContext, refund: RefundRow, code: string, 
       await moveRefund(tx, ctx, current, "fail", "give_up");
       // Given up and watched: if the provider later says it was made after all, the refund is held.
       await giveUpAttempt(tx, "refund", current.reference, ctx.now());
+      // Refused outright: a person may send it again without the provider having to say it never made it.
+      if (refused) await providerRefusedIt(tx, current.reference, ctx.now());
       unwrap(
         await post(tx, unwrap(returnFailed({ paymentId: current.payment_id, refundId: current.id, attempt: current.attempt, amount: amountOf(current) }))),
       );
@@ -323,6 +328,12 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
   }
   await requestAnswered(ctx.pool, "refunds", refund.id, sender, started);
   if (!made.ok) {
+    // Refused outright, and every earlier request under this reference was answered and never held: nothing was made,
+    // so the money is owed back to the buyer again now. Chapa never says it has no record of a refund, so asking would
+    // only ever give "unknown" (security audit M3).
+    if (statedRefusal(made.error) && started.unansweredBefore === null && !(await providerHadIt(ctx.pool, refund.reference))) {
+      return (await failRefund(ctx, refund, `PROVIDER_${made.error.code}`, sender, true)) ? "refused" : "nothing_to_do";
+    }
     // A refusal can mean the provider already has a refund under this reference (an earlier send whose
     // answer was lost). Only when the provider confirms it has none is the money owed back again.
     const known = await bounded(confirmTransfer(ctx.provider, "refund", expected), PROVIDER_CALL_MS, { outcome: "retry", error: NO_ANSWER.error });
@@ -431,12 +442,14 @@ export async function requeueRefund(
   // answered from its stored response below, whatever the provider says now.
   const old =
     refund.state === "NEEDS_ATTENTION" && refund.attempt > 0 && !refund.unanswered_recent
-      ? await oldReferenceIsDead(
-          ctx.provider,
-          "refund",
-          { reference: refund.reference, amount: amountOf(refund) },
-          await providerHadIt(ctx.pool, refund.reference),
-        )
+      ? (await refusedOutright(ctx.pool, refund.reference))
+        ? "dead"
+        : await oldReferenceIsDead(
+            ctx.provider,
+            "refund",
+            { reference: refund.reference, amount: amountOf(refund) },
+            await providerHadIt(ctx.pool, refund.reference),
+          )
       : null;
 
   const id = { scope: `staff:${operatorId} refunds.requeue`, key: input.idempotencyKey, request: { refundId: refund.id, reason: input.reason } };

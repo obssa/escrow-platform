@@ -421,7 +421,8 @@ describe("reviews of #22 and #24: one worker at a time sends a payout, and a slo
     let overtaken: string | null = null;
     const slow = context({
       provider: providerLike({
-        createTransfer: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })),
+        // Not an outright refusal: a reused reference says the provider may have something (security audit M3).
+        createTransfer: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })),
         verifyTransfer: async (reference) => {
           // The provider has nothing under this reference yet...
           const stale = await sim.verifyTransfer(reference);
@@ -435,6 +436,29 @@ describe("reviews of #22 and #24: one worker at a time sends a payout, and a slo
     expect(await sendPayout(slow, payoutId)).toBe("nothing_to_do");
     expect(overtaken).toBe("submitted");
     // Before the fix the payout was booked as failed and owed to the seller again, though the transfer went out.
+    expect(await one("SELECT state, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED", attention: null });
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("an outright refusal of a slow send, overtaken by another worker's send, books nothing (security audit M3)", async () => {
+    const { holdingId, payoutId } = await released();
+    let overtaken: string | null = null;
+    const slow = context({
+      provider: providerLike({
+        createTransfer: async () => {
+          // While this request is at the provider, its claim runs out and another worker sends the payout...
+          await claimRunsOut(payoutId);
+          overtaken = await sendPayout(context(), payoutId);
+          // ...and this one is refused outright, as the other's is accepted.
+          return err({ code: "INSUFFICIENT_BALANCE" });
+        },
+      }),
+    });
+    expect(await sendPayout(slow, payoutId)).not.toBe("refused");
+    expect(overtaken).toBe("submitted");
     expect(await one("SELECT state, attention FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED", attention: null });
     expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
     sim.processOutgoing();
@@ -561,7 +585,8 @@ describe("review of #26: a refusal is never booked too early, and never left sta
     const { payoutId } = await released();
     const unsure = context({
       provider: providerLike({
-        createTransfer: () => Promise.resolve(err({ code: "REJECTED", reason: "account closed" })),
+        // Not an outright refusal: a reused reference says the provider may have something (security audit M3).
+        createTransfer: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })),
         verifyTransfer: () => Promise.resolve(err({ code: "UNAVAILABLE" })),
       }),
     });
