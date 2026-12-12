@@ -44,13 +44,17 @@ import {
   bookAttemptAsMade,
   endWatch,
   giveUpAttempt,
+  knownNotMade,
+  type NotMadeError,
+  notMadeProblem,
   ownerOfGivenUp,
   providerHadIt,
   providerHasIt,
   providerRefusedIt,
   recordAttempt,
-  refusedOutright,
+  ruledNotMade,
   statedRefusal,
+  type UnknownAttempt,
   unknownTooLong,
   watchedAttempts,
 } from "./attempts.js";
@@ -504,6 +508,47 @@ async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, 
   );
 }
 
+/** A payout whose outcome has stayed unknown, as it is now, for a person to put forward as never made (security audit M2-M3). */
+export async function payoutForRuling(ctx: ReleaseContext, payoutId: string): Promise<Result<UnknownAttempt, NotMadeError>> {
+  const payout = await readPayout(ctx.pool, ctx, payoutId);
+  if (payout === null) return err({ code: "NOT_FOUND" });
+  const problem = await notMadeProblem(ctx.pool, payout, ctx.now());
+  if (problem !== null) return err({ code: problem });
+  return ok({
+    kind: "payout",
+    ownerId: payout.id,
+    reference: payout.reference,
+    attempt: payout.attempt,
+    requests: payout.requests,
+    amount: birrAmount(payout.amount),
+  });
+}
+
+/**
+ * Books a payout as never made, once two people have ruled so, inside the transaction that records their ruling. Only
+ * while it is still the attempt they ruled on, unchanged, and may still be ruled on: the money is owed to the seller
+ * again, the reference is given up and watched (a later "made" holds the payout), and a person requeues it.
+ */
+export async function bookPayoutNotMade(tx: Queryable, ctx: ReleaseContext, ruled: UnknownAttempt): Promise<Result<null, NotMadeError>> {
+  const payout = await readPayout(tx, ctx, ruled.ownerId);
+  if (payout === null) return err({ code: "NOT_FOUND" });
+  const current = await lockPayout(tx, ctx, payout);
+  if (current.reference !== ruled.reference || current.attempt !== ruled.attempt || current.requests !== ruled.requests) {
+    return err({ code: "CHANGED_MEANWHILE" });
+  }
+  const problem = await notMadeProblem(tx, current, ctx.now());
+  if (problem !== null) return err({ code: problem });
+  await releaseSend(tx, "payouts", current.id, current.sender);
+  await movePayout(tx, ctx, current, "system", "", "fail", "give_up");
+  await giveUpAttempt(tx, "payout", current.reference, ctx.now());
+  await ruledNotMade(tx, current.reference, ctx.now());
+  unwrap(
+    await post(tx, unwrap(payoutFailed({ holdingId: current.holding_id, payoutId: current.id, attempt: current.attempt, amount: birrAmount(current.amount) }))),
+  );
+  await needsAttention(tx, ctx.mode, current, "RULED_NOT_MADE");
+  return ok(null);
+}
+
 /**
  * A payout that cannot be sent as it is waits for a person. One never sent is parked for them to requeue. One that
  * was sent before stays sent (an earlier request may still be made), a person is told, and sending is tried again.
@@ -608,7 +653,7 @@ export async function requeuePayout(
   const sentBefore = payout.state === "NEEDS_ATTENTION" && payout.attempt > 0 && !payout.unanswered_recent;
   // A provider that held this attempt cannot truly never have heard of it (review of #123).
   const old = sentBefore
-    ? (await refusedOutright(ctx.pool, payout.reference))
+    ? (await knownNotMade(ctx.pool, payout.reference))
       ? "dead"
       : await oldReferenceIsDead(
           ctx.provider,
@@ -1122,7 +1167,7 @@ export async function resolvePayoutHoldAsMade(
   const laterSent = payout.reference !== payout.hold_reference && (payout.state === "SUBMITTED" || payout.attempt > 1);
   // One refused outright needs no answer from the provider, which Chapa never gives (security audit M3).
   const later =
-    !laterSent || (await refusedOutright(ctx.pool, payout.reference))
+    !laterSent || (await knownNotMade(ctx.pool, payout.reference))
       ? "dead"
       : await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }, await providerHadIt(ctx.pool, payout.reference));
 

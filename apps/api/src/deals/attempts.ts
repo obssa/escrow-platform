@@ -45,13 +45,64 @@ export async function providerRefusedIt(db: Pick<Queryable, "query">, reference:
   ]);
 }
 
-/** Whether nothing can have been made under this reference: refused outright, and never held or booked as made. */
-export async function refusedOutright(db: Pick<Queryable, "query">, reference: string): Promise<boolean> {
+/**
+ * Whether nothing can have been made under this reference: refused outright, or ruled not made by two people, and never
+ * held or booked as made. Then a requeue or a hold's resolution needs no answer about it from the provider.
+ */
+export async function knownNotMade(db: Pick<Queryable, "query">, reference: string): Promise<boolean> {
   const found = await db.query(
-    `SELECT 1 FROM app.transfer_attempts WHERE reference::text = $1 AND refused_at IS NOT NULL AND provider_has_it_at IS NULL AND booked_as_made_at IS NULL`,
+    `SELECT 1 FROM app.transfer_attempts WHERE reference::text = $1 AND (refused_at IS NOT NULL OR ruled_not_made_at IS NOT NULL)
+        AND provider_has_it_at IS NULL AND booked_as_made_at IS NULL`,
     [reference],
   );
   return found.rows.length === 1;
+}
+
+/** Records that two people ruled nothing was made under this reference (security audit M2-M3). Set once. */
+export async function ruledNotMade(db: Pick<Queryable, "query">, reference: string, now: number): Promise<void> {
+  await db.query(`UPDATE app.transfer_attempts SET ruled_not_made_at = ${TS(2)} WHERE reference = $1 AND ruled_not_made_at IS NULL`, [reference, now]);
+}
+
+/** Why a payout or refund cannot be ruled never made now; null when it can. */
+export type NotMadeProblem =
+  /** Only one still sent, with its outcome unknown, can be. */
+  | "NOT_UNKNOWN"
+  | "HELD"
+  /** A request may still be on its way, or a worker is sending it. */
+  | "REQUEST_MAY_STILL_ARRIVE"
+  /** The provider once said it holds it: only its reported failure says it was not made. */
+  | "PROVIDER_HAD_IT"
+  /** Its outcome has been unknown for less than a day: the provider may still answer. */
+  | "TOO_EARLY";
+
+/** A payout's or refund's attempt as it was when a person put forward that it was never made. */
+export interface UnknownAttempt {
+  readonly kind: AttemptKind;
+  readonly ownerId: string;
+  readonly reference: string;
+  readonly attempt: number;
+  readonly requests: number;
+  readonly amount: Money;
+}
+
+export type NotMadeError =
+  | { readonly code: "NOT_FOUND" }
+  | { readonly code: NotMadeProblem }
+  /** Sent again, requeued or settled since it was put forward: look again. */
+  | { readonly code: "CHANGED_MEANWHILE" };
+
+/** Whether a payout or refund, as read or as locked, may be ruled never made. */
+export async function notMadeProblem(
+  db: Pick<Queryable, "query">,
+  row: { readonly state: string; readonly hold: string | null; readonly sender_live: boolean; readonly unanswered_recent: boolean; readonly reference: string },
+  now: number,
+): Promise<NotMadeProblem | null> {
+  if (row.state !== "SUBMITTED") return "NOT_UNKNOWN";
+  if (row.hold !== null) return "HELD";
+  if (row.sender_live || row.unanswered_recent) return "REQUEST_MAY_STILL_ARRIVE";
+  if (await providerHadIt(db, row.reference)) return "PROVIDER_HAD_IT";
+  if (!(await unknownTooLong(db, row.reference, now))) return "TOO_EARLY";
+  return null;
 }
 
 /** How long a payout's or refund's outcome may stay unknown before a person is told. */
