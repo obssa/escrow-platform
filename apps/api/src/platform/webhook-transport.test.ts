@@ -117,7 +117,7 @@ describe("sending one webhook", () => {
       ["93.184.215.14", 4],
       "NOT_PUBLIC",
       "NOT_PUBLIC",
-      "ENOTFOUND",
+      "NOT_PUBLIC",
     ]);
   });
 });
