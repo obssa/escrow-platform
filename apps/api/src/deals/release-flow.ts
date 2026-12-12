@@ -911,11 +911,19 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
           unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
         }
         // From here until the provider answers, the outcome of this request is unknown.
-        await recordAttempt(tx, "payout", current.id, current.reference, current.state === "SUBMITTED" ? current.attempt : current.attempt + 1, ctx.now(), {
-          hash: destinationFingerprint(ctx.secrets.payoutFingerprint, current.reference, destination),
-          key: keyFingerprint(ctx.secrets.payoutFingerprint, "payout"),
-        });
-        return ok(await requestStarts(tx, "payouts", current.id));
+        const first = await recordAttempt(
+          tx,
+          "payout",
+          current.id,
+          current.reference,
+          current.state === "SUBMITTED" ? current.attempt : current.attempt + 1,
+          ctx.now(),
+          {
+            hash: destinationFingerprint(ctx.secrets.payoutFingerprint, current.reference, destination),
+            key: keyFingerprint(ctx.secrets.payoutFingerprint, "payout"),
+          },
+        );
+        return ok(await requestStarts(tx, "payouts", current.id, first));
       },
     ),
   );
@@ -940,12 +948,16 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
     await tellIfSilent(ctx, payout);
     return "retry";
   }
+  // Accepted: that the provider holds it is recorded before the request counts as answered, so no later step can see an
+  // answered request without it (review of #205).
+  if (transfer.ok) await providerHasIt(ctx.pool, payout.reference, ctx.now());
   await requestAnswered(ctx.pool, "payouts", payout.id, sender, started);
   if (!transfer.ok) {
-    // Refused outright, and every earlier request under this reference was answered and never held: nothing was made,
-    // so the money is owed to the seller again now. Chapa never says it has no record of a transfer, so asking would
-    // only ever give "unknown" (security audit M3).
-    if (statedRefusal(transfer.error) && started.unansweredBefore === null && !(await providerHadIt(ctx.pool, payout.reference))) {
+    // Refused outright, and the first request ever sent under this reference: nothing was made under it, so the money is
+    // owed to the seller again now. Chapa never says it has no record of a transfer, so asking would only ever give
+    // "unknown" (security audit M3). A later request's refusal may be about an earlier one, made or still to be made,
+    // whatever was recorded of it: that one is asked about, as before (review of #205).
+    if (statedRefusal(transfer.error) && started.first) {
       return (await failPayout(ctx, payout, `PROVIDER_${transfer.error.code}`, sender, false, true)) ? "refused" : "nothing_to_do";
     }
     // A refusal can mean the provider already has a transfer under this reference (an earlier send whose
@@ -970,7 +982,6 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
     // Nothing is booked when another worker has taken the payout over since: its send counts.
     return (await failPayout(ctx, payout, `PROVIDER_${transfer.error.code}`, sender)) ? "refused" : "nothing_to_do";
   }
-  await providerHasIt(ctx.pool, payout.reference, ctx.now());
   // The provider's own id for the transfer. Kept whichever worker learns it first.
   await ctx.pool.query("UPDATE app.payouts SET provider_reference = $2 WHERE id = $1 AND provider_reference IS NULL", [
     payout.id,
@@ -1109,9 +1120,11 @@ export async function resolvePayoutHoldAsMade(
   const made = payout.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "payout", { reference: payout.hold_reference, amount });
   // The later attempt, if one was ever sent, must be one the provider will never make.
   const laterSent = payout.reference !== payout.hold_reference && (payout.state === "SUBMITTED" || payout.attempt > 1);
-  const later = laterSent
-    ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }, await providerHadIt(ctx.pool, payout.reference))
-    : "dead";
+  // One refused outright needs no answer from the provider, which Chapa never gives (security audit M3).
+  const later =
+    !laterSent || (await refusedOutright(ctx.pool, payout.reference))
+      ? "dead"
+      : await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }, await providerHadIt(ctx.pool, payout.reference));
 
   const id = { scope: `staff:${operatorId} payouts.resolve_hold`, key: input.idempotencyKey, request: { payoutId: payout.id } };
   return transact(ctx.pool, (tx) =>

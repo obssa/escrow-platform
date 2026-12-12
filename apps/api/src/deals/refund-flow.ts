@@ -301,8 +301,15 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
         unwrap(await post(tx, unwrap(returnSubmitted({ paymentId: current.payment_id, refundId: current.id, attempt, amount: amountOf(current) }))));
       }
       // From here until the provider answers, the outcome of this request is unknown.
-      await recordAttempt(tx, "refund", current.id, current.reference, current.state === "SUBMITTED" ? current.attempt : current.attempt + 1, ctx.now());
-      return ok(await requestStarts(tx, "refunds", current.id));
+      const first = await recordAttempt(
+        tx,
+        "refund",
+        current.id,
+        current.reference,
+        current.state === "SUBMITTED" ? current.attempt : current.attempt + 1,
+        ctx.now(),
+      );
+      return ok(await requestStarts(tx, "refunds", current.id, first));
     }),
   );
   if (typeof go === "string") return go;
@@ -326,12 +333,19 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
     await tellIfSilent(ctx, refund);
     return "retry";
   }
+  // Accepted: that the provider holds it is recorded before the request counts as answered, so no later step can see an
+  // answered request without it (review of #205).
+  if (made.ok) {
+    await providerHasIt(ctx.pool, refund.reference, ctx.now());
+    await rememberProviderReference(ctx.pool, refund.reference, made.value.providerReference);
+  }
   await requestAnswered(ctx.pool, "refunds", refund.id, sender, started);
   if (!made.ok) {
-    // Refused outright, and every earlier request under this reference was answered and never held: nothing was made,
-    // so the money is owed back to the buyer again now. Chapa never says it has no record of a refund, so asking would
-    // only ever give "unknown" (security audit M3).
-    if (statedRefusal(made.error) && started.unansweredBefore === null && !(await providerHadIt(ctx.pool, refund.reference))) {
+    // Refused outright, and the first request ever sent under this reference: nothing was made under it, so the money is
+    // owed back to the buyer again now. Chapa never says it has no record of a refund, so asking would only ever give
+    // "unknown" (security audit M3). A later request's refusal may be about an earlier one, made or still to be made,
+    // whatever was recorded of it: that one is asked about, as before (review of #205).
+    if (statedRefusal(made.error) && started.first) {
       return (await failRefund(ctx, refund, `PROVIDER_${made.error.code}`, sender, true)) ? "refused" : "nothing_to_do";
     }
     // A refusal can mean the provider already has a refund under this reference (an earlier send whose
@@ -356,8 +370,6 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
     // Nothing is booked when another worker has taken the refund over since: its send counts.
     return (await failRefund(ctx, refund, `PROVIDER_${made.error.code}`, sender)) ? "refused" : "nothing_to_do";
   }
-  await providerHasIt(ctx.pool, refund.reference, ctx.now());
-  await rememberProviderReference(ctx.pool, refund.reference, made.value.providerReference);
   // The provider's own id for the refund. Kept whichever worker learns it first.
   await ctx.pool.query("UPDATE app.refunds SET provider_reference = $2 WHERE id = $1 AND provider_reference IS NULL", [
     refund.id,
@@ -614,9 +626,11 @@ export async function resolveRefundHoldAsMade(
   const made = refund.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "refund", { reference: refund.hold_reference, amount });
   const laterSent = refund.reference !== refund.hold_reference && (refund.state === "SUBMITTED" || refund.attempt > 1);
   // A provider that held the later attempt cannot truly never have heard of it (review of #123).
-  const later = laterSent
-    ? await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount }, await providerHadIt(ctx.pool, refund.reference))
-    : "dead";
+  // One refused outright needs no answer from the provider, which Chapa never gives (security audit M3).
+  const later =
+    !laterSent || (await refusedOutright(ctx.pool, refund.reference))
+      ? "dead"
+      : await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount }, await providerHadIt(ctx.pool, refund.reference));
 
   const id = { scope: `staff:${operatorId} refunds.resolve_hold`, key: input.idempotencyKey, request: { refundId: refund.id } };
   return transact(ctx.pool, (tx) =>

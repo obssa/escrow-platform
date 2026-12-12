@@ -9,3 +9,14 @@
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE app.transfer_attempts ADD COLUMN refused_at timestamptz;
+
+-- Set once: a refusal is never written over or taken back (review of #205).
+CREATE FUNCTION app.transfer_attempts_refusal_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.refused_at IS NOT NULL AND NEW.refused_at IS DISTINCT FROM OLD.refused_at THEN
+    RAISE EXCEPTION 'transfer_attempts refused_at is set once and cannot change' USING ERRCODE = 'integrity_constraint_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER transfer_attempts_refusal_fixed BEFORE UPDATE ON app.transfer_attempts FOR EACH ROW EXECUTE FUNCTION app.transfer_attempts_refusal_fixed();

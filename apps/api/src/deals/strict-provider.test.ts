@@ -286,6 +286,48 @@ describe("what already works with a provider as strict as Chapa", () => {
     expect((await requeuePayout(context(), "finance_1", { idempotencyKey: key(), payoutId, reason: "PROVIDER_ISSUE_RESOLVED" })).ok).toBe(false);
   });
 
+  it("M3: a refusal of a request sent again proves nothing, even when what was recorded of the first was lost (review of #205)", async () => {
+    const { payoutId, holdingId } = await released();
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    // The provider took the first, but the record that it holds it was lost (a crash, a database error)...
+    await db.owner.query("UPDATE app.transfer_attempts SET provider_has_it_at = NULL WHERE reference::text = $1", [payoutId]);
+    // ...and the request sent again is refused: the first took the money out of the balance.
+    const short = context({ provider: kit.providerLike({ createTransfer: () => Promise.resolve(err({ code: "INSUFFICIENT_BALANCE" })) }) });
+    expect(await sendPayout(short, payoutId)).not.toBe("refused");
+    expect(await one("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED" });
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
+    expect((await requeuePayout(context(), "finance_1", { idempotencyKey: key(), payoutId, reason: "PROVIDER_ISSUE_RESOLVED" })).ok).toBe(false);
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+  });
+
+  it("M3: after a reference was said to be used before, a refusal proves nothing (review of #205)", async () => {
+    const { payoutId } = await released();
+    const reused = context({ provider: kit.providerLike({ createTransfer: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })) }) });
+    expect(await sendPayout(reused, payoutId)).toBe("retry");
+    const refusing = context({ provider: kit.providerLike({ createTransfer: () => Promise.resolve(err({ code: "REJECTED", reason: "CHAPA_400" })) }) });
+    await sendPayout(refusing, payoutId);
+    expect(await one("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED" });
+  });
+
+  it("M3: a refund refused after a request whose answer was lost stays sent", async () => {
+    const { refundId, paymentId } = await cancelled();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    const refusing = context({ provider: kit.providerLike({ createRefund: () => Promise.resolve(err({ code: "REJECTED", reason: "CHAPA_400" })) }) });
+    clock.now += HOUR;
+    await sendRefund(refusing, refundId);
+    expect(await one("SELECT state FROM app.refunds WHERE id = $1", [refundId])).toEqual({ state: "SUBMITTED" });
+    expect(await balanceOf(db.app, accounts.owedBack(paymentId))).toBe(0n);
+  });
+
+  it("M3: a refusal, once recorded, is never written over", async () => {
+    const { payoutId } = await released();
+    const refusing = context({ provider: kit.providerLike({ createTransfer: () => Promise.resolve(err({ code: "REJECTED", reason: "CHAPA_400" })) }) });
+    expect(await sendPayout(refusing, payoutId)).toBe("refused");
+    await expect(db.owner.query("UPDATE app.transfer_attempts SET refused_at = NULL WHERE reference::text = $1", [payoutId])).rejects.toThrow(/set once/);
+  });
+
   it("M3: a refusal of a payout the provider said it had proves nothing: the payout stays sent", async () => {
     const { payoutId } = await released();
     sim.faults.visibleAfterMs = 10 * 60_000;

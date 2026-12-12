@@ -95,13 +95,15 @@ export async function recordAttempt(
   attempt: number,
   now: number,
   destination: { readonly hash: string; readonly key: string } | null = null,
-): Promise<void> {
-  await tx.query(
+): Promise<boolean> {
+  const inserted = await tx.query(
     `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, destination_hash, destination_key)
      VALUES ($1, $2, $3, $4, ${TS(5)}, $6, $7)
-     ON CONFLICT (reference) DO NOTHING`,
+     ON CONFLICT (reference) DO NOTHING RETURNING 1`,
     [reference, kind, ownerId, attempt, now, destination?.hash ?? null, destination?.key ?? null],
   );
+  // True for the first request ever sent under this reference.
+  return inserted.rows.length === 1;
 }
 
 /**
