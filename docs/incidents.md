@@ -48,7 +48,7 @@ A secret is in a log, a commit, a chat, or on a machine that was lost.
    - `ACCOUNTS_SECRET` (sign-in codes, PINs): set the new value, the old one in `ACCOUNTS_SECRET_PREVIOUS` until people have signed in again.
    - `PAYOUT_FINGERPRINT_SECRET`: the old value in `PAYOUT_FINGERPRINT_SECRET_PREVIOUS` until a start-up reports `payouts_on_previous_key 0`.
    - `WEBHOOK_SECRETS_KEY`: the old value in `WEBHOOK_SECRETS_KEY_PREVIOUS`; secrets are sealed again as they are used.
-   - `HANDOVER_CODE_SECRET`: has no previous-key setting; changing it makes the handover codes already given out fail, so sellers ask for new ones.
+   - `HANDOVER_CODE_SECRET`: after a leak, change it **without** setting `HANDOVER_CODE_SECRET_PREVIOUS`: the old key and a copy of the database would let someone find every open code. The codes already given out then fail, and buyers ask for new ones. `_PREVIOUS` is for routine rotation only.
    - `API_CLIENT_SECRET`, `STAFF_CLIENT_SECRET`: set the new value in the API and the app that holds it at the same time.
    - The provider's keys, the Telegram bot's token: made again at the provider and with BotFather (the owner's accounts).
 3. An organisation's API key: the organisation revokes it in its developer screens (`POST /v1/orgs/:id/keys/:keyId/revoke`). If they cannot act fast enough, staff switch off all of the organisation's keys at once in the back office (Organisation keys; `POST /v1/staff/orgs/:id/keys/revoke-all`, administrator or compliance, with a reason). Webhook addresses added with those keys are switched off too; the organisation's members see why, and make new keys.

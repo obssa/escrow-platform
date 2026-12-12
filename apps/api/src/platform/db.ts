@@ -28,6 +28,13 @@ export interface Connection extends Queryable {
  */
 export const IDLE_IN_TRANSACTION_MS = 30_000;
 
+/**
+ * How long one statement inside a transaction may run (security audit, Dec 2026, S6): a query that goes wrong, or a
+ * request built to be slow, fails instead of holding a connection and its locks. Set the same way as the limit above.
+ * Statements outside a transaction are bounded by the login's own `statement_timeout`, which start-up checks.
+ */
+export const STATEMENT_MS = 15_000;
+
 /** A connection pool. A pg Pool fits. */
 export interface Pool extends Queryable {
   connect(): Promise<Connection>;
@@ -83,7 +90,9 @@ export async function transact<T, E>(
     try {
       // One round trip: the limit holds for this transaction only. Two statements in one query need pg's simple protocol,
       // which it uses for a query without parameters (never set `queryMode: "extended"` on the pool).
-      await connection.query(`BEGIN; SET LOCAL idle_in_transaction_session_timeout = ${Math.trunc(idleInTransactionMs)}`);
+      await connection.query(
+        `BEGIN; SET LOCAL idle_in_transaction_session_timeout = ${Math.trunc(idleInTransactionMs)}; SET LOCAL statement_timeout = ${STATEMENT_MS}`,
+      );
       // The organisation or the person this transaction acts for: row-level security shows only their rows (ADR 0006,
       // section 2; migration 0080).
       if (acting !== undefined) await connection.query(`SELECT set_config('app.${acting.kind}', $1, true)`, [acting.id]);

@@ -123,7 +123,7 @@ Governing law: Personal Data Protection Proclamation No. 1321/2024, enforced by 
 | Rights                   | Export and correction requests handled from the back-office                                                              | —         |
 | Impact assessment        | A written assessment before launch                                                                                       | [Counsel] |
 
-Technical measures: TLS 1.3 everywhere (database connections included: live mode will require `sslmode=verify-full`, not built yet); encryption at rest for database, backups and object storage; per-field encryption for ID numbers, account numbers and documents with keys in OpenBao and scheduled rotation; keyed hashes for lookup; separate keys per environment.
+Technical measures: TLS 1.3 everywhere (database connections included: live mode will require `sslmode=verify-full`, not built yet); encryption at rest for database, backups and object storage; per-field encryption for ID numbers, account numbers and documents with keys in OpenBao and scheduled rotation; keyed hashes for lookup; separate keys per environment. As built: a provider's callback is kept as the bytes that arrived only until it is handled and 30 days after (audit S6, #200; the period is [Counsel]); the handover key, like the accounts and payout fingerprint keys, can be rotated with a `_PREVIOUS` setting.
 
 ## 5. API and web security
 
@@ -134,6 +134,12 @@ Technical measures: TLS 1.3 everywhere (database connections included: live mode
 - Rate limits per IP, user, organisation and key; stricter on sign-in, code entry and deal creation. As built: by
   address on sign-in and on link codes that are no link, by key, by person on every route and again on making deals,
   starting payments, exports and live streams, and by organisation (ADR 0009, section 2; audit S3, #197).
+- Timeouts, so a slow or hostile client cannot hold the service (audit S6, #199): a request must arrive whole within
+  30 s (Node checks every 30 s, so a slow one is cut within 30 to 60 s) and a connection silent for 60 s is closed;
+  each statement in a transaction may run 15 s, and one outside a transaction is bounded by the API login's own
+  `statement_timeout` (30 s, reported at start-up when missing; the books check alone sets 10 minutes on its own
+  connection, as it reads the whole journal). Sign-in
+  runs Argon2 only when it can succeed: a proof that is not good, or a PIN that is locked or blocked, is refused first.
 - Webhooks in: signature, timestamp window, replay protection. Webhooks out: signed, timestamped.
 - Payment pages are the provider's hosted pages; card data never touches our systems, which keeps us outside PCI DSS scope. **[Verify]** PCI DSS current version and scope rules.
 - Dependency and container scanning in CI; patch deadlines: critical 48 hours, high 7 days, others 30 days.

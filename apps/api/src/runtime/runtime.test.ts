@@ -16,7 +16,7 @@ import { allMigrations } from "../platform/migrations.js";
 import { inSpan, startTracing, stopTracing } from "../platform/tracing.js";
 import { type Config, readConfig } from "./config.js";
 import { jsonReporter } from "./log.js";
-import { checkLogins, loginProblems } from "./logins.js";
+import { checkLogins, loginProblems, statementsUnbounded } from "./logins.js";
 import { createSandbox } from "./sandbox.js";
 import { connect, type Reporter, type Running, start } from "./start.js";
 import { round, runWorker, sleep } from "./worker-loop.js";
@@ -140,6 +140,7 @@ describe("configuration", () => {
         workerIntervalMs: 1_000,
         poolSize: 10,
         handoverCodeSecret: secret,
+        handoverCodeSecretPrevious: null,
         accountsSecret: `${secret}-accounts`,
         accountsSecretPrevious: null,
         payoutFingerprintSecret: payout,
@@ -170,6 +171,7 @@ describe("configuration", () => {
       WORKER_INTERVAL_MS: "250",
       DATABASE_POOL_SIZE: "25",
       HANDOVER_CODE_SECRET: secret,
+      HANDOVER_CODE_SECRET_PREVIOUS: `${secret}-handover-before`,
       ACCOUNTS_SECRET: `${secret}-accounts`,
       ACCOUNTS_SECRET_PREVIOUS: `${secret}-before`,
       PAYOUT_FINGERPRINT_SECRET: payout,
@@ -193,6 +195,7 @@ describe("configuration", () => {
         workerIntervalMs: 250,
         poolSize: 25,
         handoverCodeSecret: secret,
+        handoverCodeSecretPrevious: `${secret}-handover-before`,
         accountsSecret: `${secret}-accounts`,
         accountsSecretPrevious: `${secret}-before`,
         payoutFingerprintSecret: payout,
@@ -230,6 +233,7 @@ describe("configuration", () => {
     // Every key differs from every other, previous ones included (review of #97): the later is named.
     const keys = {
       HANDOVER_CODE_SECRET: `${secret}-h`,
+      HANDOVER_CODE_SECRET_PREVIOUS: `${secret}-hp`,
       ACCOUNTS_SECRET: `${secret}-a`,
       ACCOUNTS_SECRET_PREVIOUS: `${secret}-ap`,
       PAYOUT_FINGERPRINT_SECRET: `${secret}-p`,
@@ -537,6 +541,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 5,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),
@@ -713,6 +718,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),
@@ -765,6 +771,30 @@ describe("the running service in test mode", () => {
     }
   });
 
+  it("fails a transaction whose statement runs too long, writes nothing, does not retry, and goes on working (review of #199)", async () => {
+    const pool = connect({ databaseUrl: db.appUri, poolSize: 1 }, { info: () => {}, error: () => {} });
+    let tries = 0;
+    try {
+      await expect(
+        transact(pool, async (tx) => {
+          tries += 1;
+          await tx.query(
+            "INSERT INTO app.idempotency_keys (scope, key, request_hash, response, created_at) VALUES ('timeout-test', 'k', repeat('a', 64), 'null', now())",
+          );
+          // The limit is lowered here only to keep the test short; transact sets 15 s.
+          await tx.query("SET LOCAL statement_timeout = 100");
+          await tx.query("SELECT pg_sleep(1)");
+          return ok(null);
+        }),
+      ).rejects.toMatchObject({ code: "57014" });
+      expect(tries).toBe(1);
+      expect((await pool.query("SELECT count(*)::int AS n FROM app.idempotency_keys WHERE scope = 'timeout-test'")).rows[0].n).toBe(0);
+      expect(await transact(pool, async (tx) => ok((await tx.query("SELECT 1 AS one")).rows[0]))).toEqual(ok({ one: 1 }));
+    } finally {
+      await pool.end();
+    }
+  });
+
   it("ends a transaction left idle, failing it rather than the process, and goes on working", async () => {
     const pool = connect({ databaseUrl: db.appUri, poolSize: 1 }, { info: () => {}, error: () => {} });
     // Set inside each transaction, never as a startup parameter (a pooler in transaction mode refuses those).
@@ -772,6 +802,8 @@ describe("the running service in test mode", () => {
       ok({ idle_in_transaction_session_timeout: "30s" }),
     );
     expect((await pool.query("SHOW idle_in_transaction_session_timeout")).rows).not.toEqual([{ idle_in_transaction_session_timeout: "30s" }]);
+    // One statement may run 15 s, inside the transaction only (security audit, S6); one that runs longer fails it.
+    expect(await transact(pool, async (tx) => ok((await tx.query("SHOW statement_timeout")).rows[0]))).toEqual(ok({ statement_timeout: "15s" }));
     let connections = 0;
     pool.on("connect", () => {
       connections += 1;
@@ -818,6 +850,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),
@@ -854,6 +887,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),
@@ -888,6 +922,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),
@@ -941,6 +976,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),
@@ -982,6 +1018,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),
@@ -1024,6 +1061,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: null,
       payoutFingerprintSecret: "q".repeat(32),
@@ -1044,6 +1082,17 @@ describe("the running service in test mode", () => {
     );
     expect(await loginProblems(db.app, "app")).toEqual([]);
     expect(await loginProblems(db.audit, "audit")).toEqual([]);
+    // A login whose statements outside a transaction may run for ever is told of at start-up (S6). The tests' login has
+    // 30 s, as infra/local/init.sql gives the application's.
+    expect(await statementsUnbounded(db.app)).toBe(false);
+    const bounded = await db.app.connect();
+    try {
+      await bounded.query("SET statement_timeout = 0");
+      expect(await statementsUnbounded(bounded)).toBe(true);
+    } finally {
+      await bounded.query("RESET statement_timeout");
+      bounded.release();
+    }
     // Live status's own login is held all the time: no more than the application's (review of #191). One that cannot be
     // reached now is left to the feed, which keeps trying; pages check by themselves meanwhile.
     // So is the replica's (ADR 0011), whose reads go to the primary until it answers.
@@ -1151,6 +1200,7 @@ describe("the running service in test mode", () => {
       workerIntervalMs: 20,
       poolSize: 2,
       handoverCodeSecret: "r".repeat(32),
+      handoverCodeSecretPrevious: null,
       accountsSecret: "c".repeat(32),
       accountsSecretPrevious: "b".repeat(32),
       payoutFingerprintSecret: "q".repeat(32),

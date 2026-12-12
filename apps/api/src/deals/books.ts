@@ -1,5 +1,7 @@
 import { err } from "@escrow/domain";
+import type { Queryable } from "@escrow/ledger";
 import { checkCoverage, checkLedger } from "@escrow/ledger";
+import type { Pool } from "../platform/db.js";
 import { LoggableError } from "../platform/loggable.js";
 import { payoutSwitch, type ReleaseContext, setPayoutsPaused } from "./release-flow.js";
 import { bounded, PROVIDER_CALL_MS } from "./sending.js";
@@ -29,7 +31,7 @@ const named = (items: readonly string[]): string => `${items.slice(0, NAMED).joi
  * still owe (as in transit) until the provider confirms them: it counts towards covering what is owed (review of the
  * security fixes, 1 Dec 2026). Each account counts as at least zero, as for the liabilities themselves.
  */
-async function moneyInTransit(db: Pick<ReleaseContext, "pool">["pool"], currency: string): Promise<bigint> {
+async function moneyInTransit(db: Queryable, currency: string): Promise<bigint> {
   const found = await db.query(
     `SELECT coalesce(sum(greatest(balance, 0)), 0)::text AS total FROM (
        SELECT sum(CASE WHEN p.direction = k.normal_side THEN p.amount ELSE -p.amount END) AS balance
@@ -85,6 +87,34 @@ export interface BooksFindings {
   readonly unchecked: readonly string[];
 }
 
+/** How long one statement of the books check may run: it reads the whole journal, which grows for ever. */
+export const BOOKS_STATEMENT = "10min";
+
+/**
+ * Runs `work` on a connection of its own whose statements may run 10 minutes, not the login's 30 s (review of #199): the
+ * books check reads every entry, and past a few hundred thousand deals it would fail every hour, silently stopping the
+ * watch on tampering, drift and coverage. Outside a transaction, so the audit log's sealing is never held back.
+ */
+export async function withLongReads<T>(pool: Pool, work: (db: Queryable) => Promise<T>): Promise<T> {
+  const connection = await pool.connect();
+  let broken: unknown;
+  try {
+    await connection.query(`SET statement_timeout = '${BOOKS_STATEMENT}'`);
+    return await work(connection);
+  } catch (error) {
+    broken = error;
+    throw error;
+  } finally {
+    // Back to the login's own limit before the connection is lent again; one that cannot be reset is thrown away.
+    try {
+      await connection.query("RESET statement_timeout");
+      connection.release();
+    } catch (error) {
+      connection.release(broken instanceof Error ? broken : (error as Error));
+    }
+  }
+}
+
 /** Runs the checks. Findings hold only entry ids, account kinds and ids, and amounts in santim: no personal data. */
 export async function checkBooks(ctx: Pick<ReleaseContext, "pool" | "provider">): Promise<BooksFindings> {
   const broken: string[] = [];
@@ -96,7 +126,7 @@ export async function checkBooks(ctx: Pick<ReleaseContext, "pool" | "provider">)
     items.push(...found.map((each) => `${kind}:${each}`));
     broken.push(said);
   };
-  const books = await checkLedger(ctx.pool);
+  const books = await withLongReads(ctx.pool, (db) => checkLedger(db));
   const accounts = (list: readonly { readonly accountKind: string; readonly accountSubject: string }[]) =>
     list.map((d) => `${d.accountKind}:${d.accountSubject}`);
   if (books.unbalancedEntries.length > 0) {
@@ -132,8 +162,10 @@ export async function checkBooks(ctx: Pick<ReleaseContext, "pool" | "provider">)
     // A failure here keeps what the ledger checks found, and is said (review of #113).
     try {
       const available = balance.value.available;
-      const inHand = await moneyInTransit(ctx.pool, available.currency);
-      const coverage = await checkCoverage(ctx.pool, { amount: available.amount + inHand, currency: available.currency });
+      const { inHand, coverage } = await withLongReads(ctx.pool, async (db) => {
+        const inHand = await moneyInTransit(db, available.currency);
+        return { inHand, coverage: await checkCoverage(db, { amount: available.amount + inHand, currency: available.currency }) };
+      });
       if (!coverage.covered) {
         shortfall = coverage.shortfall;
         add(
