@@ -291,6 +291,40 @@ describe("what cannot be ruled never made", () => {
     expect(await sendRefund(context(), refundId)).not.toBe("held");
   });
 
+  it("one the provider, asked once more, reports failed: its own handling books that, not a ruling", async () => {
+    const { payoutId } = await stuckPayout();
+    const ruling = value(await propose("payout", payoutId)).response;
+    const amount = await amountOf("payouts", payoutId);
+    const failed = context({
+      provider: kit.providerLike({
+        verifyTransfer: (reference) =>
+          Promise.resolve(ok({ reference, providerReference: "p1", state: "failed" as const, amount: ETB(amount), charge: ETB(0n), failureReason: "x" })),
+      }),
+    });
+    expect(await approveNotMade(failed, B, { idempotencyKey: key(), rulingId: ruling.id })).toEqual({ ok: false, error: { code: "PROVIDER_ANSWERED" } });
+    expect(await one("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED" });
+  });
+
+  it("one that moved on after it was put forward", async () => {
+    const { payoutId } = await stuckPayout();
+    const ruling = value(await propose("payout", payoutId)).response;
+    await db.owner.query("UPDATE app.payouts SET state = 'NEEDS_ATTENTION' WHERE id = $1", [payoutId]);
+    expect(await approveNotMade(context(), B, { idempotencyKey: key(), rulingId: ruling.id })).toEqual({ ok: false, error: { code: "NOT_UNKNOWN" } });
+  });
+
+  it("a request without a usable key, or naming nothing", async () => {
+    const bad = { idempotencyKey: "has a space" };
+    const none = "not-a-uuid";
+    expect(await proposeNotMade(context(), A, { ...bad, kind: "payout", id: none, evidence: "PROVIDER_DASHBOARD_SHOWS_NONE" })).toEqual({
+      ok: false,
+      error: { code: "IDEMPOTENCY_KEY_INVALID" },
+    });
+    expect(await approveNotMade(context(), A, { ...bad, rulingId: none })).toEqual({ ok: false, error: { code: "IDEMPOTENCY_KEY_INVALID" } });
+    expect(await refuseNotMade(context(), A, { ...bad, rulingId: none })).toEqual({ ok: false, error: { code: "IDEMPOTENCY_KEY_INVALID" } });
+    expect(await propose("payout", none)).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    expect(await approveNotMade(context(), A, { idempotencyKey: key(), rulingId: none })).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
   it("one sent again since it was put forward", async () => {
     const { payoutId } = await stuckPayout();
     const ruling = value(await propose("payout", payoutId)).response;

@@ -658,6 +658,50 @@ describe("who may do what", () => {
     expect((await call("POST", `/v1/staff/payouts/${payoutId}/lift-hold`, { staff: "staff_1:finance" })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
   });
 
+  it("ruling a payout never made: finance and administrators, two different people, with evidence from the list", async () => {
+    const { dealId, buyer, seller } = await agreedOverHttp();
+    const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });
+    sim.customerPays(payment.body.paymentId);
+    await deliverCallbacks();
+    await processInbox(context(), pass);
+    await call("POST", `/v1/deals/${dealId}/deliver`, { user: seller, key: key() });
+    await call("POST", `/v1/deals/${dealId}/accept-delivery`, { user: buyer, key: key() });
+    const payoutId = (await db.app.query("SELECT id FROM app.payouts WHERE deal_id = $1", [dealId])).rows[0].id as string;
+    const propose = (staff: string, body: unknown = { evidence: "PROVIDER_SUPPORT_CONFIRMED_NONE" }, target = `payouts/${payoutId}`) =>
+      call("POST", `/v1/staff/${target}/not-made`, { staff, key: key(), body });
+
+    expect((await propose("staff_2:support")).status).toBe(403);
+    expect((await propose("staff_1:finance", { evidence: "I looked" })).status).toBe(400);
+    expect((await propose("staff_1:finance", { evidence: "PROVIDER_DASHBOARD_SHOWS_NONE", note: "x" })).status).toBe(400);
+    const notSent = await propose("staff_1:finance");
+    expect([notSent.status, notSent.body.code]).toEqual([409, "NOT_UNKNOWN"]);
+    expect((await propose("staff_1:finance", undefined, `refunds/${crypto.randomUUID()}`)).status).toBe(404);
+    expect((await call("GET", "/v1/staff/not-made", { staff: "staff_2:support" })).status).toBe(403);
+
+    // Sent, its request lost to an outage before the provider had it, and a day goes by.
+    sim.faults.outages = 1;
+    await processOutbox(context(), pass);
+    expect((await db.app.query("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).rows[0].state).toBe("SUBMITTED");
+    await db.owner.query("UPDATE app.payouts SET unanswered_at = unanswered_at - interval '1 hour', sender_until = NULL WHERE id = $1", [payoutId]);
+    clock.now += 25 * 3_600_000;
+
+    const put = await propose("staff_1:finance");
+    expect([put.status, put.body.state, put.body.proposedBy]).toEqual([200, "OPEN", "staff_1"]);
+    const listed = await call("GET", "/v1/staff/not-made", { staff: "staff_3:administrator" });
+    expect(listed.body.rulings.map((r: { id: string }) => r.id)).toContain(put.body.id);
+    const decide = (verb: string, staff: string) => call("POST", `/v1/staff/not-made/${put.body.id}/${verb}`, { staff, key: key() });
+    expect((await decide("approve", "staff_4:compliance")).status).toBe(403);
+    const own = await decide("approve", "staff_1:finance");
+    expect([own.status, own.body.code]).toEqual([403, "SAME_PERSON"]);
+    const approved = await decide("approve", "staff_3:administrator");
+    expect([approved.status, approved.body.state, approved.body.decidedBy]).toEqual([200, "APPROVED", "staff_3"]);
+    const late = await decide("refuse", "staff_3:administrator");
+    expect([late.status, late.body.code]).toEqual([409, "CHANGE_CLOSED"]);
+    expect((await call("POST", `/v1/staff/not-made/${crypto.randomUUID()}/approve`, { staff: "staff_1:finance", key: key() })).status).toBe(404);
+    expect((await call("POST", `/v1/staff/not-made/${crypto.randomUUID()}/refuse`, { staff: "staff_1:finance", key: key() })).status).toBe(404);
+    expect((await call("POST", `/v1/staff/not-made/${put.body.id}/approve`, { staff: "staff_3:administrator" })).body.code).toBe("IDEMPOTENCY_KEY_INVALID");
+  });
+
   it("the buyer gets the handover code once, and the seller's correct code accepts the deal", async () => {
     const { dealId, buyer, seller } = await agreedOverHttp({ delivery: { method: "in_person_code", deadline: START + 30 * 24 * 3_600_000 } });
     const payment = await call("POST", `/v1/deals/${dealId}/payments`, { user: buyer });

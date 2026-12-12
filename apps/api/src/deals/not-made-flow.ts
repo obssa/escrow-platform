@@ -159,16 +159,15 @@ export async function approveNotMade(
   const ruling = await readRuling(ctx.pool, ctx, input.rulingId, false);
   if (ruling === null) return err({ code: "NOT_FOUND" });
   const found = await unknownAttempt(ctx, ruling.kind, ruling.ownerId);
-  // Asked before the transaction, never inside it. A repeat of a request that already went through is answered from
-  // its stored response below, whatever the provider says now.
-  const asked =
-    found.ok && ruling.state === "OPEN"
-      ? await bounded(
-          confirmTransfer(ctx.provider, ruling.kind === "payout" ? "transfer" : "refund", { reference: ruling.reference, amount: found.value.amount }),
-          PROVIDER_CALL_MS,
-          { outcome: "retry", error: { code: "UNAVAILABLE" } } as const,
-        )
-      : null;
+  // Asked before the transaction, never inside it, whenever there is something to rule on. A repeat of a request that
+  // already went through is answered from its stored response below, whatever the provider says now.
+  const asked = found.ok
+    ? await bounded(
+        confirmTransfer(ctx.provider, ruling.kind === "payout" ? "transfer" : "refund", { reference: ruling.reference, amount: found.value.amount }),
+        PROVIDER_CALL_MS,
+        { outcome: "retry", error: { code: "UNAVAILABLE" } } as const,
+      )
+    : null;
 
   const id = { scope: `staff:${operatorId} not_made.approve`, key: input.idempotencyKey, request: { rulingId: ruling.id } };
   return transact(ctx.pool, (tx) =>
@@ -179,9 +178,10 @@ export async function approveNotMade(
       if (current.state !== "OPEN" || lapsed(current, now)) return err({ code: "CHANGE_CLOSED" });
       if (current.proposedBy === operatorId) return err({ code: "SAME_PERSON" });
       if (!found.ok) return found;
-      if (asked === null) return err({ code: "CHANGED_MEANWHILE" });
-      if (asked.outcome === "confirmed" || asked.outcome === "not_yet") return err({ code: "PROVIDER_STILL_HAS_IT" });
-      if (asked.outcome !== "retry") return err({ code: "PROVIDER_ANSWERED" });
+      // Asked whenever it was found.
+      const answer = asked as NonNullable<typeof asked>;
+      if (answer.outcome === "confirmed" || answer.outcome === "not_yet") return err({ code: "PROVIDER_STILL_HAS_IT" });
+      if (answer.outcome !== "retry") return err({ code: "PROVIDER_ANSWERED" });
       const ruled: UnknownAttempt = { ...found.value, reference: current.reference, attempt: current.attempt, requests: current.requests };
       const by = { operatorId, evidence: current.evidence };
       const booked = ruled.kind === "payout" ? await bookPayoutNotMade(tx, ctx, ruled, by) : await bookRefundNotMade(tx, ctx, ruled, by);
