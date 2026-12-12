@@ -67,7 +67,7 @@ export async function transact<T, E>(
   work: (tx: Queryable) => Promise<Result<T, E>>,
   attempts = 3,
   idleInTransactionMs = IDLE_IN_TRANSACTION_MS,
-  tenant?: string,
+  acting?: Acting,
 ): Promise<Result<T, E>> {
   for (let attempt = 1; ; attempt += 1) {
     const connection = await pool.connect();
@@ -84,8 +84,9 @@ export async function transact<T, E>(
       // One round trip: the limit holds for this transaction only. Two statements in one query need pg's simple protocol,
       // which it uses for a query without parameters (never set `queryMode: "extended"` on the pool).
       await connection.query(`BEGIN; SET LOCAL idle_in_transaction_session_timeout = ${Math.trunc(idleInTransactionMs)}`);
-      // The organisation this transaction acts for: row-level security shows only its rows (ADR 0006, section 2).
-      if (tenant !== undefined) await connection.query("SELECT set_config('app.tenant', $1, true)", [tenant]);
+      // The organisation or the person this transaction acts for: row-level security shows only their rows (ADR 0006,
+      // section 2; migration 0080).
+      if (acting !== undefined) await connection.query(`SELECT set_config('app.${acting.kind}', $1, true)`, [acting.id]);
       const result = await work(connection);
       await connection.query(result.ok ? "COMMIT" : "ROLLBACK");
       return result;
@@ -103,6 +104,13 @@ export async function transact<T, E>(
   }
 }
 
+/**
+ * Who a transaction acts for, which row-level security narrows what it sees to: an organisation (or every one, `*`), or
+ * one person, who then sees only their own deals and what hangs off them, and only their own account, sessions, devices,
+ * passkeys and Telegram link (migration 0080). Never both: an organisation's transaction is the organisation's.
+ */
+type Acting = { readonly kind: "tenant"; readonly id: string } | { readonly kind: "person"; readonly id: string };
+
 /** What a transaction may act for: one organisation by its id, or every one (`*`), which system work sets on purpose. */
 const TENANT = /^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 
@@ -112,5 +120,18 @@ const TENANT = /^(\*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
  */
 export function transactFor<T, E>(pool: Pool, tenant: string, work: (tx: Queryable) => Promise<Result<T, E>>, attempts = 3): Promise<Result<T, E>> {
   if (!TENANT.test(tenant)) throw new Error("a tenant is an organisation's id or *");
-  return transact(pool, work, attempts, IDLE_IN_TRANSACTION_MS, tenant);
+  return transact(pool, work, attempts, IDLE_IN_TRANSACTION_MS, { kind: "tenant", id: tenant });
+}
+
+/** A party id as deals keep it (1 to 100 characters): an account's id, or in test mode a sandbox person's name. */
+const PERSON = /^[^\u0000-\u001f]{1,100}$/u;
+
+/**
+ * Runs `work` in one transaction that acts for one person (security audit, Dec 2026, S5): deals show only those they are
+ * a party to, with everything that hangs off them, and the person-keyed tables only their own rows. A query that forgets
+ * its party check then finds nothing that is not theirs. Every person's own deal and account action uses this.
+ */
+export function transactAsPerson<T, E>(pool: Pool, person: string, work: (tx: Queryable) => Promise<Result<T, E>>, attempts = 3): Promise<Result<T, E>> {
+  if (!PERSON.test(person)) throw new Error("a person is a party id");
+  return transact(pool, work, attempts, IDLE_IN_TRANSACTION_MS, { kind: "person", id: person });
 }

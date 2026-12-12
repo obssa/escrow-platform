@@ -38,7 +38,7 @@ Claim tags ([Confirmed], [Verify], [Counsel]) are defined in `01-system-overview
 | 5   | Fake payment screenshot                    | The app is the only source of "funded"; sellers are told this at every step; public verify page                                     |
 | 6   | Clone bot or look-alike site               | One published bot handle and domain; verify page; signed receipts with QR; reporting flow                                           |
 | 7   | Insider moves money                        | Roles with least privilege; no direct database access; approval for large payouts; hash-chained audit log; alerts on manual entries |
-| 8   | One organisation reads another's data      | Row-level security in the database; tests that try to cross tenants                                                                 |
+| 8   | One organisation reads another's data      | Row-level security in the database, by organisation and by person (audit S5); tests that try to cross tenants and people            |
 | 9   | Stolen API key                             | Keys hashed at rest, scoped, rotatable, separate test and live; rate limits; optional IP allow-list; anomaly alerts                 |
 | 10  | Malicious evidence upload                  | Type and size limits; virus scan; stored outside the web root; served from a separate domain with download headers                  |
 | 11  | Compromised npm package                    | Frozen lockfile; release-age delay before adopting new versions; install scripts off; dependency audit and bill of materials in CI  |
