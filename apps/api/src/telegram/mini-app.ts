@@ -1,7 +1,7 @@
 import { createHmac, createPublicKey, timingSafeEqual, verify } from "node:crypto";
 import { err, ok, type Result } from "@escrow/domain";
 import { type Context, type DealError, type DealView, getDeal, MS } from "../deals/agreement-flow.js";
-import { transact } from "../platform/db.js";
+import { transactAsPerson } from "../platform/db.js";
 import { isOn, type TelegramContext } from "./telegram.js";
 
 /**
@@ -117,7 +117,7 @@ export async function miniAppDeals(ctx: TelegramContext, initData: string): Prom
   const person = await miniAppPerson(ctx, initData);
   if (!person.ok) return person;
   const { userId } = person.value;
-  return transact(ctx.pool, async (tx) => {
+  return transactAsPerson(ctx.pool, userId, async (tx) => {
     const found = await tx.query(
       `SELECT d.id, d.state, CASE WHEN d.buyer_id = $2 THEN 'buyer' ELSE 'seller' END AS side,
               t.document -> 'item' ->> 'title' AS title, d.price::text AS price, ${MS("d.updated_at")} AS updated_at

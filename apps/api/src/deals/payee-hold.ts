@@ -43,9 +43,8 @@ export async function payeeHeldUntil(
   const found = asOrganisation.yes
     ? { rows: [{ at: asOrganisation.at }] }
     : await db.query(
-        `SELECT (extract(epoch FROM greatest(
-        (SELECT max(trusted_at) FROM app.devices WHERE account_id = $1),
-        (SELECT max(created_at) FROM app.passkeys WHERE account_id = $1))) * 1000)::bigint::text AS at`,
+        // Asked of the database for the payee, so a transaction acting for someone else still sees it (migration 0080).
+        "SELECT (extract(epoch FROM app.person_payout_changed_at($1::uuid)) * 1000)::bigint::text AS at",
         [payeeId],
       );
   const at = (found.rows[0] as { at: string | null }).at;

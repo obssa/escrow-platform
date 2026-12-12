@@ -150,8 +150,8 @@ before it.
 | S3    | Rate limits per session, account and organisation on deal creation, payments, exports, live streams and link reads                                                   | Done (#197)             |
 | S4    | SMS sign-in harder to shut off: IPv6 counted by /48, a lockout an outsider cannot extend                                                                             | Done (#198)             |
 | S6    | Request and statement timeouts; cheap checks before Argon2; provider callback bodies purged; handover key rotation; one refusal for webhook hosts; slimmer API image | Done (#199, #200, #201) |
-| S5    | Row-level security for a person's own rows, not only organisations                                                                                                   | Not started             |
-| M0    | A strict simulator that answers as the Chapa adapter does, run under the funding, release and refund flows                                                           | In progress             |
+| S5    | Row-level security for a person's own rows, not only organisations                                                                                                   | Done (#202)             |
+| M0    | A strict simulator that answers as the Chapa adapter does, run under the funding, release and refund flows                                                           | In progress (#203)      |
 | M1    | A reversal after a payment succeeded, or after a payout was confirmed, freezes the deal for a person                                                                 | Not started             |
 | M2-M3 | A payout or refund whose outcome is unknown waits for a person, never sent again; a refusal is booked as failed; a staff tool books "not made" with a second person  | Not started             |
 | M4    | A checkout whose answer was lost opens again with a new reference                                                                                                    | Not started             |

@@ -1,8 +1,8 @@
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { err, type Mode, ok, type Result } from "@escrow/domain";
+import { err, type Mode, ok, type Result, unwrap } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
-import { type Pool, transact } from "../platform/db.js";
+import { type Pool, transact, transactAsPerson } from "../platform/db.js";
 import { keyFingerprint } from "../platform/key-fingerprint.js";
 import { normalizePhone } from "./phone.js";
 import { hashPin, newSalt, pinProblem } from "./pin.js";
@@ -596,7 +596,7 @@ export async function stepUp(
   input: { readonly pin: string },
 ): Promise<Result<{ readonly provenAt: number }, PinError>> {
   const judged = await judgeAccount(ctx, session.accountId, input.pin);
-  const outcome = await transact(ctx.pool, async (tx): Promise<Result<{ readonly provenAt: number } | PinError, never>> => {
+  const outcome = await transactAsPerson(ctx.pool, session.accountId, async (tx): Promise<Result<{ readonly provenAt: number } | PinError, never>> => {
     await shortLocks(tx);
     const locked = await tx.query(`SELECT ${ACCOUNT_COLUMNS} FROM app.accounts WHERE id = $1 FOR UPDATE`, [session.accountId]);
     const refused = await checkPin(tx, ctx, locked.rows[0] as AccountRow, input.pin, judged);
@@ -610,7 +610,7 @@ export async function stepUp(
 }
 
 export async function signOut(ctx: AccountContext, session: SessionInfo): Promise<void> {
-  await transact(ctx.pool, async (tx): Promise<Result<null, never>> => {
+  await transactAsPerson(ctx.pool, session.accountId, async (tx): Promise<Result<null, never>> => {
     await tx.query(`UPDATE app.sessions SET ended_at = ${TS(2)}, end_reason = 'signed_out' WHERE id = $1 AND ended_at IS NULL`, [session.sessionId, ctx.now()]);
     await record(tx, ctx, session.accountId, "signed_out");
     return ok(null);
@@ -627,10 +627,16 @@ export type SessionListing = {
 /** The person's open sessions, newest first, so they can see where they are signed in and end any of them. */
 export async function listSessions(ctx: AccountContext, session: SessionInfo): Promise<readonly SessionListing[]> {
   const now = ctx.now();
-  const found = await ctx.pool.query(
-    `SELECT id, ${MS("created_at")} AS created_at, ${MS("last_used_at")} AS last_used_at FROM app.sessions
-      WHERE account_id = $1 AND ended_at IS NULL AND last_used_at > ${TS(2)} AND created_at > ${TS(3)} ORDER BY created_at DESC`,
-    [session.accountId, now - LIMITS.sessionIdleHours * HOUR, now - LIMITS.sessionMaxHours * HOUR],
+  const found = unwrap(
+    await transactAsPerson(ctx.pool, session.accountId, async (tx) =>
+      ok(
+        await tx.query(
+          `SELECT id, ${MS("created_at")} AS created_at, ${MS("last_used_at")} AS last_used_at FROM app.sessions
+            WHERE account_id = $1 AND ended_at IS NULL AND last_used_at > ${TS(2)} AND created_at > ${TS(3)} ORDER BY created_at DESC`,
+          [session.accountId, now - LIMITS.sessionIdleHours * HOUR, now - LIMITS.sessionMaxHours * HOUR],
+        ),
+      ),
+    ),
   );
   return (found.rows as { id: string; created_at: string; last_used_at: string }[]).map((row) => ({
     id: row.id,
@@ -643,7 +649,7 @@ export async function listSessions(ctx: AccountContext, session: SessionInfo): P
 /** Ends one of the person's own sessions, on any device. Another person's session is not found. */
 export async function endSession(ctx: AccountContext, session: SessionInfo, sessionId: string): Promise<Result<null, { readonly code: "NOT_FOUND" }>> {
   if (!UUID.test(sessionId)) return err({ code: "NOT_FOUND" });
-  return transact(ctx.pool, async (tx): Promise<Result<null, { readonly code: "NOT_FOUND" }>> => {
+  return transactAsPerson(ctx.pool, session.accountId, async (tx): Promise<Result<null, { readonly code: "NOT_FOUND" }>> => {
     const ended = await tx.query(
       `UPDATE app.sessions SET ended_at = ${TS(3)}, end_reason = 'ended_by_person' WHERE id = $1 AND account_id = $2 AND ended_at IS NULL RETURNING 1`,
       [sessionId, session.accountId, ctx.now()],

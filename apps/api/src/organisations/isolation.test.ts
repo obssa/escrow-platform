@@ -10,7 +10,7 @@ import { openDispute } from "../deals/dispute-flow.js";
 import { makeOffer } from "../deals/dispute-offer-flow.js";
 import { settlePayment, startPayment } from "../deals/funding-flow.js";
 import { acceptDelivery, markDelivered, sendPayout } from "../deals/release-flow.js";
-import { transact, transactFor } from "../platform/db.js";
+import { transact, transactAsPerson, transactFor } from "../platform/db.js";
 import { allMigrations } from "../platform/migrations.js";
 import { createOrganisation } from "./org-flow.js";
 
@@ -176,8 +176,8 @@ describe("every table that holds an organisation's rows, or hangs off a deal", (
     ).rows.map((row) => (row as { relname: string }).relname);
     expect(referring.filter((table) => !kept.includes(table))).toEqual([]);
 
-    // Each policy under a deal is the same rule, for reading and for writing: everything for a person's own requests
-    // and system work, otherwise only through its parent. A loosened one (`true`, or no parent) fails here even while
+    // Each policy under a deal is the same rule, for reading and for writing: everything for system work and for
+    // transactions acting for nobody (`sees_every_deal`, migration 0080), otherwise only through its parent. A loosened one (`true`, or no parent) fails here even while
     // its table is empty in the tests below.
     const policies = (
       await db.owner.query(
@@ -191,7 +191,9 @@ describe("every table that holds an organisation's rows, or hangs off a deal", (
     for (const policy of policies) {
       const parents = PARENTS[policy.relname] ?? ["deals"];
       expect({ table: policy.relname, all: policy.polcmd, same: policy.seen === policy.written }).toEqual({ table: policy.relname, all: "*", same: true });
-      for (const part of ["tenant() IS NULL", "'*'::text", "EXISTS"]) expect(policy.seen, `${policy.relname}: ${part}`).toContain(part);
+      for (const part of ["sees_every_deal()", "EXISTS"]) expect(policy.seen, `${policy.relname}: ${part}`).toContain(part);
+      // A person reaches these rows only through the deal: no clause of its own that could let more through (review of #202).
+      expect(policy.seen, policy.relname).not.toMatch(/person\(\)|IS NOT NULL|\btrue\b/);
       // The parent by name, schema-qualified or not ("FROM app.deals d").
       for (const parent of parents) expect(policy.seen, `${policy.relname}: ${parent}`).toMatch(new RegExp(`FROM (app\\.)?${parent} `));
     }
@@ -302,5 +304,220 @@ describe("every table that holds an organisation's rows, or hangs off a deal", (
     expect(await tried(a.id, ofB[0] as string)).toBe("42501");
     const mine = (await paid({ userId: person() })).id;
     expect(await tried(a.id, mine)).toBe("42501");
+  });
+});
+
+/** Runs `work` in a transaction acting for one person (migration 0080). */
+function asPerson<T>(person: string, work: (tx: Queryable) => Promise<T>): Promise<T> {
+  return transactAsPerson(db.app, person, async (tx) => ok(await work(tx))).then(value);
+}
+
+describe("a person's own rows (security audit, Dec 2026, S5)", () => {
+  const count = (who: string, table: string, deals: readonly string[]) =>
+    asPerson(who, async (tx) =>
+      Number(
+        ((await tx.query(`SELECT count(*)::int AS n FROM app.${table} t WHERE ${THROUGH_DEALS[table]} = ANY($1::uuid[])`, [deals])).rows[0] as { n: number }).n,
+      ),
+    );
+  const total = (who: string, table: string) =>
+    asPerson(who, async (tx) => Number(((await tx.query(`SELECT count(*)::int AS n FROM app.${table}`)).rows[0] as { n: number }).n));
+  const all = (table: string, deals: readonly string[]) =>
+    as("*", async (tx) =>
+      Number(
+        ((await tx.query(`SELECT count(*)::int AS n FROM app.${table} t WHERE ${THROUGH_DEALS[table]} = ANY($1::uuid[])`, [deals])).rows[0] as { n: number }).n,
+      ),
+    );
+
+  it("shows a transaction acting for a person only the deals they are a party to, and what hangs off them, in every table", async () => {
+    const seller = person();
+    const ofSeller = await trail({ userId: seller });
+    const ofOther = await trail({ userId: person() });
+    const shop = await business("Own Rows PLC");
+    const fromShop = await paid(acting(shop.owner, shop.id));
+    const buyerOf = (dealId: string) =>
+      as("*", async (tx) => ((await tx.query("SELECT buyer_id FROM app.deals WHERE id = $1", [dealId])).rows[0] as { buyer_id: string }).buyer_id);
+    const firstBuyer = await buyerOf(ofSeller[0] as string);
+
+    expect(await total(seller, "deals")).toBe(ofSeller.length);
+    // A buyer from an organisation sees that deal: they are a party to it.
+    expect(await total(fromShop.buyer, "deals")).toBe(1);
+    for (const table of Object.keys(THROUGH_DEALS)) {
+      const own = await all(table, ofSeller);
+      // The seller: all of their deals' rows, and nothing else at all, however the query is written.
+      expect(await count(seller, table, ofSeller), table).toBe(own);
+      expect(await total(seller, table), table).toBe(own);
+      expect(await count(seller, table, [...ofOther, fromShop.id]), table).toBe(0);
+      // One of their buyers: only the deal they bought in.
+      const bought = await all(table, [ofSeller[0] as string]);
+      expect(await total(firstBuyer, table), table).toBe(bought);
+      expect(await count(fromShop.buyer, table, [fromShop.id]), table).toBe(await all(table, [fromShop.id]));
+    }
+  });
+
+  it("lets a transaction acting for a person change or add nothing on another's deal, nor make a deal they are not in", async () => {
+    const mine = person();
+    const theirs = await trail({ userId: person() });
+    for (const table of ["payouts", "holdings", "payments", "disputes", "cancel_requests"]) {
+      const changed = await asPerson(
+        mine,
+        async (tx) => (await tx.query(`UPDATE app.${table} SET deal_id = deal_id WHERE deal_id = ANY($1::uuid[]) RETURNING 1`, [theirs])).rows.length,
+      );
+      expect(changed, table).toBe(0);
+    }
+    const moved = await asPerson(
+      mine,
+      async (tx) => (await tx.query("UPDATE app.deals SET updated_at = now() WHERE id = ANY($1::uuid[]) RETURNING 1", [theirs])).rows.length,
+    );
+    expect(moved).toBe(0);
+    const event = "INSERT INTO app.deal_events (deal_id, event, from_state, to_state, actor, actor_id, at) VALUES ($1, 'x', 'A', 'B', 'system', '', now())";
+    expect(await sqlStateOf(transactAsPerson(db.app, mine, async (tx) => ok(await tx.query(event, [theirs[0]]))))).toBe("42501");
+    // A person id is a party id: no control characters, at most 100 characters.
+    expect(() => transactAsPerson(db.app, "", async () => ok(null))).toThrow(/a person is/);
+    expect(() => transactAsPerson(db.app, "x".repeat(101), async () => ok(null))).toThrow(/a person is/);
+  });
+
+  it("refuses a person's own transaction a new deal between two others", async () => {
+    const mine = person();
+    await trail({ userId: person() });
+    // Another's deal, copied whole under a new id: every column valid, only the parties not this person.
+    const row = (await db.owner.query("SELECT to_jsonb(d) AS row FROM app.deals d WHERE organisation_id IS NULL LIMIT 1")).rows[0] as { row: object };
+    const state = await sqlStateOf(
+      transactAsPerson(db.app, mine, async (tx) =>
+        ok(
+          await tx.query(`INSERT INTO app.deals SELECT (jsonb_populate_record(NULL::app.deals, $1::jsonb || jsonb_build_object('id', uuidv7()))).*`, [
+            JSON.stringify(row.row),
+          ]),
+        ),
+      ),
+    );
+    expect(state).toBe("42501");
+  });
+
+  it("keeps apart by person every table that names an account or a person, but those left out on purpose", async () => {
+    // Sign-in codes come before anyone is known; the rest are named in docs/02 ("Person isolation").
+    const LEFT_OUT: readonly string[] = [];
+    const tables = (
+      await db.owner.query(
+        `SELECT c.relname, c.relrowsecurity,
+                (SELECT string_agg(coalesce(pg_get_expr(p.polqual, p.polrelid), ''), ' ') FROM pg_policy p WHERE p.polrelid = c.oid) AS rules
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'app' AND c.relkind = 'r'
+            AND (c.relname = 'accounts' OR EXISTS (
+              SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND NOT a.attisdropped AND a.attname IN ('account_id', 'person_id')))
+          ORDER BY c.relname`,
+      )
+    ).rows as { relname: string; relrowsecurity: boolean; rules: string | null }[];
+    const kept = tables.filter((t) => !LEFT_OUT.includes(t.relname));
+    expect(kept.map((t) => t.relname)).toEqual([
+      "accounts",
+      "auth_events",
+      "devices",
+      "passkey_challenges",
+      "passkeys",
+      "sessions",
+      "telegram_link_codes",
+      "telegram_links",
+    ]);
+    for (const table of kept)
+      expect({ table: table.relname, on: table.relrowsecurity, person: /person\(\)/.test(table.rules ?? "") }).toEqual({
+        table: table.relname,
+        on: true,
+        person: true,
+      });
+  });
+
+  it("shows a transaction acting for a person only their own account, sessions, devices, passkeys, sign-in events and Telegram link", async () => {
+    const made: string[] = [];
+    for (const n of [1, 2]) {
+      const account = (await db.owner.query("INSERT INTO app.accounts (mode, phone, created_at) VALUES ('test', $1, now()) RETURNING id", [`+25191100000${n}`]))
+        .rows[0] as { id: string };
+      const hex = (c: string) => c.repeat(64);
+      const device = (
+        await db.owner.query(
+          "INSERT INTO app.devices (account_id, token_hash, trusted_at, expires_at, last_used_at) VALUES ($1, $2, now(), now() + interval '1 day', now()) RETURNING id",
+          [account.id, hex(String(n))],
+        )
+      ).rows[0] as { id: string };
+      await db.owner.query(
+        "INSERT INTO app.sessions (account_id, device_id, token_hash, proven_by, created_at, last_used_at, proven_at) VALUES ($1, $2, $3, 'pin', now(), now(), now())",
+        [account.id, device.id, hex(String(n + 4))],
+      );
+      await db.owner.query(
+        "INSERT INTO app.passkeys (account_id, credential_id, public_key, backed_up, created_at, last_used_at) VALUES ($1, $2, '\\x00', false, now(), now())",
+        [account.id, `credential-${n}-0123456789`],
+      );
+      await db.owner.query(
+        "INSERT INTO app.passkey_challenges (mode, account_id, purpose, challenge, expires_at, created_at) VALUES ('test', $1, 'register', $2, now(), now())",
+        [account.id, `challenge-${n}-0123456789`],
+      );
+      await db.owner.query("INSERT INTO app.auth_events (mode, account_id, event, at) VALUES ('test', $1, 'signed_out', now())", [account.id]);
+      await db.owner.query("INSERT INTO app.telegram_links (person_id, mode, telegram_user_id, chat_id, linked_at) VALUES ($1, 'test', $2, $2, now())", [
+        account.id,
+        1000 + n,
+      ]);
+      await db.owner.query(
+        "INSERT INTO app.telegram_link_codes (code_hash, person_id, mode, made_at, expires_at) VALUES ($1, $2, 'test', now(), now() + interval '10 minutes')",
+        [String(n).repeat(64), account.id],
+      );
+      made.push(account.id);
+    }
+    const [a, b] = made as [string, string];
+    /** A column the application may change in each, to try changing another's row. */
+    const UPDATABLE: Readonly<Record<string, string>> = {
+      accounts: "pin_failures",
+      sessions: "last_used_at",
+      devices: "last_used_at",
+      passkeys: "last_used_at",
+      passkey_challenges: "used_at",
+      telegram_links: "unlinked_at",
+      telegram_link_codes: "used_at",
+    };
+    const tables: Readonly<Record<string, string>> = {
+      accounts: "id",
+      sessions: "account_id",
+      devices: "account_id",
+      passkeys: "account_id",
+      passkey_challenges: "account_id",
+      auth_events: "account_id",
+      telegram_links: "person_id",
+      telegram_link_codes: "person_id",
+    };
+    for (const [table, column] of Object.entries(tables)) {
+      const owners = (who: string) =>
+        asPerson(who, async (tx) => [...new Set(((await tx.query(`SELECT ${column}::text AS o FROM app.${table}`)).rows as { o: string }[]).map((r) => r.o))]);
+      expect(await owners(a), table).toEqual([a]);
+      expect(await owners(b), table).toEqual([b]);
+      // Changing another's: not there to change (sign-in events are only ever added).
+      const settable = UPDATABLE[table];
+      if (settable !== undefined) {
+        const changed = await asPerson(
+          a,
+          async (tx) => (await tx.query(`UPDATE app.${table} SET ${settable} = ${settable} WHERE ${column}::text = $1 RETURNING 1`, [b])).rows.length,
+        );
+        expect(changed, table).toBe(0);
+        // The same statement does change the person's own, so the test above is not empty for another reason.
+        const own = await asPerson(
+          a,
+          async (tx) => (await tx.query(`UPDATE app.${table} SET ${settable} = ${settable} WHERE ${column}::text = $1 RETURNING 1`, [a])).rows.length,
+        );
+        expect(own, table).toBeGreaterThan(0);
+      }
+      // Sign-in, system work and an organisation's transactions set no person: every row, as before.
+      const everyone = await as(null, async (tx) =>
+        ((await tx.query(`SELECT DISTINCT ${column}::text AS o FROM app.${table}`)).rows as { o: string }[]).map((r) => r.o),
+      );
+      expect(everyone, table).toEqual(expect.arrayContaining([a, b]));
+    }
+    // Adding a sign-in event for another person is refused.
+    const adding = transactAsPerson(db.app, a, async (tx) =>
+      ok(await tx.query("INSERT INTO app.auth_events (mode, account_id, event, at) VALUES ('test', $1, 'signed_out', now())", [b])),
+    );
+    expect(await sqlStateOf(adding)).toBe("42501");
+    // The payout wait is asked of the database for the payee: another person's transaction still sees it.
+    const changedAt = await asPerson(
+      a,
+      async (tx) => ((await tx.query("SELECT app.person_payout_changed_at($1::uuid) IS NOT NULL AS known", [b])).rows[0] as { known: boolean }).known,
+    );
+    expect(changedAt).toBe(true);
   });
 });

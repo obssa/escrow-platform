@@ -4,7 +4,7 @@ import type { Queryable } from "@escrow/ledger";
 import { sha256 } from "../accounts/account-flow.js";
 import { MS, TS } from "../deals/agreement-flow.js";
 import { phoneHint } from "../organisations/org-flow.js";
-import { type Pool, transact } from "../platform/db.js";
+import { type Pool, transact, transactAsPerson } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { backoffSeconds, failedOnce, finish, publish, retryLater, setAside, takeOutbox } from "../platform/queue.js";
 import type { TelegramCall } from "../platform/telegram-client.js";
@@ -112,7 +112,7 @@ export async function makeLinkCode(
   // 32 random bytes in base64url: 43 of the characters Telegram allows, inside its 64 (claims register T7).
   const code = randomBytes(32).toString("base64url");
   const expiresAt = ctx.now() + TELEGRAM_LIMITS.codeMinutes * 60_000;
-  const done = await transact(ctx.pool, (tx) =>
+  const done = await transactAsPerson(ctx.pool, person.userId, (tx) =>
     idempotent(
       tx,
       { scope: `user:${person.userId} telegram.code`, key: input.idempotencyKey, request: {} },
@@ -152,9 +152,15 @@ export async function linkOf(
   ctx: TelegramContext,
   person: { readonly userId: string },
 ): Promise<{ readonly linked: boolean; readonly linkedAt: number | null }> {
-  const found = await ctx.pool.query(
-    `SELECT ${MS("linked_at")} AS linked_at FROM app.telegram_links WHERE mode = $1 AND person_id = $2 AND unlinked_at IS NULL`,
-    [ctx.mode, person.userId],
+  const found = unwrap(
+    await transactAsPerson(ctx.pool, person.userId, async (tx) =>
+      ok(
+        await tx.query(`SELECT ${MS("linked_at")} AS linked_at FROM app.telegram_links WHERE mode = $1 AND person_id = $2 AND unlinked_at IS NULL`, [
+          ctx.mode,
+          person.userId,
+        ]),
+      ),
+    ),
   );
   const row = found.rows[0] as { linked_at: string } | undefined;
   return { linked: row !== undefined, linkedAt: row === undefined ? null : Number(row.linked_at) };
@@ -167,7 +173,7 @@ export async function unlink(
   input: { readonly idempotencyKey: string },
 ): Promise<Result<Answer<{ readonly linked: false }>, TelegramError>> {
   if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
-  return transact(ctx.pool, (tx) =>
+  return transactAsPerson(ctx.pool, person.userId, (tx) =>
     idempotent(tx, { scope: `user:${person.userId} telegram.unlink`, key: input.idempotencyKey, request: {} }, async () => {
       const gone = await tx.query(
         `UPDATE app.telegram_links SET unlinked_at = ${TS(3)}, unlinked_by = 'person' WHERE mode = $1 AND person_id = $2 AND unlinked_at IS NULL RETURNING chat_id::text AS chat_id`,
