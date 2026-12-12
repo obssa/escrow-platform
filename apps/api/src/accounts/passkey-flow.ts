@@ -1,4 +1,4 @@
-import { err, ok, type Result } from "@escrow/domain";
+import { err, ok, type Result, unwrap } from "@escrow/domain";
 import {
   type AuthenticationResponseJSON,
   generateAuthenticationOptions,
@@ -10,7 +10,7 @@ import {
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
 import { MS, TS, UUID } from "../deals/agreement-flow.js";
-import { transact } from "../platform/db.js";
+import { transact, transactAsPerson } from "../platform/db.js";
 import { type AccountContext, LIMITS, openSession, record, type SessionInfo, type SignedIn, settled, sha256, shortLocks, trustDevice } from "./account-flow.js";
 
 /**
@@ -47,8 +47,14 @@ export async function passkeyRegistrationOptions(
   ctx: AccountContext,
   session: SessionInfo,
 ): Promise<{ readonly challengeId: string; readonly options: PublicKeyCredentialCreationOptionsJSON }> {
-  const account = await ctx.pool.query("SELECT phone FROM app.accounts WHERE id = $1", [session.accountId]);
-  const existing = await ctx.pool.query("SELECT credential_id, transports FROM app.passkeys WHERE account_id = $1 AND removed_at IS NULL", [session.accountId]);
+  const { account, existing } = unwrap(
+    await transactAsPerson(ctx.pool, session.accountId, async (tx) =>
+      ok({
+        account: await tx.query("SELECT phone FROM app.accounts WHERE id = $1", [session.accountId]),
+        existing: await tx.query("SELECT credential_id, transports FROM app.passkeys WHERE account_id = $1 AND removed_at IS NULL", [session.accountId]),
+      }),
+    ),
+  );
   const options = await generateRegistrationOptions({
     rpName: ctx.passkeys.rpName,
     rpID: ctx.passkeys.rpID,
@@ -96,7 +102,7 @@ export async function addPasskey(
   session: SessionInfo,
   input: { readonly challengeId: string; readonly response: RegistrationResponseJSON },
 ): Promise<Result<{ readonly passkeyId: string }, PasskeyError>> {
-  const outcome = await transact(ctx.pool, async (tx): Promise<Result<{ readonly passkeyId: string } | PasskeyError, never>> => {
+  const outcome = await transactAsPerson(ctx.pool, session.accountId, async (tx): Promise<Result<{ readonly passkeyId: string } | PasskeyError, never>> => {
     await shortLocks(tx);
     const challenge = await takeChallenge(tx, ctx, input.challengeId, "register", session.accountId);
     if (challenge === null) return ok({ code: "CHALLENGE_EXPIRED" });
@@ -216,10 +222,16 @@ export async function signInWithPasskey(
 export type PasskeyListing = { readonly id: string; readonly createdAt: number; readonly lastUsedAt: number; readonly backedUp: boolean };
 
 export async function listPasskeys(ctx: AccountContext, session: SessionInfo): Promise<readonly PasskeyListing[]> {
-  const found = await ctx.pool.query(
-    `SELECT id, ${MS("created_at")} AS created_at, ${MS("last_used_at")} AS last_used_at, backed_up FROM app.passkeys
-      WHERE account_id = $1 AND removed_at IS NULL ORDER BY created_at`,
-    [session.accountId],
+  const found = unwrap(
+    await transactAsPerson(ctx.pool, session.accountId, async (tx) =>
+      ok(
+        await tx.query(
+          `SELECT id, ${MS("created_at")} AS created_at, ${MS("last_used_at")} AS last_used_at, backed_up FROM app.passkeys
+            WHERE account_id = $1 AND removed_at IS NULL ORDER BY created_at`,
+          [session.accountId],
+        ),
+      ),
+    ),
   );
   return (found.rows as { id: string; created_at: string; last_used_at: string; backed_up: boolean }[]).map((row) => ({
     id: row.id,
@@ -232,7 +244,7 @@ export async function listPasskeys(ctx: AccountContext, session: SessionInfo): P
 /** Removes one of the person's own passkeys (after the PIN is given again). Another person's is not found. */
 export async function removePasskey(ctx: AccountContext, session: SessionInfo, passkeyId: string): Promise<Result<null, { readonly code: "NOT_FOUND" }>> {
   if (!UUID.test(passkeyId)) return err({ code: "NOT_FOUND" });
-  return transact(ctx.pool, async (tx): Promise<Result<null, { readonly code: "NOT_FOUND" }>> => {
+  return transactAsPerson(ctx.pool, session.accountId, async (tx): Promise<Result<null, { readonly code: "NOT_FOUND" }>> => {
     const removed = await tx.query(`UPDATE app.passkeys SET removed_at = ${TS(3)} WHERE id = $1 AND account_id = $2 AND removed_at IS NULL RETURNING 1`, [
       passkeyId,
       session.accountId,

@@ -40,7 +40,7 @@ import {
 import type { Queryable } from "@escrow/ledger";
 import { isOrgRole, type OrgPermission, orgMay } from "../organisations/roles.js";
 import { actingKey } from "../platform/acting-key.js";
-import { type Pool, transact, transactFor } from "../platform/db.js";
+import { type Pool, transactAsPerson, transactFor } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, type Json } from "../platform/idempotency.js";
 import { payeeHeldUntil } from "./payee-hold.js";
 import { canonicalTerms, fingerprint, price as priceOf, type Terms, type TermsCheck, termsChecks } from "./terms.js";
@@ -112,7 +112,8 @@ export function transactAs<T, E>(
   work: (tx: Queryable) => Promise<Result<T, E>>,
 ): Promise<Result<T, E | { readonly code: "FORBIDDEN" }>> {
   const organisation = actor.organisation;
-  if (organisation === undefined) return transact(pool, work);
+  // A person's own: row-level security shows only their deals (security audit S5, migration 0080).
+  if (organisation === undefined) return transactAsPerson(pool, actor.userId, work);
   return transactFor(pool, organisation.id, async (tx): Promise<Result<T, E | { readonly code: "FORBIDDEN" }>> => {
     // FOR SHARE: a removal or change of role waits until this action commits, so it takes effect on the next one.
     const found = await tx.query("SELECT role FROM app.organisation_members WHERE organisation_id = $1 AND member_id = $2 AND removed_at IS NULL FOR SHARE", [
