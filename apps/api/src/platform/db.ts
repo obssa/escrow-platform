@@ -133,7 +133,7 @@ export function transactFor<T, E>(pool: Pool, tenant: string, work: (tx: Queryab
 }
 
 /** A party id as deals keep it (1 to 100 characters): an account's id, or in test mode a sandbox person's name. */
-const PERSON = /^[^\u0000-\u001f]{1,100}$/u;
+const PERSON = /^\P{Cc}{1,100}$/u;
 
 /**
  * Runs `work` in one transaction that acts for one person (security audit, Dec 2026, S5): deals show only those they are
