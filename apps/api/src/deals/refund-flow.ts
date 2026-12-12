@@ -79,6 +79,8 @@ interface RefundRow {
   readonly reference: string;
   /** True when a request whose outcome is unknown went out so recently that the provider may still make it. */
   readonly unanswered_recent: boolean;
+  /** True when a request under its reference went out and no answer to it ever came. */
+  readonly unanswered: boolean;
   /** Why a person needs to look at it, if they do. */
   readonly attention: string | null;
   /** True while another worker's send claim has not run out. */
@@ -94,7 +96,7 @@ interface RefundRow {
 const LIVE_COLUMNS = `r.state, r.attempt, r.sender, coalesce(r.sender_until > clock_timestamp(), false) AS sender_live,
   coalesce(r.retry_reference, r.id)::text AS reference,
   coalesce(r.unanswered_at > clock_timestamp() - make_interval(secs => ${SEND_CLAIM_MS / 1000}), false) AS unanswered_recent,
-  r.attention, r.hold, r.hold_reference::text AS hold_reference, r.requests`;
+  r.unanswered_at IS NOT NULL AS unanswered, r.attention, r.hold, r.hold_reference::text AS hold_reference, r.requests`;
 
 const amountOf = (refund: RefundRow): Money => unwrap(money(BigInt(refund.amount)));
 
@@ -262,12 +264,17 @@ export type RefundSent =
   | "retry"
   /** The provider refused, and confirmed it has no refund under this reference. A person takes over. */
   | "refused"
+  /**
+   * An earlier request's answer never came and the provider does not say it has never heard of it: not sent again
+   * (security audit M2). The poll asks about it; after a day a person is told.
+   */
+  | "awaiting_answer"
   | "nothing_to_do"
   | "unknown";
 
 /**
- * Hands one refund to the provider. Safe to run any number of times: a refund already handed over is
- * sent again under the same reference, which the provider treats as the same refund.
+ * Hands one refund to the provider. Safe to run any number of times: a refund already handed over is sent again under
+ * the same reference only after an answer came, or once the provider says it never heard of it (security audit M2).
  */
 export async function sendRefund(ctx: FundingContext, refundId: string): Promise<RefundSent> {
   const refund = await readRefund(ctx.pool, ctx, refundId);
@@ -275,6 +282,33 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
   if (refund.state !== "QUEUED" && refund.state !== "SUBMITTED") return "nothing_to_do";
   // Held: the provider said an earlier attempt was made. Nothing is done with it until a person lifts the hold.
   if (refund.hold !== null) return "held";
+
+  // 0. A refund whose earlier request got no answer is not sent again unless the provider says it has never heard of
+  //    it (security audit M2). Chapa never says that, and finds a refund only by the id the lost answer held (claims
+  //    C8, C15): a refund sent again could be made twice, or be refused for good. So it is asked about instead; the
+  //    poll keeps asking, and after a day a person is told.
+  //    `unanswered` stays true once a request under this reference lost its answer, even after a later one is answered
+  //    (`requestAnswered` keeps the earlier unknown): every later send asks first.
+  let neverHeardOf = false;
+  if (refund.state === "SUBMITTED" && refund.unanswered) {
+    const known = await bounded(confirmTransfer(ctx.provider, "refund", { reference: refund.reference, amount: amountOf(refund) }), PROVIDER_CALL_MS, {
+      outcome: "retry",
+      error: { code: "UNAVAILABLE", noAnswer: true },
+    });
+    if (known.outcome === "confirmed" || known.outcome === "not_yet") {
+      await providerHasIt(ctx.pool, refund.reference, ctx.now());
+      return "submitted";
+    }
+    if (known.outcome === "retry" && known.error.code !== "NOT_FOUND") {
+      await tellIfSilent(ctx, refund);
+      // The provider did not answer at all (down, cut off): asked again later, by this job (review of #206). One that
+      // answered but cannot say, as Chapa always does here, is left to the poll.
+      return known.error.code === "UNAVAILABLE" && known.error.noAnswer === true ? "retry" : "awaiting_answer";
+    }
+    // Failed, or an odd answer: the poll books it.
+    if (known.outcome !== "retry") return "awaiting_answer";
+    neverHeardOf = true;
+  }
 
   // 1. Under the refund's lock, and holding the pause switch so it cannot be turned on halfway:
   //    stop if paused, otherwise record that it is being sent. A retry changes nothing here.
@@ -293,6 +327,10 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
       if (current.hold !== null) return ok("held");
       // Requeued since it was read: try again with what is true now.
       if (current.attempt !== refund.attempt || current.reference !== refund.reference) return ok("changed");
+      // A request went out and lost its answer since it was read: the provider was not asked about that one.
+      if (current.state === "SUBMITTED" && current.unanswered && !neverHeardOf) return ok("changed");
+      // Another worker sent it since the provider was asked: its request was not asked about (review of #206).
+      if (current.requests !== refund.requests) return ok("changed");
       if (!(await claimSend(tx, "refunds", current.id, sender))) return ok("busy");
       if (current.state !== "SUBMITTED") {
         const attempt = current.attempt + 1;
@@ -515,8 +553,12 @@ export async function settleRefund(ctx: FundingContext, refundId: string): Promi
     await providerHasIt(ctx.pool, refund.reference, ctx.now());
     return "not_yet";
   }
-  // The provider has never heard of it: our request has not reached it yet. The outbox will send it again.
-  if (outcome.outcome === "retry" && outcome.error.code === "NOT_FOUND") return "not_yet";
+  // The provider has never heard of it: our request has not reached it yet. The outbox sends it again; should that
+  // stop, a person is still told after a day (review of #206).
+  if (outcome.outcome === "retry" && outcome.error.code === "NOT_FOUND") {
+    if (refund.unanswered) await tellIfSilent(ctx, refund);
+    return "not_yet";
+  }
   if (outcome.outcome === "retry") {
     // Unknown (no answer, or nothing to ask the provider by): asked again; after a day a person is told.
     await tellIfSilent(ctx, refund);
