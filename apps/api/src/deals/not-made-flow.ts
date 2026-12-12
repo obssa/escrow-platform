@@ -4,9 +4,9 @@ import { confirmTransfer } from "@escrow/payments";
 import { transact } from "../platform/db.js";
 import { type Answer, type IdempotencyError, idempotent, validIdempotencyKey } from "../platform/idempotency.js";
 import { MS, TS, UUID } from "./agreement-flow.js";
-import type { AttemptKind, NotMadeError, UnknownAttempt } from "./attempts.js";
-import { bookRefundNotMade, refundForRuling } from "./refund-flow.js";
-import { bookPayoutNotMade, payoutForRuling, type ReleaseContext } from "./release-flow.js";
+import { type AttemptKind, type NotMadeError, RULING_WAITS_MS, type UnknownAttempt } from "./attempts.js";
+import { bookRefundNotMade, noteRefundRuling, refundForRuling } from "./refund-flow.js";
+import { bookPayoutNotMade, notePayoutRuling, payoutForRuling, type ReleaseContext } from "./release-flow.js";
 import { bounded, PROVIDER_CALL_MS } from "./sending.js";
 
 /**
@@ -17,15 +17,16 @@ import { bounded, PROVIDER_CALL_MS } from "./sending.js";
  * nothing they could do moved the money. Now one person, having checked with the provider, puts forward that it was
  * never made, saying how they know (a short code, never free text); a second person approves it within a day. The
  * provider is asked once more before it is booked, and it is booked only while it is still the attempt they ruled on.
- * The reference stays watched: if the provider later says it was made after all, the payout or refund is held.
+ * The reference stays watched, and a requeue still asks the provider about it: only its silence counts as "not made".
+ * While a ruling waits, nothing more is sent under the reference. Each step is kept in the payout's or refund's own
+ * history (sealed into the audit log) with the person and the evidence.
  */
 
 /** How a person knows the provider never made it. */
 export const NOT_MADE_EVIDENCE = ["PROVIDER_DASHBOARD_SHOWS_NONE", "PROVIDER_SUPPORT_CONFIRMED_NONE"] as const;
 export type NotMadeEvidence = (typeof NOT_MADE_EVIDENCE)[number];
 
-/** How long a ruling waits for a second person before it lapses and must be put forward again. */
-export const RULING_WAITS_MS = 24 * 3_600_000;
+export { RULING_WAITS_MS };
 
 export type RulingError =
   | NotMadeError
@@ -88,8 +89,20 @@ async function readRuling(db: Queryable, ctx: ReleaseContext, rulingId: string, 
 const lapsed = (ruling: Ruling, now: number): boolean => now - ruling.proposedAt >= RULING_WAITS_MS;
 
 /** The payout or refund as it is now, if it may be ruled never made. */
-const unknownAttempt = (ctx: ReleaseContext, kind: AttemptKind, id: string): Promise<Result<UnknownAttempt, NotMadeError>> =>
-  kind === "payout" ? payoutForRuling(ctx, id) : refundForRuling(ctx, id);
+const unknownAttempt = (ctx: ReleaseContext, kind: AttemptKind, id: string, db: Queryable = ctx.pool): Promise<Result<UnknownAttempt, NotMadeError>> =>
+  kind === "payout" ? payoutForRuling(ctx, id, db) : refundForRuling(ctx, id, db);
+
+/** Keeps a step of a ruling in the payout's or refund's own history. */
+const noteRuling = (
+  tx: Queryable,
+  ctx: ReleaseContext,
+  ruling: { readonly kind: AttemptKind; readonly ownerId: string; readonly evidence: string },
+  event: "propose_not_made" | "refuse_not_made",
+  operatorId: string,
+): Promise<void> =>
+  ruling.kind === "payout"
+    ? notePayoutRuling(tx, ctx, ruling.ownerId, event, operatorId, ruling.evidence)
+    : noteRefundRuling(tx, ctx, ruling.ownerId, event, operatorId, ruling.evidence);
 
 /** A person who has checked with the provider puts forward that a payout or refund was never made. */
 export async function proposeNotMade(
@@ -98,16 +111,19 @@ export async function proposeNotMade(
   input: { readonly idempotencyKey: string; readonly kind: AttemptKind; readonly id: string; readonly evidence: NotMadeEvidence },
 ): Promise<Result<Answer<Ruling>, RulingError>> {
   if (!validIdempotencyKey(input.idempotencyKey)) return err({ code: "IDEMPOTENCY_KEY_INVALID" });
-  const found = await unknownAttempt(ctx, input.kind, input.id);
-  if (!found.ok) return found;
-  const attempt = found.value;
+  if (!UUID.test(input.id)) return err({ code: "NOT_FOUND" });
   const id = {
     scope: `staff:${operatorId} not_made.propose`,
     key: input.idempotencyKey,
-    request: { kind: input.kind, id: attempt.ownerId, evidence: input.evidence },
+    request: { kind: input.kind, id: input.id.toLowerCase(), evidence: input.evidence },
   };
+  // Checked inside the stored work, so a repeat of a proposal that went through is answered as it was, whatever has
+  // happened to the payout or refund since (review of #207).
   return transact(ctx.pool, (tx) =>
     idempotent(tx, id, async (): Promise<Result<Ruling, RulingError>> => {
+      const found = await unknownAttempt(ctx, input.kind, input.id, tx);
+      if (!found.ok) return found;
+      const attempt = found.value;
       const now = ctx.now();
       // A ruling that waited too long no longer stands in the way of a new one.
       await tx.query(
@@ -122,7 +138,10 @@ export async function proposeNotMade(
         [ctx.mode, attempt.kind, attempt.ownerId, attempt.reference, attempt.attempt, attempt.requests, input.evidence, operatorId, now],
       );
       const row = made.rows[0] as Record<string, unknown> | undefined;
-      return row === undefined ? err({ code: "RULING_OPEN" }) : ok(asRuling(row));
+      if (row === undefined) return err({ code: "RULING_OPEN" });
+      const ruling = asRuling(row);
+      await noteRuling(tx, ctx, ruling, "propose_not_made", operatorId);
+      return ok(ruling);
     }),
   );
 }
@@ -164,7 +183,8 @@ export async function approveNotMade(
       if (asked.outcome === "confirmed" || asked.outcome === "not_yet") return err({ code: "PROVIDER_STILL_HAS_IT" });
       if (asked.outcome !== "retry") return err({ code: "PROVIDER_ANSWERED" });
       const ruled: UnknownAttempt = { ...found.value, reference: current.reference, attempt: current.attempt, requests: current.requests };
-      const booked = ruled.kind === "payout" ? await bookPayoutNotMade(tx, ctx, ruled) : await bookRefundNotMade(tx, ctx, ruled);
+      const by = { operatorId, evidence: current.evidence };
+      const booked = ruled.kind === "payout" ? await bookPayoutNotMade(tx, ctx, ruled, by) : await bookRefundNotMade(tx, ctx, ruled, by);
       if (!booked.ok) return booked;
       const decided = await tx.query(
         `UPDATE app.not_made_rulings SET state = 'APPROVED', decided_by = $2, decided_at = ${TS(3)} WHERE id = $1 RETURNING ${COLUMNS}`,
@@ -189,6 +209,7 @@ export async function refuseNotMade(
       if (current === null) return err({ code: "NOT_FOUND" });
       const now = ctx.now();
       if (current.state !== "OPEN" || lapsed(current, now)) return err({ code: "CHANGE_CLOSED" });
+      await noteRuling(tx, ctx, current, "refuse_not_made", operatorId);
       const decided = await tx.query(
         `UPDATE app.not_made_rulings SET state = 'REFUSED', decided_by = $2, decided_at = ${TS(3)} WHERE id = $1 RETURNING ${COLUMNS}`,
         [current.id, operatorId, now],

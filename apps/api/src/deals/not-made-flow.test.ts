@@ -77,8 +77,19 @@ async function stuckRefund() {
   return { ...deal, refundId, paymentId: refund.payment_id as string };
 }
 
-const propose = (kind: "payout" | "refund", id: string, by = A) =>
-  proposeNotMade(context(), by, { idempotencyKey: key(), kind, id, evidence: "PROVIDER_DASHBOARD_SHOWS_NONE" });
+const propose = (kind: "payout" | "refund", id: string, by = A, idempotencyKey = key()) =>
+  proposeNotMade(context(), by, { idempotencyKey, kind, id, evidence: "PROVIDER_DASHBOARD_SHOWS_NONE" });
+
+/** A provider that says the transfer or refund under any reference is on its way. */
+const stillOnItsWay = (amount: bigint) => {
+  const pending = (reference: string) =>
+    Promise.resolve(ok({ reference, providerReference: "p1", state: "pending" as const, amount: ETB(amount), charge: ETB(0n), failureReason: null }));
+  return context({ provider: kit.providerLike({ verifyTransfer: pending, verifyRefund: pending }) });
+};
+const amountOf = async (table: "payouts" | "refunds", id: string): Promise<bigint> =>
+  BigInt((await one(`SELECT amount::text AS amount FROM app.${table} WHERE id = $1`, [id])).amount as string);
+const history = async (table: "payout" | "refund", id: string) =>
+  (await db.app.query(`SELECT event, actor, actor_id, reason FROM app.${table}_events WHERE ${table}_id = $1 ORDER BY id`, [id])).rows;
 
 describe("two people book a payout or refund as never made", () => {
   it("a payout: put forward by one, approved by another; the money is owed to the seller again, and it can be sent again", async () => {
@@ -136,6 +147,75 @@ describe("two people book a payout or refund as never made", () => {
     expect(value(await approveNotMade(context(), B, { idempotencyKey, rulingId: ruling.id })).replayed).toBe(true);
     expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(payable);
   });
+
+  it("a repeated proposal is answered as before, even once the payout has moved on", async () => {
+    const { payoutId } = await stuckPayout();
+    const idempotencyKey = key();
+    const ruling = value(await propose("payout", payoutId, A, idempotencyKey)).response;
+    value(await approveNotMade(context(), B, { idempotencyKey: key(), rulingId: ruling.id }));
+    const again = value(await propose("payout", payoutId, A, idempotencyKey));
+    expect(again.replayed).toBe(true);
+    expect(again.response.id).toBe(ruling.id);
+  });
+
+  it("each step is kept in the payout's own history, with the person and the evidence", async () => {
+    const { payoutId } = await stuckPayout();
+    const ruling = value(await propose("payout", payoutId)).response;
+    value(await approveNotMade(context(), B, { idempotencyKey: key(), rulingId: ruling.id }));
+    expect((await history("payout", payoutId)).slice(-4)).toEqual([
+      { event: "propose_not_made", actor: "operator", actor_id: A, reason: "PROVIDER_DASHBOARD_SHOWS_NONE" },
+      { event: "approve_not_made", actor: "operator", actor_id: B, reason: "PROVIDER_DASHBOARD_SHOWS_NONE" },
+      { event: "fail", actor: "system", actor_id: "", reason: null },
+      { event: "give_up", actor: "system", actor_id: "", reason: null },
+    ]);
+  });
+
+  it("and in the refund's, turned down too", async () => {
+    const { refundId } = await stuckRefund();
+    const ruling = value(await propose("refund", refundId)).response;
+    value(await refuseNotMade(context(), B, { idempotencyKey: key(), rulingId: ruling.id }));
+    expect((await history("refund", refundId)).slice(-2)).toEqual([
+      { event: "propose_not_made", actor: "operator", actor_id: A, reason: "PROVIDER_DASHBOARD_SHOWS_NONE" },
+      { event: "refuse_not_made", actor: "operator", actor_id: B, reason: "PROVIDER_DASHBOARD_SHOWS_NONE" },
+    ]);
+  });
+});
+
+describe("after a ruling, the provider still has the last word (review of #207)", () => {
+  it("a payout the provider says is on its way is not sent again, whether the requeue or the poll hears it first", async () => {
+    const { payoutId } = await stuckPayout();
+    const ruling = value(await propose("payout", payoutId)).response;
+    value(await approveNotMade(context(), B, { idempotencyKey: key(), rulingId: ruling.id }));
+    const pending = stillOnItsWay(await amountOf("payouts", payoutId));
+    expect(await requeuePayout(pending, A, { idempotencyKey: key(), payoutId, reason: "PROVIDER_ISSUE_RESOLVED" })).toEqual({
+      ok: false,
+      error: { code: "PROVIDER_STILL_HAS_IT" },
+    });
+    // The poll hears it: recorded, so once the provider falls silent again its silence no longer counts as "not made".
+    await settlePayout(pending, payoutId);
+    expect(await one("SELECT provider_has_it_at IS NOT NULL AS had FROM app.transfer_attempts WHERE reference::text = $1", [payoutId])).toEqual({ had: true });
+    expect(await requeuePayout(context(), A, { idempotencyKey: key(), payoutId, reason: "PROVIDER_ISSUE_RESOLVED" })).toEqual({
+      ok: false,
+      error: { code: "PROVIDER_UNAVAILABLE" },
+    });
+    expect(await one("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "NEEDS_ATTENTION" });
+  });
+
+  it("a refund the provider says is on its way is not sent again either", async () => {
+    const { refundId } = await stuckRefund();
+    const ruling = value(await propose("refund", refundId)).response;
+    value(await approveNotMade(context(), B, { idempotencyKey: key(), rulingId: ruling.id }));
+    const pending = stillOnItsWay(await amountOf("refunds", refundId));
+    expect(await requeueRefund(pending, A, { idempotencyKey: key(), refundId, reason: "PROVIDER_ISSUE_RESOLVED" })).toEqual({
+      ok: false,
+      error: { code: "PROVIDER_STILL_HAS_IT" },
+    });
+    await settleRefund(pending, refundId);
+    expect(await requeueRefund(context(), A, { idempotencyKey: key(), refundId, reason: "PROVIDER_ISSUE_RESOLVED" })).toEqual({
+      ok: false,
+      error: { code: "PROVIDER_UNAVAILABLE" },
+    });
+  });
 });
 
 describe("what cannot be ruled never made", () => {
@@ -143,6 +223,17 @@ describe("what cannot be ruled never made", () => {
     const { payoutId } = await stuckPayout();
     clock.now -= 2 * HOUR;
     expect(await propose("payout", payoutId)).toEqual({ ok: false, error: { code: "TOO_EARLY" } });
+  });
+
+  it("one sent again within the day: the day counts from the last request", async () => {
+    const { payoutId } = await stuckPayout();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    await quiet("payouts", payoutId);
+    clock.now += 2 * HOUR;
+    expect(await propose("payout", payoutId)).toEqual({ ok: false, error: { code: "TOO_EARLY" } });
+    clock.now += DAY;
+    value(await propose("payout", payoutId));
   });
 
   it("one whose request may still be on its way", async () => {
@@ -186,12 +277,25 @@ describe("what cannot be ruled never made", () => {
     expect(await one("SELECT state FROM app.not_made_rulings WHERE id = $1", [ruling.id])).toEqual({ state: "OPEN" });
   });
 
+  it("nothing more is sent while a ruling waits, so the attempt ruled on stays the one booked", async () => {
+    const { payoutId, refundId } = { ...(await stuckPayout()), ...(await stuckRefund()) };
+    const payoutRuling = value(await propose("payout", payoutId)).response;
+    const refundRuling = value(await propose("refund", refundId)).response;
+    const requests = await one("SELECT requests FROM app.payouts WHERE id = $1", [payoutId]);
+    expect(await sendPayout(context(), payoutId)).toBe("held");
+    expect(await sendRefund(context(), refundId)).toBe("held");
+    expect(await one("SELECT requests FROM app.payouts WHERE id = $1", [payoutId])).toEqual(requests);
+    value(await approveNotMade(context(), B, { idempotencyKey: key(), rulingId: payoutRuling.id }));
+    // Turned down: sending resumes.
+    value(await refuseNotMade(context(), B, { idempotencyKey: key(), rulingId: refundRuling.id }));
+    expect(await sendRefund(context(), refundId)).not.toBe("held");
+  });
+
   it("one sent again since it was put forward", async () => {
     const { payoutId } = await stuckPayout();
     const ruling = value(await propose("payout", payoutId)).response;
-    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
-    expect(await sendPayout(context(), payoutId)).toBe("retry");
-    await quiet("payouts", payoutId);
+    // A request that went out just before the ruling was put forward, its worker slower than the person.
+    await db.owner.query("UPDATE app.payouts SET requests = requests + 1 WHERE id = $1", [payoutId]);
     expect(await approveNotMade(context(), B, { idempotencyKey: key(), rulingId: ruling.id })).toEqual({ ok: false, error: { code: "CHANGED_MEANWHILE" } });
     expect(await one("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED" });
   });

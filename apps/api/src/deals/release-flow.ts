@@ -41,10 +41,10 @@ export { type HeldReason, payeeHeldUntil };
 import { keyFingerprint } from "../platform/key-fingerprint.js";
 import {
   askAboutGivenUp,
+  attemptIsDead,
   bookAttemptAsMade,
   endWatch,
   giveUpAttempt,
-  knownNotMade,
   type NotMadeError,
   notMadeProblem,
   ownerOfGivenUp,
@@ -53,6 +53,7 @@ import {
   providerRefusedIt,
   recordAttempt,
   ruledNotMade,
+  rulingOpen,
   statedRefusal,
   type UnknownAttempt,
   unknownTooLong,
@@ -509,10 +510,10 @@ async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, 
 }
 
 /** A payout whose outcome has stayed unknown, as it is now, for a person to put forward as never made (security audit M2-M3). */
-export async function payoutForRuling(ctx: ReleaseContext, payoutId: string): Promise<Result<UnknownAttempt, NotMadeError>> {
-  const payout = await readPayout(ctx.pool, ctx, payoutId);
+export async function payoutForRuling(ctx: ReleaseContext, payoutId: string, db: Queryable = ctx.pool): Promise<Result<UnknownAttempt, NotMadeError>> {
+  const payout = await readPayout(db, ctx, payoutId);
   if (payout === null) return err({ code: "NOT_FOUND" });
-  const problem = await notMadeProblem(ctx.pool, payout, ctx.now());
+  const problem = await notMadeProblem(db, payout, ctx.now());
   if (problem !== null) return err({ code: problem });
   return ok({
     kind: "payout",
@@ -529,7 +530,12 @@ export async function payoutForRuling(ctx: ReleaseContext, payoutId: string): Pr
  * while it is still the attempt they ruled on, unchanged, and may still be ruled on: the money is owed to the seller
  * again, the reference is given up and watched (a later "made" holds the payout), and a person requeues it.
  */
-export async function bookPayoutNotMade(tx: Queryable, ctx: ReleaseContext, ruled: UnknownAttempt): Promise<Result<null, NotMadeError>> {
+export async function bookPayoutNotMade(
+  tx: Queryable,
+  ctx: ReleaseContext,
+  ruled: UnknownAttempt,
+  by: { readonly operatorId: string; readonly evidence: string },
+): Promise<Result<null, NotMadeError>> {
   const payout = await readPayout(tx, ctx, ruled.ownerId);
   if (payout === null) return err({ code: "NOT_FOUND" });
   const current = await lockPayout(tx, ctx, payout);
@@ -538,6 +544,7 @@ export async function bookPayoutNotMade(tx: Queryable, ctx: ReleaseContext, rule
   }
   const problem = await notMadeProblem(tx, current, ctx.now());
   if (problem !== null) return err({ code: problem });
+  await recordPayoutEvent(tx, ctx, current.id, "approve_not_made", current.state, current.state, "operator", by.operatorId, by.evidence);
   await releaseSend(tx, "payouts", current.id, current.sender);
   await movePayout(tx, ctx, current, "system", "", "fail", "give_up");
   await giveUpAttempt(tx, "payout", current.reference, ctx.now());
@@ -547,6 +554,23 @@ export async function bookPayoutNotMade(tx: Queryable, ctx: ReleaseContext, rule
   );
   await needsAttention(tx, ctx.mode, current, "RULED_NOT_MADE");
   return ok(null);
+}
+
+/**
+ * Keeps a step of a "not made" ruling in the payout's own history, which is sealed into the audit log: who put it
+ * forward or turned it down, and the evidence. The state does not change.
+ */
+export async function notePayoutRuling(
+  tx: Queryable,
+  ctx: ReleaseContext,
+  payoutId: string,
+  event: "propose_not_made" | "refuse_not_made",
+  operatorId: string,
+  evidence: string,
+): Promise<void> {
+  const found = await tx.query("SELECT state FROM app.payouts WHERE id = $1", [payoutId]);
+  const state = (found.rows[0] as { state: PayoutState }).state;
+  await recordPayoutEvent(tx, ctx, payoutId, event, state, state, "operator", operatorId, evidence);
 }
 
 /**
@@ -651,17 +675,7 @@ export async function requeuePayout(
   // Asked before the transaction, never inside it. A repeat of a request that already went through is
   // answered from its stored response below, whatever the provider says now.
   const sentBefore = payout.state === "NEEDS_ATTENTION" && payout.attempt > 0 && !payout.unanswered_recent;
-  // A provider that held this attempt cannot truly never have heard of it (review of #123).
-  const old = sentBefore
-    ? (await knownNotMade(ctx.pool, payout.reference))
-      ? "dead"
-      : await oldReferenceIsDead(
-          ctx.provider,
-          "transfer",
-          { reference: payout.reference, amount: birrAmount(payout.amount) },
-          await providerHadIt(ctx.pool, payout.reference),
-        )
-    : null;
+  const old = sentBefore ? await attemptIsDead(ctx.pool, ctx.provider, "transfer", { reference: payout.reference, amount: birrAmount(payout.amount) }) : null;
 
   const id = { scope: `staff:${operatorId} payouts.requeue`, key: input.idempotencyKey, request: { payoutId: payout.id, reason: input.reason } };
   return transact(ctx.pool, (tx) =>
@@ -868,6 +882,8 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
   if (payout.state !== "QUEUED" && payout.state !== "APPROVED" && payout.state !== "SUBMITTED") return "nothing_to_do";
   // Held: the provider said an earlier attempt was made. Nothing is done with it until a person lifts the hold.
   if (payout.hold !== null) return "held";
+  // Two people are ruling on whether it was ever made: nothing more is sent until they decide (review of #207).
+  if (payout.state === "SUBMITTED" && (await rulingOpen(ctx.pool, ctx.mode, "payout", payout.id, ctx.now()))) return "held";
   if (ctx.now() < Number(payout.not_before)) return "wait";
   // Nothing goes to someone who trusted a new device or added a passkey lately (docs/04, threat 3), whether it is sent
   // for the first time or again (review of #81). Asked at the moment of sending, so a takeover after the money was
@@ -996,6 +1012,8 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
   // Accepted: that the provider holds it is recorded before the request counts as answered, so no later step can see an
   // answered request without it (review of #205).
   if (transfer.ok) await providerHasIt(ctx.pool, payout.reference, ctx.now());
+  // A request sent again, refused because the reference was used before: the provider has an earlier one under it.
+  if (!transfer.ok && transfer.error.code === "REFERENCE_REUSED" && !started.first) await providerHasIt(ctx.pool, payout.reference, ctx.now());
   await requestAnswered(ctx.pool, "payouts", payout.id, sender, started);
   if (!transfer.ok) {
     // Refused outright, and the first request ever sent under this reference: nothing was made under it, so the money is
@@ -1125,6 +1143,9 @@ async function settleGivenUp(ctx: ReleaseContext, payoutId: string, reference: s
   if (payout === null) return "unknown";
   const answer = await askAboutGivenUp(ctx.provider, "payout", { reference, amount: birrAmount(payout.amount) });
   if (answer.said === "failed") await endWatch(ctx.pool, reference);
+  // Still on its way: recorded, so only a reported failure lets this reference count as dead, even one two people ruled
+  // never made (review of #207).
+  if (answer.outcome.outcome === "not_yet") await providerHasIt(ctx.pool, reference, ctx.now());
   // No answer: asked again, so a callback met by an outage is not lost.
   if (answer.outcome.outcome === "retry" && answer.outcome.error.code === "UNAVAILABLE") return "retry";
   if (answer.said !== "made") return "already_settled";
@@ -1165,11 +1186,7 @@ export async function resolvePayoutHoldAsMade(
   const made = payout.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "payout", { reference: payout.hold_reference, amount });
   // The later attempt, if one was ever sent, must be one the provider will never make.
   const laterSent = payout.reference !== payout.hold_reference && (payout.state === "SUBMITTED" || payout.attempt > 1);
-  // One refused outright needs no answer from the provider, which Chapa never gives (security audit M3).
-  const later =
-    !laterSent || (await knownNotMade(ctx.pool, payout.reference))
-      ? "dead"
-      : await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }, await providerHadIt(ctx.pool, payout.reference));
+  const later = laterSent ? await attemptIsDead(ctx.pool, ctx.provider, "transfer", { reference: payout.reference, amount }) : "dead";
 
   const id = { scope: `staff:${operatorId} payouts.resolve_hold`, key: input.idempotencyKey, request: { payoutId: payout.id } };
   return transact(ctx.pool, (tx) =>

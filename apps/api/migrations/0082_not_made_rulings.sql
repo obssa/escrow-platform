@@ -3,12 +3,16 @@
 -- whose outcome stays unknown could not leave "sent", and its money stayed in transit with no way out.
 --
 -- A person who has checked with the provider (its dashboard, or its support) puts forward that it was never made; a
--- second person approves it. Only then is the money owed again, and the reference is recorded as ruled not made, so a
--- requeue needs no answer about it. The reference stays watched: if the provider later says it was made after all,
--- the payout or refund is held, as for any given-up reference. The evidence is a short code, never free text.
+-- second person approves it. Only then is the money owed again, and the reference is recorded as ruled not made: a
+-- requeue still asks the provider about it, but its silence then counts as "never heard of it". The reference stays
+-- watched: if the provider later says it was made after all, the payout or refund is held, as for any given-up
+-- reference (for a refund under Chapa, found only by the id a lost answer held, the watch cannot see it). Each step is
+-- also kept in the payout's or refund's sealed history. The evidence is a short code, never free text.
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE app.transfer_attempts ADD COLUMN ruled_not_made_at timestamptz;
+-- When the latest request under a reference went out: a ruling waits a day from the last request, not the first.
+ALTER TABLE app.transfer_attempts ADD COLUMN last_request_at timestamptz;
 
 -- Set once, as `refused_at` is (0081).
 CREATE OR REPLACE FUNCTION app.transfer_attempts_refusal_fixed() RETURNS trigger LANGUAGE plpgsql AS $$
