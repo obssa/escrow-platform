@@ -82,7 +82,9 @@ export function createKit(db: () => TestDatabase, options: KitOptions = {}) {
     serial += 1;
     const id = `user_${serial}`;
     levels.set(id, level);
-    destinations.set(id, { kind: "bank", institution: "cbe", accountNumber: `1000${serial}`, accountName: `Person ${serial}` });
+    // Chapa names banks by its numeric code, and the strict simulator, as the adapter, refuses any other.
+    const institution = options.behaves === "like_chapa" ? "128" : "cbe";
+    destinations.set(id, { kind: "bank", institution, accountNumber: `1000${serial}`, accountName: `Person ${serial}` });
     return id;
   };
   const key = (): string => `key-${++serial}`;

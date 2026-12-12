@@ -2,7 +2,7 @@ import { type Currency, MAX_AMOUNT, type Money, unwrap } from "@escrow/domain";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Destination } from "./provider.js";
 import { sign, signatureMatches } from "./signature.js";
-import { SIGNATURE_HEADER, Simulator } from "./simulator.js";
+import { inTransferHours, SIGNATURE_HEADER, Simulator } from "./simulator.js";
 
 const santim = (amount: bigint): Money => ({ amount, currency: "ETB" });
 const birr = (amount: bigint): Money => santim(amount * 100n);
@@ -374,12 +374,16 @@ describe("outages, reports and the name check", () => {
 });
 
 describe("as strict as Chapa (security audit, Dec 2026, M0)", () => {
+  // Monday 30 Nov 2026, 12:00 in Addis Ababa: inside Chapa's transfer hours (claim C6).
+  const MONDAY_NOON = Date.UTC(2026, 10, 30, 9, 0, 0);
+  const chapaBank: Destination = { ...seller, institution: "128" };
   let strict: Simulator;
   beforeEach(() => {
+    now = MONDAY_NOON;
     strict = new Simulator({ secret: SECRET, now: () => now, behaves: "like_chapa" });
   });
   const paid = async (reference = "pay_1", amount = birr(10_000n)) => {
-    unwrap(await strict.createCollection({ reference, amount, description: "Phone", expiresAt: DAY_1 + 3_600_000 }));
+    unwrap(await strict.createCollection({ reference, amount, description: "Phone", expiresAt: now + 3_600_000 }));
     strict.customerPays(reference);
     strict.takeDueCallbacks();
   };
@@ -391,7 +395,7 @@ describe("as strict as Chapa (security audit, Dec 2026, M0)", () => {
 
   it("refuses a payment's reference used before, even for the same amount (claim C2), where the kind one answers again", async () => {
     expect(strict.behaves).toBe("like_chapa");
-    const input = { reference: "pay_1", amount: birr(10n), description: "Phone", expiresAt: DAY_1 + 3_600_000 };
+    const input = { reference: "pay_1", amount: birr(10n), description: "Phone", expiresAt: now + 3_600_000 };
     expect((await strict.createCollection(input)).ok).toBe(true);
     expect(await strict.createCollection(input)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
     expect((await sim.createCollection(input)).ok).toBe(true);
@@ -403,14 +407,62 @@ describe("as strict as Chapa (security audit, Dec 2026, M0)", () => {
     expect(await strict.createCollection(lost)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
   });
 
+  it("never expires a checkout: it can be paid after we stopped waiting, where the kind one refuses", async () => {
+    const input = { reference: "pay_1", amount: birr(10n), description: "Phone", expiresAt: now + 60_000 };
+    const session = unwrap(await strict.createCollection(input));
+    unwrap(await sim.createCollection(input));
+    now += 3_600_000;
+    expect(unwrap(await strict.verifyCollection("pay_1")).state).toBe("pending");
+    expect(unwrap(await sim.verifyCollection("pay_1")).state).toBe("expired");
+    // Paid with only the address, as a customer would.
+    expect(strict.customerPaysAt(session.checkoutUrl)).toEqual({ ok: true, value: "succeeded" });
+    expect(strict.customerPaysAt("https://pay.simulator.invalid/nothing")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
   it("refuses a payout's reference used before (claim C5), and never says a payout or refund is not found (claim C7)", async () => {
     await paid();
-    const payout = { reference: "out_1", amount: birr(100n), destination: seller };
+    const payout = { reference: "out_1", amount: birr(100n), destination: chapaBank };
     expect(unwrap(await strict.createTransfer(payout)).state).toBe("pending");
     expect(await strict.createTransfer(payout)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
     expect(await strict.verifyTransfer("never-sent")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(await strict.verifyRefund("never-sent")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
     expect(await sim.verifyTransfer("never-sent")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+    // A bank by name is refused before anything is sent, as the adapter does.
+    expect(await strict.createTransfer({ ...payout, reference: "out_2", destination: seller })).toEqual({
+      ok: false,
+      error: { code: "REJECTED", reason: "BANK_CODE_UNKNOWN" },
+    });
+  });
+
+  it("shows a payout or refund just made only after a while (claim C7)", async () => {
+    await paid();
+    strict.faults.visibleAfterMs = 10 * 60_000;
+    unwrap(await strict.createTransfer({ reference: "out_1", amount: birr(100n), destination: chapaBank }));
+    unwrap(await strict.createRefund({ reference: "ref_1", collectionReference: "pay_1", amount: birr(100n) }));
+    expect(await strict.verifyTransfer("out_1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await strict.verifyRefund("ref_1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    now += 10 * 60_000;
+    expect(unwrap(await strict.verifyTransfer("out_1")).state).toBe("pending");
+    expect(unwrap(await strict.verifyRefund("ref_1")).state).toBe("pending");
+  });
+
+  it("makes payouts only in Chapa's transfer hours, Monday to Saturday 08:30-16:30 in Addis Ababa (claim C6)", async () => {
+    await paid();
+    const send = (reference: string) => strict.createTransfer({ reference, amount: birr(1n), destination: chapaBank });
+    // Sunday noon in Addis Ababa: refused as unknown, try later (as the adapter reports it).
+    now = MONDAY_NOON - 24 * 3_600_000;
+    expect(await send("sun")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    // Saturday 16:29 is in; 16:30 is out. Monday 08:29 is out; 08:30 is in.
+    const saturday = Date.UTC(2026, 10, 28, 13, 29, 0);
+    now = saturday;
+    expect((await send("sat-in")).ok).toBe(true);
+    now = saturday + 60_000;
+    expect(await send("sat-out")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    now = Date.UTC(2026, 10, 30, 5, 29, 0);
+    expect(await send("mon-early")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    now += 60_000;
+    expect((await send("mon-open")).ok).toBe(true);
+    expect(inTransferHours(Date.UTC(2026, 10, 30, 13, 30, 0))).toBe(false);
   });
 
   it("finds a refund only when the answer to sending it arrived (claim C8); one whose answer was lost stays unknown", async () => {
@@ -426,21 +478,48 @@ describe("as strict as Chapa (security audit, Dec 2026, M0)", () => {
     expect(unwrap(await strict.verifyRefund("ref_1")).state).toBe("succeeded");
     // A refund is told as an event of its payment (charge.refunded, claim C4).
     expect(kinds()).toEqual(["collection:pay_1", "collection:pay_1"]);
+    // A refund for a payment the provider does not know is refused, as the adapter reports it.
+    expect(await strict.createRefund({ ...refund, reference: "ref_3", collectionReference: "nope" })).toEqual({
+      ok: false,
+      error: { code: "REJECTED", reason: "CHAPA_404" },
+    });
   });
 
-  it("refuses a refund sent again (claim C15), or in the worst case makes it again", async () => {
+  it("refuses a refund sent again (claim C15), answers with the first, or in the worst case makes it again, never for more than was paid", async () => {
     await paid();
     const start = await balanceOf(strict);
-    const refund = { reference: "ref_1", collectionReference: "pay_1", amount: birr(1_000n) };
+    const refund = { reference: "ref_1", collectionReference: "pay_1", amount: birr(4_000n) };
     unwrap(await strict.createRefund(refund));
     expect(await strict.createRefund(refund)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
+    strict.faults.resentRefund = "answered_first";
+    expect(unwrap(await strict.createRefund(refund)).reference).toBe("ref_1");
     expect(strict.refundsMadeAgain).toBe(0);
     strict.faults.resentRefund = "made_again";
-    expect(unwrap(await strict.createRefund(refund)).reference).toBe("ref_1#2");
+    expect(unwrap(await strict.createRefund(refund)).reference).toBe("ref_1");
     expect(strict.refundsMadeAgain).toBe(1);
-    expect(await balanceOf(strict)).toBe(start - 2n * birr(1_000n).amount);
+    expect(await balanceOf(strict)).toBe(start - 2n * birr(4_000n).amount);
+    // Not a third time: 8,000 of 10,000 is refunded, and 4,000 more would be more than was paid.
+    expect(await strict.createRefund(refund)).toEqual({ ok: false, error: { code: "REJECTED", reason: "more than was paid" } });
     // A different amount under the same reference is still a reused reference.
     expect(await strict.createRefund({ ...refund, amount: birr(5n) })).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
+    // The one made again is worked through, told and reported like any other.
+    expect(strict.processOutgoing()).toBe(2);
+    expect(kinds()).toEqual(["collection:pay_1", "collection:pay_1"]);
+    const day = new Date(now).toISOString().slice(0, 10);
+    expect(unwrap(await strict.fetchSettlementReport(day)).filter((line) => line.kind === "refund")).toHaveLength(2);
+  });
+
+  it("finds a refund made again whose answer arrived, when the first one's answer was lost", async () => {
+    await paid();
+    strict.faults.resentRefund = "made_again";
+    const refund = { reference: "ref_1", collectionReference: "pay_1", amount: birr(1_000n) };
+    Object.assign(strict.faults, { outages: 1, outageAfterEffect: true });
+    expect((await strict.createRefund(refund)).ok).toBe(false);
+    expect(await strict.verifyRefund("ref_1")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    unwrap(await strict.createRefund(refund));
+    // Chapa would show the one it gave an id for: one refund in the books, two made.
+    expect(unwrap(await strict.verifyRefund("ref_1"))).toMatchObject({ reference: "ref_1", state: "pending" });
+    expect(strict.refundsMadeAgain).toBe(1);
   });
 });
 
@@ -452,7 +531,13 @@ describe("money that comes back after it succeeded (security audit, Dec 2026, M0
     sim.takeDueCallbacks();
     expect(await balance()).toBe(birr(10_000n).amount - birr(150n).amount);
     expect(sim.reverseCollection("pay_1")).toEqual({ ok: true, value: "failed" });
+    // All 10,000 the customer paid leaves; the provider's 150 is kept, so 150 more than our balance is owed.
     expect(await balance()).toBe(0n);
+    expect(sim.owed).toEqual(birr(150n));
+    // Money coming in pays that off first.
+    sim.topUp(birr(200n));
+    expect(sim.owed).toEqual(birr(0n));
+    expect(await balance()).toBe(birr(50n).amount);
     expect(unwrap(await sim.verifyCollection("pay_1")).state).toBe("failed");
     expect(sim.takeDueCallbacks()).toHaveLength(1);
     expect(sim.reverseCollection("nope")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });

@@ -2,22 +2,23 @@ import { err } from "@escrow/domain";
 import { accounts, balanceOf, checkLedger } from "@escrow/ledger";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createKit, START, value } from "../../test/kit.js";
+import { createKit, DAY, HOUR, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
 import { answerCancelRequest, askToCancel } from "./cancel-agreement-flow.js";
-import { receiveProviderCallback, settlePayment, startPayment } from "./funding-flow.js";
+import { expireIfOverdue } from "./expiry-flow.js";
+import { pollOpenPayments, receiveProviderCallback, startPayment } from "./funding-flow.js";
 import { sendRefund, settleRefund } from "./refund-flow.js";
 import { acceptDelivery, markDelivered, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
 import { processInbox } from "./worker.js";
 
 /**
  * The deal flows against a provider as strict as the Chapa adapter (security audit, Dec 2026, M0; the simulator's
- * `behaves: "like_chapa"`, docs/claims-register.md C2-C8, C15). The kind simulator the other tests use answers a lost
- * request again, says "not found" for what it never received, and never takes money back once paid. Chapa does none of
- * that, so what works here is what will work with it.
+ * `behaves: "like_chapa"`, docs/claims-register.md C2-C9, C15). The kind simulator the other tests use answers a lost
+ * request again, says "not found" for what it never received, shows a payout the moment it is made, makes payouts on a
+ * Sunday and never takes money back once paid. Chapa does none of that, so what works here is what will work with it.
  *
- * Problems the audit found that this provider shows are kept below as tests expected to fail (`it.fails`), each named
- * by its item in the audit plan; the change that fixes one makes it an ordinary test.
+ * Problems the audit found that this provider shows are kept as tests expected to fail (`it.fails`), each named by its
+ * item in the audit plan. The change that fixes one makes it an ordinary test; each states the outcome, not how.
  */
 
 let db: TestDatabase;
@@ -25,6 +26,8 @@ const kit = createKit(() => db, { behaves: "like_chapa" });
 const { sim, clock, context, key, active, agreed } = kit;
 const pass = { limit: 50, leaseSeconds: 60, retrySeconds: 0 };
 const ETB = (amount: bigint) => ({ amount, currency: "ETB" as const });
+/** Monday 30 Nov 2026, 12:00 in Addis Ababa: inside Chapa's transfer hours (claim C6). The kit's START is a Sunday. */
+const MONDAY_NOON = START + DAY;
 
 beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
@@ -34,8 +37,15 @@ afterAll(async () => {
   await db.close();
 });
 beforeEach(async () => {
-  clock.now = START;
-  Object.assign(sim.faults, { callback: "normal", transfers: "succeed", outages: 0, outageAfterEffect: false, resentRefund: "refused" });
+  clock.now = MONDAY_NOON;
+  Object.assign(sim.faults, {
+    callback: "normal",
+    transfers: "succeed",
+    outages: 0,
+    outageAfterEffect: false,
+    resentRefund: "refused",
+    visibleAfterMs: 0,
+  });
   sim.takeDueCallbacks();
   await setPayoutsPaused(context(), "test", false);
 });
@@ -45,6 +55,9 @@ const deliverCallbacks = async (): Promise<void> => {
   for (const callback of sim.takeDueCallbacks()) await receiveProviderCallback(context(), callback.rawBody, callback.headers);
   await processInbox(context(), pass);
 };
+/** Whether a person was told about this payout or refund. */
+const told = async (topic: "payout.attention" | "refund.attention", field: "payoutId" | "refundId", id: string) =>
+  (await db.app.query(`SELECT 1 FROM app.outbox WHERE topic = $1 AND payload ->> $2 = $3`, [topic, field, id])).rows.length > 0;
 
 /** A paid deal, delivered and accepted: its payout is queued. */
 async function released() {
@@ -66,8 +79,8 @@ async function cancelled() {
       { idempotencyKey: key(), dealId: deal.deal.id, requestId: asked.cancelRequest?.id as string, agree: true },
     ),
   );
-  const refund = await one("SELECT r.id FROM app.refunds r JOIN app.payments p ON p.id = r.payment_id WHERE p.deal_id = $1", [deal.deal.id]);
-  return { ...deal, refundId: refund.id as string };
+  const refund = await one("SELECT r.id, r.payment_id FROM app.refunds r JOIN app.payments p ON p.id = r.payment_id WHERE p.deal_id = $1", [deal.deal.id]);
+  return { ...deal, refundId: refund.id as string, paymentId: refund.payment_id as string };
 }
 
 describe("what already works with a provider as strict as Chapa", () => {
@@ -95,6 +108,67 @@ describe("what already works with a provider as strict as Chapa", () => {
     sim.processOutgoing();
     expect(await settlePayout(context(), payoutId)).toBe("confirmed");
   });
+
+  it("a payout made but not yet shown, whose answer was lost, is never booked as failed, and is confirmed once shown (claim C7)", async () => {
+    const { payoutId, holdingId } = await released();
+    sim.faults.visibleAfterMs = 10 * 60_000;
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
+    expect(await sendPayout(context(), payoutId)).toBe("retry");
+    // Sent again: Chapa refuses the reference used before, and cannot show the payout yet.
+    await sendPayout(context(), payoutId);
+    await settlePayout(context(), payoutId);
+    expect(await one("SELECT state FROM app.payouts WHERE id = $1", [payoutId])).toEqual({ state: "SUBMITTED" });
+    expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBe(0n);
+    clock.now += 10 * 60_000;
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+  });
+
+  it("a refund whose answer was lost, sent again and refused (claim C15), is never made twice and reaches a person", async () => {
+    const { refundId } = await cancelled();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    sim.processOutgoing();
+    for (let hours = 0; hours <= 26; hours += 2) {
+      await sendRefund(context(), refundId);
+      await settleRefund(context(), refundId);
+      clock.now += 2 * HOUR;
+    }
+    expect(sim.refundsMadeAgain).toBe(0);
+    expect(await told("refund.attention", "refundId", refundId)).toBe(true);
+  });
+
+  it("a full refund whose answer was lost, sent again and refused for being more than was paid, is never booked as failed and reaches a person", async () => {
+    const { refundId, paymentId } = await cancelled();
+    // The worst case while claim C15 is unconfirmed: a resend is made again if the payment still allows it. No refund
+    // the flows make leaves room for a second (a cancelled deal's is all that was paid; a wrong payment's return keeps
+    // only the provider's charge), so the resend is refused for being more than was paid, though the first was made.
+    // That protection is the provider's refundable cap, itself unconfirmed for Chapa (claim C15).
+    sim.faults.resentRefund = "made_again";
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    sim.processOutgoing();
+    for (let hours = 0; hours <= 26; hours += 2) {
+      await sendRefund(context(), refundId);
+      await settleRefund(context(), refundId);
+      clock.now += 2 * HOUR;
+    }
+    expect(sim.refundsMadeAgain).toBe(0);
+    // The buyer has their money: it is not owed to them again, and a person looks.
+    expect(await balanceOf(db.app, accounts.owedBack(paymentId))).toBe(0n);
+    expect(await told("refund.attention", "refundId", refundId)).toBe(true);
+  });
+
+  it("a payment reversed before it was settled funds nothing", async () => {
+    const deal = await agreed();
+    const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    sim.customerPays(payment.paymentId);
+    sim.reverseCollection(payment.paymentId);
+    await deliverCallbacks();
+    expect(await one("SELECT state FROM app.payments WHERE id = $1", [payment.paymentId])).toEqual({ state: "FAILED" });
+    expect(await one("SELECT state FROM app.deals WHERE id = $1", [deal.deal.id])).toEqual({ state: "AGREED" });
+    expect(await balanceOf(db.app, accounts.dealHeld(deal.holdingId))).toBe(0n);
+  });
 });
 
 describe("what the audit found, shown by the strict provider (fixed by the item named)", () => {
@@ -102,28 +176,12 @@ describe("what the audit found, shown by the strict provider (fixed by the item 
     const deal = await agreed();
     Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
     // The checkout was opened at the provider, but its answer was lost.
-    const first = await startPayment(context(), { userId: deal.buyer }, deal.deal.id);
-    expect(first.ok).toBe(false);
-    // Asking again must give the buyer somewhere to pay: Chapa refuses the same tx_ref again.
+    expect((await startPayment(context(), { userId: deal.buyer }, deal.deal.id)).ok).toBe(false);
+    // Asking again must give the buyer somewhere to pay, though Chapa refuses the same tx_ref again.
     const again = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
-    expect(sim.customerPays(again.paymentId).ok).toBe(true);
-    expect(await settlePayment(context(), again.paymentId)).toBe("funded");
-  });
-
-  it.fails("M2: a refund whose answer was lost is never sent again; it waits for a person", async () => {
-    const { refundId } = await cancelled();
-    // The worst case while claim C15 is unconfirmed: a refund sent again is made again.
-    sim.faults.resentRefund = "made_again";
-    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
-    expect(await sendRefund(context(), refundId)).toBe("retry");
-    // The provider made it, but can never be asked about it: its id came in the lost answer (claim C8).
-    for (let round = 0; round < 3; round += 1) {
-      await sendRefund(context(), refundId);
-      await settleRefund(context(), refundId);
-      clock.now += 60 * 60_000;
-    }
-    expect(sim.refundsMadeAgain).toBe(0);
-    expect(await one("SELECT state FROM app.refunds WHERE id = $1", [refundId])).toEqual({ state: "NEEDS_ATTENTION" });
+    expect(sim.customerPaysAt(again.checkoutUrl as string).ok).toBe(true);
+    await deliverCallbacks();
+    expect(await one("SELECT state FROM app.deals WHERE id = $1", [deal.deal.id])).toEqual({ state: "ACTIVE" });
   });
 
   it.fails("M3: a payout the provider refused is booked as failed, though Chapa never answers that it is not found", async () => {
@@ -132,11 +190,29 @@ describe("what the audit found, shown by the strict provider (fixed by the item 
     await sendPayout(refusing, payoutId);
     for (let round = 0; round < 3; round += 1) {
       await settlePayout(context(), payoutId);
-      clock.now += 60 * 60_000;
+      clock.now += HOUR;
     }
-    // Certainly not made: the money is owed to the seller again and a person is told.
+    // Certainly not made: the money is owed to the seller again, and a person is told.
     expect(await balanceOf(db.app, accounts.payoutInTransit(payoutId))).toBe(0n);
     expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBeGreaterThan(0n);
+  });
+
+  it.fails("M2-M3: a payout queued on Saturday evening is paid on Monday, with no person told", async () => {
+    // Saturday 5 Dec 2026, 17:00 in Addis Ababa: after Chapa's transfer hours (claim C6).
+    clock.now = Date.UTC(2026, 11, 5, 14, 0, 0);
+    const { payoutId } = await released();
+    for (let hours = 0; hours < 40; hours += 4) {
+      await sendPayout(context(), payoutId);
+      await settlePayout(context(), payoutId);
+      clock.now += 4 * HOUR;
+    }
+    // Monday 7 Dec, 09:00 in Addis Ababa.
+    clock.now = Date.UTC(2026, 11, 7, 6, 0, 0);
+    expect(await sendPayout(context(), payoutId)).toBe("submitted");
+    sim.processOutgoing();
+    expect(await settlePayout(context(), payoutId)).toBe("confirmed");
+    // Waiting for the provider's hours is not a problem for a person.
+    expect(await told("payout.attention", "payoutId", payoutId)).toBe(false);
   });
 
   it.fails("M1: a payment reversed after it funded a deal stops its payout", async () => {
@@ -144,14 +220,16 @@ describe("what the audit found, shown by the strict provider (fixed by the item 
     const payment = await one("SELECT id FROM app.payments WHERE deal_id = $1", [deal.deal.id]);
     expect(sim.reverseCollection(payment.id as string).ok).toBe(true);
     await deliverCallbacks();
-    value(await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id }));
-    value(await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id }));
+    // The deal may be frozen and refuse these; either way nothing may be paid out of money that is gone.
+    await markDelivered(context(), { userId: deal.seller }, { idempotencyKey: key(), dealId: deal.deal.id });
+    await acceptDelivery(context(), { userId: deal.buyer }, { idempotencyKey: key(), dealId: deal.deal.id });
     const payout = await one("SELECT id FROM app.payouts WHERE deal_id = $1", [deal.deal.id]);
-    // The money is gone: nothing may be paid out of it.
-    expect(payout === undefined || (await sendPayout(context(), payout.id as string)) !== "submitted").toBe(true);
+    if (payout !== undefined) await sendPayout(context(), payout.id as string);
+    const sent = await one("SELECT count(*)::int AS n FROM app.payouts WHERE deal_id = $1 AND state IN ('SUBMITTED', 'CONFIRMED')", [deal.deal.id]);
+    expect(sent).toEqual({ n: 0 });
   });
 
-  it.fails("M1: a payout that comes back after it was confirmed is owed to the seller again, and a person is told", async () => {
+  it.fails("M1: a payout that comes back after it was confirmed is owed to the seller again", async () => {
     const { payoutId, holdingId } = await released();
     expect(await sendPayout(context(), payoutId)).toBe("submitted");
     sim.processOutgoing();
@@ -160,5 +238,20 @@ describe("what the audit found, shown by the strict provider (fixed by the item 
     expect(sim.bounceOutgoing(payoutId).ok).toBe(true);
     await deliverCallbacks();
     expect(await balanceOf(db.app, accounts.sellerPayable(holdingId))).toBeGreaterThan(0n);
+  });
+
+  it.fails("M5: a payment made after we stopped watching it is found, and owed back", async () => {
+    const deal = await agreed();
+    const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    // The deal expires unpaid; its payment is watched for a while, then no more.
+    clock.now += 30 * DAY;
+    await expireIfOverdue(context(), deal.deal.id);
+    clock.now += 30 * DAY;
+    await pollOpenPayments(context(), 50);
+    // Chapa's checkout never expires: the buyer pays it now, and the callback is lost.
+    sim.faults.callback = "lost";
+    expect(sim.customerPaysAt(payment.checkoutUrl as string).ok).toBe(true);
+    await pollOpenPayments(context(), 50);
+    expect(await balanceOf(db.app, accounts.owedBack(payment.paymentId))).toBeGreaterThan(0n);
   });
 });
