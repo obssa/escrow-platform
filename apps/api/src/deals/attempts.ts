@@ -2,7 +2,7 @@ import type { Mode, Money } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
 import { confirmTransfer, type PaymentProvider, type ProviderError, type TransferOutcome } from "@escrow/payments";
 import { TS } from "./agreement-flow.js";
-import { bounded, PROVIDER_CALL_MS } from "./sending.js";
+import { bounded, type OldReferenceProblem, oldReferenceIsDead, PROVIDER_CALL_MS } from "./sending.js";
 
 /**
  * Every reference a payout or refund has been sent under (fix from the independent review of #31).
@@ -45,13 +45,114 @@ export async function providerRefusedIt(db: Pick<Queryable, "query">, reference:
   ]);
 }
 
-/** Whether nothing can have been made under this reference: refused outright, and never held or booked as made. */
-export async function refusedOutright(db: Pick<Queryable, "query">, reference: string): Promise<boolean> {
+/**
+ * What our own records say about nothing being made under this reference, while the provider never said it holds it and
+ * it was never booked as made: refused outright, ruled not made by two people, or nothing.
+ */
+async function notMadeRecord(db: Pick<Queryable, "query">, reference: string): Promise<"refused" | "ruled" | null> {
   const found = await db.query(
-    `SELECT 1 FROM app.transfer_attempts WHERE reference::text = $1 AND refused_at IS NOT NULL AND provider_has_it_at IS NULL AND booked_as_made_at IS NULL`,
+    `SELECT refused_at IS NOT NULL AS refused FROM app.transfer_attempts
+      WHERE reference::text = $1 AND (refused_at IS NOT NULL OR ruled_not_made_at IS NOT NULL) AND provider_has_it_at IS NULL AND booked_as_made_at IS NULL`,
     [reference],
   );
+  const row = found.rows[0] as { refused: boolean } | undefined;
+  if (row === undefined) return null;
+  return row.refused ? "refused" : "ruled";
+}
+
+/**
+ * Before a payout or refund goes out under a new reference, or a hold is resolved: is this reference one the provider
+ * will never make? One refused outright, on the first request ever sent under it, never held anything: the provider is
+ * not asked, since Chapa never says "not found" (security audit M3). One ruled not made by two people is still asked
+ * about, and anything the provider says about having it counts; only its silence, all Chapa gives for a transfer it
+ * never received, counts as "never heard of it". A ruling is a person's judgement, and the provider may still be
+ * making it (review of #207).
+ */
+export async function attemptIsDead(
+  db: Pick<Queryable, "query">,
+  provider: PaymentProvider,
+  kind: "transfer" | "refund",
+  expected: { readonly reference: string; readonly amount: Money },
+): Promise<"dead" | OldReferenceProblem> {
+  const record = await notMadeRecord(db, expected.reference);
+  if (record === "refused") return "dead";
+  // A provider that held this attempt cannot truly never have heard of it (review of #123).
+  const answer = await oldReferenceIsDead(provider, kind, expected, await providerHadIt(db, expected.reference));
+  return answer === "PROVIDER_UNAVAILABLE" && record === "ruled" ? "dead" : answer;
+}
+
+/** Records that two people ruled nothing was made under this reference (security audit M2-M3). Set once. */
+export async function ruledNotMade(db: Pick<Queryable, "query">, reference: string, now: number): Promise<void> {
+  await db.query(`UPDATE app.transfer_attempts SET ruled_not_made_at = ${TS(2)} WHERE reference = $1 AND ruled_not_made_at IS NULL`, [reference, now]);
+}
+
+/** Why a payout or refund cannot be ruled never made now; null when it can. */
+export type NotMadeProblem =
+  /** Only one still sent, with its outcome unknown, can be. */
+  | "NOT_UNKNOWN"
+  | "HELD"
+  /** A request may still be on its way, or a worker is sending it. */
+  | "REQUEST_MAY_STILL_ARRIVE"
+  /** The provider once said it holds it: only its reported failure says it was not made. */
+  | "PROVIDER_HAD_IT"
+  /** Its outcome has been unknown for less than a day: the provider may still answer. */
+  | "TOO_EARLY";
+
+/** A payout's or refund's attempt as it was when a person put forward that it was never made. */
+export interface UnknownAttempt {
+  readonly kind: AttemptKind;
+  readonly ownerId: string;
+  readonly reference: string;
+  readonly attempt: number;
+  readonly requests: number;
+  readonly amount: Money;
+}
+
+export type NotMadeError =
+  | { readonly code: "NOT_FOUND" }
+  | { readonly code: NotMadeProblem }
+  /** Sent again, requeued or settled since it was put forward: look again. */
+  | { readonly code: "CHANGED_MEANWHILE" };
+
+/** Whether a payout or refund, as read or as locked, may be ruled never made. */
+export async function notMadeProblem(
+  db: Pick<Queryable, "query">,
+  row: { readonly state: string; readonly hold: string | null; readonly sender_live: boolean; readonly unanswered_recent: boolean; readonly reference: string },
+  now: number,
+): Promise<NotMadeProblem | null> {
+  if (row.state !== "SUBMITTED") return "NOT_UNKNOWN";
+  if (row.hold !== null) return "HELD";
+  if (row.sender_live || row.unanswered_recent) return "REQUEST_MAY_STILL_ARRIVE";
+  if (await providerHadIt(db, row.reference)) return "PROVIDER_HAD_IT";
+  if (!(await quietForADay(db, row.reference, now))) return "TOO_EARLY";
+  return null;
+}
+
+/**
+ * Whether the latest request under this reference went out more than a day ago: a provider's dashboard may not yet
+ * show one sent lately, so a day counts from the last request, not the first (review of #207).
+ */
+async function quietForADay(db: Pick<Queryable, "query">, reference: string, now: number): Promise<boolean> {
+  const found = await db.query(`SELECT 1 FROM app.transfer_attempts WHERE reference::text = $1 AND coalesce(last_request_at, created_at) < ${TS(2)}`, [
+    reference,
+    now - UNKNOWN_FOR_A_PERSON_MS,
+  ]);
   return found.rows.length === 1;
+}
+
+/** How long a ruling waits for a second person before it lapses and must be put forward again. */
+export const RULING_WAITS_MS = 24 * 3_600_000;
+
+/**
+ * Whether a ruling that this payout or refund was never made waits for a second person. Meanwhile nothing is sent
+ * under its reference, so the attempt they rule on stays the one booked (review of #207).
+ */
+export async function rulingOpen(db: Pick<Queryable, "query">, mode: Mode, kind: AttemptKind, ownerId: string, now: number): Promise<boolean> {
+  const found = await db.query(
+    `SELECT 1 FROM app.not_made_rulings WHERE mode = $1 AND kind = $2 AND owner_id = $3 AND state = 'OPEN' AND proposed_at > ${TS(4)}`,
+    [mode, kind, ownerId, now - RULING_WAITS_MS],
+  );
+  return found.rows.length > 0;
 }
 
 /** How long a payout's or refund's outcome may stay unknown before a person is told. */
@@ -97,13 +198,15 @@ export async function recordAttempt(
   destination: { readonly hash: string; readonly key: string } | null = null,
 ): Promise<boolean> {
   const inserted = await tx.query(
-    `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, destination_hash, destination_key)
-     VALUES ($1, $2, $3, $4, ${TS(5)}, $6, $7)
+    `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, last_request_at, destination_hash, destination_key)
+     VALUES ($1, $2, $3, $4, ${TS(5)}, ${TS(5)}, $6, $7)
      ON CONFLICT (reference) DO NOTHING RETURNING 1`,
     [reference, kind, ownerId, attempt, now, destination?.hash ?? null, destination?.key ?? null],
   );
   // True for the first request ever sent under this reference.
-  return inserted.rows.length === 1;
+  if (inserted.rows.length === 1) return true;
+  await tx.query(`UPDATE app.transfer_attempts SET last_request_at = ${TS(2)} WHERE reference = $1`, [reference, now]);
+  return false;
 }
 
 /**

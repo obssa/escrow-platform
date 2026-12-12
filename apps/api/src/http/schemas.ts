@@ -3,6 +3,7 @@ import { z } from "zod";
 import { END_SESSIONS_REASONS } from "../accounts/staff-sessions.js";
 import { DECISION_REASONS } from "../deals/case-flow.js";
 import { DISPUTE_REASONS, DISPUTE_TERMS } from "../deals/dispute-flow.js";
+import { NOT_MADE_EVIDENCE } from "../deals/not-made-flow.js";
 import { REQUEUE_REASONS } from "../deals/sending.js";
 import { DELIVERY_METHODS, LIMITS, RETURN_RULES } from "../deals/terms.js";
 import { KEYS_OFF_REASONS } from "../organisations/api-keys.js";
@@ -99,6 +100,7 @@ export const decideBody = z
   .refine((body) => (body.point === undefined) !== (body.term === undefined), "name exactly one agreed point or term");
 
 export const requeueBody = z.object({ reason: z.enum(REQUEUE_REASONS) }).strict();
+export const notMadeBody = z.object({ evidence: z.enum(NOT_MADE_EVIDENCE) }).strict();
 
 /** Signing in (docs/adr/0005-sign-in.md). Sizes are generous limits only; the account code checks the content. */
 export const phoneBody = z.object({ phone: z.string().min(1).max(30) }).strict();

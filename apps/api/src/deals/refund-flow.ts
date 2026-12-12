@@ -21,17 +21,21 @@ import { publish } from "../platform/queue.js";
 import { type Context, loadDeal, recordDecision, TS, UUID } from "./agreement-flow.js";
 import {
   askAboutGivenUp,
+  attemptIsDead,
   bookAttemptAsMade,
   endWatch,
   giveUpAttempt,
+  type NotMadeError,
+  notMadeProblem,
   ownerOfGivenUp,
-  providerHadIt,
   providerHasIt,
   providerRefusedIt,
   recordAttempt,
-  refusedOutright,
   rememberProviderReference,
+  ruledNotMade,
+  rulingOpen,
   statedRefusal,
+  type UnknownAttempt,
   unknownTooLong,
   watchedAttempts,
 } from "./attempts.js";
@@ -282,6 +286,8 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
   if (refund.state !== "QUEUED" && refund.state !== "SUBMITTED") return "nothing_to_do";
   // Held: the provider said an earlier attempt was made. Nothing is done with it until a person lifts the hold.
   if (refund.hold !== null) return "held";
+  // Two people are ruling on whether it was ever made: nothing more is sent until they decide (review of #207).
+  if (refund.state === "SUBMITTED" && (await rulingOpen(ctx.pool, ctx.mode, "refund", refund.id, ctx.now()))) return "held";
 
   // 0. A refund whose earlier request got no answer is not sent again unless the provider says it has never heard of
   //    it (security audit M2). Chapa never says that, and finds a refund only by the id the lost answer held (claims
@@ -377,6 +383,8 @@ async function handOver(ctx: FundingContext, refund: RefundRow, sender: string, 
     await providerHasIt(ctx.pool, refund.reference, ctx.now());
     await rememberProviderReference(ctx.pool, refund.reference, made.value.providerReference);
   }
+  // A request sent again, refused because the reference was used before: the provider has an earlier one under it.
+  if (!made.ok && made.error.code === "REFERENCE_REUSED" && !started.first) await providerHasIt(ctx.pool, refund.reference, ctx.now());
   await requestAnswered(ctx.pool, "refunds", refund.id, sender, started);
   if (!made.ok) {
     // Refused outright, and the first request ever sent under this reference: nothing was made under it, so the money is
@@ -433,6 +441,61 @@ async function tellIfSilent(ctx: FundingContext, refund: RefundRow): Promise<voi
     if (marked.rows.length === 1) await publish(tx, ctx.mode, "refund.attention", { refundId: refund.id, dealId: refund.deal_id, code: "PROVIDER_SILENT" });
     return ok(null);
   });
+}
+
+/** A refund whose outcome has stayed unknown, as it is now, for a person to put forward as never made (security audit M2-M3). */
+export async function refundForRuling(ctx: FundingContext, refundId: string, db: Queryable = ctx.pool): Promise<Result<UnknownAttempt, NotMadeError>> {
+  const refund = await readRefund(db, ctx, refundId);
+  if (refund === null) return err({ code: "NOT_FOUND" });
+  const problem = await notMadeProblem(db, refund, ctx.now());
+  if (problem !== null) return err({ code: problem });
+  return ok({ kind: "refund", ownerId: refund.id, reference: refund.reference, attempt: refund.attempt, requests: refund.requests, amount: amountOf(refund) });
+}
+
+/**
+ * Books a refund as never made, once two people have ruled so, inside the transaction that records their ruling. Only
+ * while it is still the attempt they ruled on, unchanged, and may still be ruled on: the money is owed back again, the
+ * reference is given up and watched (a later "made" holds the refund), and a person requeues it.
+ */
+export async function bookRefundNotMade(
+  tx: Queryable,
+  ctx: FundingContext,
+  ruled: UnknownAttempt,
+  by: { readonly operatorId: string; readonly evidence: string },
+): Promise<Result<null, NotMadeError>> {
+  const refund = await readRefund(tx, ctx, ruled.ownerId);
+  if (refund === null) return err({ code: "NOT_FOUND" });
+  const current = await lockRefund(tx, ctx, refund);
+  if (current.reference !== ruled.reference || current.attempt !== ruled.attempt || current.requests !== ruled.requests) {
+    return err({ code: "CHANGED_MEANWHILE" });
+  }
+  const problem = await notMadeProblem(tx, current, ctx.now());
+  if (problem !== null) return err({ code: problem });
+  await recordRefundEvent(tx, ctx, current.id, "approve_not_made", current.state, current.state, { operatorId: by.operatorId, reason: by.evidence });
+  await releaseSend(tx, "refunds", current.id, current.sender);
+  await moveRefund(tx, ctx, current, "fail", "give_up");
+  await giveUpAttempt(tx, "refund", current.reference, ctx.now());
+  await ruledNotMade(tx, current.reference, ctx.now());
+  unwrap(await post(tx, unwrap(returnFailed({ paymentId: current.payment_id, refundId: current.id, attempt: current.attempt, amount: amountOf(current) }))));
+  await needsAttention(tx, ctx, current, "RULED_NOT_MADE");
+  return ok(null);
+}
+
+/**
+ * Keeps a step of a "not made" ruling in the refund's own history, which is sealed into the audit log: who put it
+ * forward or turned it down, and the evidence. The state does not change.
+ */
+export async function noteRefundRuling(
+  tx: Queryable,
+  ctx: FundingContext,
+  refundId: string,
+  event: "propose_not_made" | "refuse_not_made",
+  operatorId: string,
+  evidence: string,
+): Promise<void> {
+  const found = await tx.query("SELECT state FROM app.refunds WHERE id = $1", [refundId]);
+  const state = (found.rows[0] as { state: PayoutState }).state;
+  await recordRefundEvent(tx, ctx, refundId, event, state, state, { operatorId, reason: evidence });
 }
 
 export type RefundHoldLifted = { readonly refundId: string; readonly state: PayoutState };
@@ -492,14 +555,7 @@ export async function requeueRefund(
   // answered from its stored response below, whatever the provider says now.
   const old =
     refund.state === "NEEDS_ATTENTION" && refund.attempt > 0 && !refund.unanswered_recent
-      ? (await refusedOutright(ctx.pool, refund.reference))
-        ? "dead"
-        : await oldReferenceIsDead(
-            ctx.provider,
-            "refund",
-            { reference: refund.reference, amount: amountOf(refund) },
-            await providerHadIt(ctx.pool, refund.reference),
-          )
+      ? await attemptIsDead(ctx.pool, ctx.provider, "refund", { reference: refund.reference, amount: amountOf(refund) })
       : null;
 
   const id = { scope: `staff:${operatorId} refunds.requeue`, key: input.idempotencyKey, request: { refundId: refund.id, reason: input.reason } };
@@ -634,6 +690,9 @@ async function settleGivenUpRefund(ctx: FundingContext, refundId: string, refere
   if (refund === null) return "unknown";
   const answer = await askAboutGivenUp(ctx.provider, "refund", { reference, amount: amountOf(refund) });
   if (answer.said === "failed") await endWatch(ctx.pool, reference);
+  // Still on its way: recorded, so only a reported failure lets this reference count as dead, even one two people ruled
+  // never made (review of #207).
+  if (answer.outcome.outcome === "not_yet") await providerHasIt(ctx.pool, reference, ctx.now());
   // No answer: asked again, so a callback met by an outage is not lost.
   if (answer.outcome.outcome === "retry" && answer.outcome.error.code === "UNAVAILABLE") return "retry";
   if (answer.said !== "made") return "already_settled";
@@ -667,12 +726,7 @@ export async function resolveRefundHoldAsMade(
   const amount = amountOf(refund);
   const made = refund.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "refund", { reference: refund.hold_reference, amount });
   const laterSent = refund.reference !== refund.hold_reference && (refund.state === "SUBMITTED" || refund.attempt > 1);
-  // A provider that held the later attempt cannot truly never have heard of it (review of #123).
-  // One refused outright needs no answer from the provider, which Chapa never gives (security audit M3).
-  const later =
-    !laterSent || (await refusedOutright(ctx.pool, refund.reference))
-      ? "dead"
-      : await oldReferenceIsDead(ctx.provider, "refund", { reference: refund.reference, amount }, await providerHadIt(ctx.pool, refund.reference));
+  const later = laterSent ? await attemptIsDead(ctx.pool, ctx.provider, "refund", { reference: refund.reference, amount }) : "dead";
 
   const id = { scope: `staff:${operatorId} refunds.resolve_hold`, key: input.idempotencyKey, request: { refundId: refund.id } };
   return transact(ctx.pool, (tx) =>

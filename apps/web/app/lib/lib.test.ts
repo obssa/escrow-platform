@@ -165,6 +165,12 @@ describe("every refusal a customer can meet has its own words", () => {
     "CHANGE_OPEN",
     "CHANGE_CLOSED",
     "CHANGE_STALE",
+    // Booking a payout or refund as never made: the back office only (security audit M2-M3, #207).
+    "NOT_UNKNOWN",
+    "RULING_OPEN",
+    "PROVIDER_HAD_IT",
+    "TOO_EARLY",
+    "PROVIDER_ANSWERED",
   ]);
 
   it("each code in the API's table, so nobody is told only 'try again' (review of #48)", () => {

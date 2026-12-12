@@ -53,6 +53,11 @@ export const STAFF_PERMISSIONS = {
   "dispute.decide": ["administrator", "dispute_handler"],
   /** Send a refund again after fixing what stopped it. */
   "refund.requeue": ["administrator", "finance"],
+  /**
+   * Put forward, approve or turn down that a payout or refund whose outcome stayed unknown was never made: approved by
+   * someone other than who put it forward (security audit M2-M3).
+   */
+  "transfer.rule_not_made": ["administrator", "finance"],
   /** Lift or resolve the hold on a payout or refund, once reconciled with the provider. */
   "transfer.lift_hold": ["administrator", "finance"],
   /** See the staff, put forward invitations and role changes, and disable someone at once (docs/04: staff and roles). */

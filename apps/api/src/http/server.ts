@@ -31,6 +31,7 @@ import { answerOffer, makeOffer, withdrawOffer } from "../deals/dispute-offer-fl
 import { fundingSwitch, receiveProviderCallback, startPayment, switchFunding } from "../deals/funding-flow.js";
 import { enterHandoverCode, issueHandoverCode } from "../deals/handover-flow.js";
 import { buyFromLink } from "../deals/link-deal-flow.js";
+import { approveNotMade, listNotMade, proposeNotMade, refuseNotMade } from "../deals/not-made-flow.js";
 import { liftRefundHold, requeueRefund, resolveRefundHoldAsMade } from "../deals/refund-flow.js";
 import {
   acceptDelivery,
@@ -91,6 +92,7 @@ import {
   linkCreateBody,
   linkTermsBody,
   miniAppBody,
+  notMadeBody,
   offerAnswerBody,
   offerBody,
   orgCreateBody,
@@ -1670,6 +1672,72 @@ export const routes: readonly Route[] = [
           reason: (call.body as z.infer<typeof requeueBody>).reason,
         }),
       ),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/payouts/:id/not-made",
+    summary: "Put forward that a payout whose outcome stayed unknown for a day was never made. A second person approves it.",
+    access: "staff",
+    permission: "transfer.rule_not_made",
+    idempotent: true,
+    body: notMadeBody,
+    staffStepUp: true,
+    handle: async (call) =>
+      answer(
+        await proposeNotMade(call.ctx, call.staff.staffId, {
+          idempotencyKey: call.idempotencyKey,
+          kind: "payout",
+          id: id(call),
+          evidence: (call.body as z.infer<typeof notMadeBody>).evidence,
+        }),
+      ),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/refunds/:id/not-made",
+    summary: "Put forward that a refund whose outcome stayed unknown for a day was never made. A second person approves it.",
+    access: "staff",
+    permission: "transfer.rule_not_made",
+    idempotent: true,
+    body: notMadeBody,
+    staffStepUp: true,
+    handle: async (call) =>
+      answer(
+        await proposeNotMade(call.ctx, call.staff.staffId, {
+          idempotencyKey: call.idempotencyKey,
+          kind: "refund",
+          id: id(call),
+          evidence: (call.body as z.infer<typeof notMadeBody>).evidence,
+        }),
+      ),
+  },
+  {
+    method: "GET",
+    path: "/v1/staff/not-made",
+    summary: "Rulings that a payout or refund was never made, waiting for a second person, oldest first.",
+    access: "staff",
+    permission: "transfer.rule_not_made",
+    handle: async ({ ctx }) => ({ status: 200, body: await listNotMade(ctx) }),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/not-made/:id/approve",
+    summary: "Approve a ruling someone else put forward: the provider is asked once more, then the money is owed again.",
+    access: "staff",
+    permission: "transfer.rule_not_made",
+    idempotent: true,
+    staffStepUp: true,
+    handle: async (call) => answer(await approveNotMade(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, rulingId: id(call) })),
+  },
+  {
+    method: "POST",
+    path: "/v1/staff/not-made/:id/refuse",
+    summary: "Turn down or withdraw a ruling that a payout or refund was never made. Nothing is booked.",
+    access: "staff",
+    permission: "transfer.rule_not_made",
+    idempotent: true,
+    staffStepUp: true,
+    handle: async (call) => answer(await refuseNotMade(call.ctx, call.staff.staffId, { idempotencyKey: call.idempotencyKey, rulingId: id(call) })),
   },
 ];
 
