@@ -3,7 +3,9 @@ import type { Queryable } from "@escrow/ledger";
 import { transact } from "../platform/db.js";
 import { publish } from "../platform/queue.js";
 import { loadDeal, recordDecision, recordEvent, TS } from "./agreement-flow.js";
-import { type FundingContext, type Settled, settlePayment } from "./funding-flow.js";
+import { type FundingContext, LATE_PAYMENT_WATCH_MS, type Settled, settlePayment } from "./funding-flow.js";
+
+export { LATE_PAYMENT_WATCH_MS };
 
 /**
  * Deals that run out of time (docs/03-domain-and-money.md, section 4.4): a proposal nobody accepted, and an
@@ -29,9 +31,6 @@ const LOOK_AGAIN_MS = 60_000;
 
 /** How long after its deadline a deal held open by a provider that gives no usable answer is reported to a person. */
 const REPORT_STUCK_AFTER_MS = 24 * 3_600_000;
-
-/** How long a payment closed by expiry is still asked about, in case it was paid after all. Reconciliation covers the rest. */
-export const LATE_PAYMENT_WATCH_MS = 3 * 24 * 3_600_000;
 
 /**
  * A deal a day past its deadline that still cannot expire is reported to a person, once, whatever holds it up: a

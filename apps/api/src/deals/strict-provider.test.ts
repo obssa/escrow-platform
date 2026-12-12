@@ -159,6 +159,55 @@ describe("what already works with a provider as strict as Chapa", () => {
     expect(await told("refund.attention", "refundId", refundId)).toBe(true);
   });
 
+  it("M4: the checkout whose answer was lost is closed and watched: money paid into it after all is found and owed back", async () => {
+    const deal = await agreed();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
+    expect((await startPayment(context(), { userId: deal.buyer }, deal.deal.id)).ok).toBe(false);
+    const lost = await one("SELECT id FROM app.payments WHERE deal_id = $1", [deal.deal.id]);
+    const again = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    expect(again.paymentId).not.toBe(lost.id);
+    expect(await one("SELECT state, reason, watch_until IS NOT NULL AS watched FROM app.payments WHERE id = $1", [lost.id])).toEqual({
+      state: "EXPIRED",
+      reason: "CHECKOUT_LOST",
+      watched: true,
+    });
+    // Asking again gives the same new payment, not a third.
+    expect(value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id)).paymentId).toBe(again.paymentId);
+    // The buyer pays both: the new one funds the deal, the lost one is found by the poll and owed back.
+    sim.faults.callback = "lost";
+    expect(sim.customerPaysAt(again.checkoutUrl as string).ok).toBe(true);
+    expect(sim.customerPays(lost.id as string).ok).toBe(true);
+    await pollOpenPayments(context(), 50);
+    expect(await one("SELECT state FROM app.deals WHERE id = $1", [deal.deal.id])).toEqual({ state: "ACTIVE" });
+    expect(await balanceOf(db.app, accounts.owedBack(lost.id as string))).toBeGreaterThan(0n);
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("M4: a reference refused again is not chased further: one payment is closed, and the buyer is told to try later", async () => {
+    const deal = await agreed();
+    const refusing = context({ provider: kit.providerLike({ createCollection: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })) }) });
+    const answer = await startPayment(refusing, { userId: deal.buyer }, deal.deal.id);
+    expect(answer).toEqual({ ok: false, error: { code: "PROVIDER_REFUSED", reason: "REFERENCE_REUSED" } });
+    const rows = (await db.app.query("SELECT state FROM app.payments WHERE deal_id = $1 ORDER BY created_at, state", [deal.deal.id])).rows;
+    expect(rows.map((row) => row.state).sort()).toEqual(["CREATED", "EXPIRED"]);
+  });
+
+  it("M4: a checkout another request opened meanwhile is kept, not closed", async () => {
+    const deal = await agreed();
+    // The provider refuses this copy because the other copy's request, with the same reference, got there first.
+    const late = context({
+      provider: kit.providerLike({
+        createCollection: async (input) => {
+          await db.app.query("UPDATE app.payments SET state = 'PENDING', checkout_url = 'https://pay.example/other' WHERE id = $1", [input.reference]);
+          return err({ code: "REFERENCE_REUSED" });
+        },
+      }),
+    });
+    const answer = value(await startPayment(late, { userId: deal.buyer }, deal.deal.id));
+    expect(answer.checkoutUrl).toBe("https://pay.example/other");
+    expect((await db.app.query("SELECT 1 FROM app.payments WHERE deal_id = $1", [deal.deal.id])).rows).toHaveLength(1);
+  });
+
   it("a payment reversed before it was settled funds nothing", async () => {
     const deal = await agreed();
     const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
@@ -172,7 +221,7 @@ describe("what already works with a provider as strict as Chapa", () => {
 });
 
 describe("what the audit found, shown by the strict provider (fixed by the item named)", () => {
-  it.fails("M4: a lost answer to opening the checkout leaves the deal payable", async () => {
+  it("M4: a lost answer to opening the checkout leaves the deal payable", async () => {
     const deal = await agreed();
     Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
     // The checkout was opened at the provider, but its answer was lost.

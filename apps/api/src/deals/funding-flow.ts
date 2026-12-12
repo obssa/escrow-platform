@@ -125,7 +125,14 @@ async function setPayment(
  * Safe to repeat: a holding has one open payment at a time, and the payment's id is the reference
  * given to the provider, so asking twice continues the same payment and never opens a second one.
  */
-export async function startPayment(ctx: FundingContext, actor: Actor, dealId: string): Promise<Result<PaymentView, FundingError>> {
+export function startPayment(ctx: FundingContext, actor: Actor, dealId: string): Promise<Result<PaymentView, FundingError>> {
+  return openPayment(ctx, actor, dealId, false);
+}
+
+/** How long a payment closed on our side is still asked about, past its own time to pay. Reconciliation covers the rest. */
+export const LATE_PAYMENT_WATCH_MS = 3 * 24 * 3_600_000;
+
+async function openPayment(ctx: FundingContext, actor: Actor, dealId: string, replaced: boolean): Promise<Result<PaymentView, FundingError>> {
   // 1. Find or create the open payment, under the deal's lock.
   const opened = await transactAs(ctx.pool, actor, async (tx): Promise<Result<PaymentRow, FundingError>> => {
     const found = await asParty(tx, ctx, actor, dealId);
@@ -170,6 +177,15 @@ export async function startPayment(ctx: FundingContext, actor: Actor, dealId: st
     // After paying at the provider's own checkout, the buyer comes back to this deal.
     returnPath: `/deals/${dealId}`,
   });
+  // The provider already has a checkout under this reference: an earlier request whose answer was lost opened it (security
+  // audit M4). Chapa refuses a reference used before, even for the same amount (claim C2), and the lost answer held the
+  // only address of that checkout, so the buyer could never pay this payment. It is closed on our side and watched, so
+  // money paid into it after all is found and sent back, and a new payment with a reference of its own is opened.
+  if (!session.ok && session.error.code === "REFERENCE_REUSED" && !replaced) {
+    await closeLostCheckout(ctx, payment);
+    // Whether this request closed it or another copy had already opened or closed it, what is true now decides.
+    return openPayment(ctx, actor, dealId, true);
+  }
   if (!session.ok)
     return err(session.error.code === "UNAVAILABLE" ? { code: "PROVIDER_UNAVAILABLE" } : { code: "PROVIDER_REFUSED", reason: session.error.code });
 
@@ -188,6 +204,16 @@ export async function startPayment(ctx: FundingContext, actor: Actor, dealId: st
   );
   const current = now.rows[0] as PaymentRow & { deal_state: DealState };
   return current.state === "PENDING" ? ok(paymentView(current)) : err({ code: "WRONG_STATE", state: current.deal_state });
+}
+
+/** Closes a payment whose checkout the provider opened but whose address was lost, if it is still waiting to be opened. */
+async function closeLostCheckout(ctx: FundingContext, payment: PaymentRow): Promise<void> {
+  const closed = unwrap(transition(paymentMachine, "CREATED", "expire", "system"));
+  const now = ctx.now();
+  await ctx.pool.query(
+    `UPDATE app.payments SET state = $2, reason = 'CHECKOUT_LOST', watch_until = ${TS(4)}, updated_at = ${TS(3)} WHERE id = $1 AND state = 'CREATED'`,
+    [payment.id, closed, now, Math.max(now, Number(payment.expires_at)) + LATE_PAYMENT_WATCH_MS],
+  );
 }
 
 /**
@@ -337,7 +363,6 @@ async function endWatch(ctx: FundingContext, paymentId: string): Promise<void> {
  * Asks the provider about every payment that is still open, oldest first.
  * This is what finds a payment whose callback was lost. Run it on a schedule.
  */
-/** How long a payment closed because its deal expired is still asked about. Reconciliation covers the rest. */
 export async function pollOpenPayments(ctx: FundingContext, limit: number, onError?: (error: unknown) => void): Promise<Record<Settled | "error", number>> {
   const tally: Record<Settled | "error", number> = {
     funded: 0,
