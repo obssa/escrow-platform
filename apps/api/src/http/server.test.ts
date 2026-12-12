@@ -22,7 +22,7 @@ import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
-import { buildServer, HTTP_TIMEOUTS, isLocalHost, LIVE_LIMITS, type LiveLimits, openApi, type Route, routes } from "./server.js";
+import { buildServer, FORWARDED_IGNORED, HTTP_TIMEOUTS, isLocalHost, LIVE_LIMITS, type LiveLimits, openApi, type Route, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
@@ -1855,6 +1855,33 @@ describe("audit S4: sign-in codes counted by the wider network that asked", () =
     expect(JSON.parse(again.body).code).toBe("TOO_MANY_CODES");
     const kept = await db.owner.query("SELECT sender FROM app.phone_codes WHERE phone = $1 ORDER BY created_at, id", [number]);
     expect(kept.rows.map((row) => row.sender)).toEqual(["198.51.100.77", null]);
+  });
+});
+
+describe("audit S6: a proxy in front that TRUST_PROXY does not name", () => {
+  it("counts requests from a private address that carry X-Forwarded-For, and nothing from the internet or once named", async () => {
+    const ask = (server: FastifyInstance, remoteAddress: string, forwarded: string | null = "203.0.113.40") =>
+      server.inject({ method: "GET", url: "/healthz", remoteAddress, headers: forwarded === null ? {} : { "x-forwarded-for": forwarded } });
+    const metrics = new Metrics();
+    const unnamed = buildServer({ ctx: context(), auth: testAuthenticator(), metrics });
+    await ask(unnamed, "10.0.0.5");
+    await ask(unnamed, "10.0.0.5");
+    await ask(unnamed, "10.0.0.5", null);
+    // An empty header says nothing.
+    await ask(unnamed, "10.0.0.5", "");
+    // Private addresses however written: IPv4 inside IPv6, and IPv6's own private range.
+    await ask(unnamed, "::ffff:10.0.0.5");
+    await ask(unnamed, "fd00::1");
+    // From the internet (documentation ranges count as reserved) the header is only someone's claim: not a sign of a proxy.
+    await ask(unnamed, "1.1.1.1");
+    expect(metrics.render()).toMatch(new RegExp(`^${FORWARDED_IGNORED} 4$`, "m"));
+    // Named: believed, not counted. A second proxy left out of TRUST_PROXY is still counted (review of #201).
+    const named = new Metrics();
+    const partly = buildServer({ ctx: context(), auth: testAuthenticator(), metrics: named, trustProxy: ["10.0.0.5"] });
+    await ask(partly, "10.0.0.5");
+    expect(named.render()).not.toMatch(new RegExp(`^${FORWARDED_IGNORED} [1-9]`, "m"));
+    await ask(partly, "10.0.0.6");
+    expect(named.render()).toMatch(new RegExp(`^${FORWARDED_IGNORED} 1$`, "m"));
   });
 });
 

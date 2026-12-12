@@ -44,6 +44,13 @@ groups:
         annotations:
           summary: The hourly ceiling on sign-in codes is reached; people without an account get no code.
           runbook_url: https://github.com/obssa/escrow-platform/blob/main/docs/runbooks.md#sign-in-codes-withheld
+      - alert: ProxyNotNamed
+        expr: sum without (instance) (increase(escrow_forwarded_for_ignored_total[15m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: Requests reach the API through a proxy that TRUST_PROXY does not name; everyone shares its address's limits.
+          runbook_url: https://github.com/obssa/escrow-platform/blob/main/docs/runbooks.md#proxy-not-named
       - alert: NotifyQueueFilling
         expr: max without (instance) (escrow_notify_queue_usage) > 0.5
         for: 5m

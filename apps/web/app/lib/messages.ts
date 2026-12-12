@@ -367,8 +367,7 @@ const en = {
         NOT_HTTPS: "It must start with https://.",
         NOT_A_NAME: "It must be a name, like hooks.example.com, not a number or a name inside a network.",
         NOT_ALLOWED: "It may not name a port, a user name or a part after #.",
-        NOT_PUBLIC: "Its name leads to a private or reserved address.",
-        NOT_FOUND: "Its name could not be found.",
+        NOT_PUBLIC: "Its name does not lead to the public internet: it could not be found, or it leads to a private or reserved address.",
       } as Readonly<Record<string, string>>,
     },
     statements: {
@@ -1100,8 +1099,7 @@ const am: Messages = {
         NOT_HTTPS: "በደህንነቱ በተጠበቀ መንገድ መጀመር አለበት።",
         NOT_A_NAME: "ቁጥር ወይም በአውታረ መረብ ውስጥ ያለ ስም ሳይሆን፣ በይነመረብ ላይ ያለ ስም መሆን አለበት።",
         NOT_ALLOWED: "ወደብ፣ የተጠቃሚ ስም ወይም ከ# በኋላ ያለ ክፍል መያዝ አይችልም።",
-        NOT_PUBLIC: "ስሙ ወደ ግል ወይም ወደ ተጠበቀ አድራሻ ይመራል።",
-        NOT_FOUND: "ስሙ ሊገኝ አልቻለም።",
+        NOT_PUBLIC: "ስሙ ወደ ሕዝብ በይነመረብ አይመራም፦ አልተገኘም፣ ወይም ወደ ግል ወይም ወደ ተጠበቀ አድራሻ ይመራል።",
       } as Readonly<Record<string, string>>,
     },
     statements: {

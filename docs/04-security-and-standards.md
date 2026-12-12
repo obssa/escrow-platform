@@ -140,7 +140,13 @@ Technical measures: TLS 1.3 everywhere (database connections included: live mode
   `statement_timeout` (30 s, reported at start-up when missing; the books check alone sets 10 minutes on its own
   connection, as it reads the whole journal). Sign-in
   runs Argon2 only when it can succeed: a proof that is not good, or a PIN that is locked or blocked, is refused first.
-- Webhooks in: signature, timestamp window, replay protection. Webhooks out: signed, timestamped.
+- Webhooks in: signature, timestamp window, replay protection. Webhooks out: signed, timestamped. A webhook address
+  whose name does not resolve, resolves to nothing, or resolves to a private address gets the same refusal
+  (`NOT_PUBLIC`), so registering addresses cannot be used to learn which internal names exist (audit S6).
+- A proxy put in front of the API without being named in `TRUST_PROXY` is counted
+  (`escrow_forwarded_for_ignored_total`, alert ProxyNotNamed in `docs/runbooks.md`): otherwise every caller would
+  share the proxy's own address and its limits (audit S6). Only a proxy that sets or appends the header itself is named;
+  behind a balancer that only passes connections on, the caller's own source address is kept instead.
 - Payment pages are the provider's hosted pages; card data never touches our systems, which keeps us outside PCI DSS scope. **[Verify]** PCI DSS current version and scope rules.
 - Dependency and container scanning in CI; patch deadlines: critical 48 hours, high 7 days, others 30 days.
 
@@ -163,7 +169,8 @@ The system provides the tools; the policies behind them are **[Counsel]**.
 
 - pnpm with a frozen lockfile; install scripts disabled by default; new package versions adopted only after a release-age delay; a short allow-list for packages that need scripts.
 - CI on every change: type check, lint, tests, static analysis (Semgrep or CodeQL), secret scan (gitleaks), dependency audit (osv-scanner), container scan (Trivy), CycloneDX bill of materials. Built so far (1 Dec 2026): type check, lint, tests, CodeQL, gitleaks, `pnpm audit` with dated exceptions; osv-scanner, Trivy, the bill of materials and signed images come with the deployment work, before live mode (there is no container image yet).
-- Release images are signed; production runs only signed images.
+- Release images are signed; production runs only signed images. The API image carries no test files, and its
+  measurements listen inside the container only unless `METRICS_HOST` is set (audit S6).
 - Production secrets live only in OpenBao; CI gets short-lived credentials.
 - Branch protection on `main`; every change through a pull request with passing checks.
 

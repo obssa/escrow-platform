@@ -1,6 +1,7 @@
 # Prometheus's settings for the escrow service: an example for the monitoring node (docs/02, sections 10 and 11).
-# Each app server runs the service with METRICS_PORT=9464 and METRICS_HOST set to its private address; the load
-# balancer never forwards that port. The addresses below are placeholders for the three app servers.
+# Each app server runs the service with METRICS_PORT=9464; the load balancer never forwards that port. METRICS_HOST is
+# the server's private address when the service runs on the host's network, or 0.0.0.0 inside a container whose
+# metrics port is published only on the private network (infra/docker/api.Dockerfile). The addresses below are placeholders for the three app servers.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
