@@ -29,6 +29,22 @@ import { sign, signatureMatches } from "./signature.js";
  * outages and failed payouts.
  *
  * Nothing here is random and nothing reads the real clock: the same test always runs the same way.
+ *
+ * By default it is kinder than a real provider. `behaves: "like_chapa"` makes it as strict as the Chapa adapter is
+ * (docs/claims-register.md; security audit, Dec 2026, M0), so the deal flows can be tried against what will really
+ * answer:
+ * - A reference used before is refused, for a payment (C2) and a payout (C5), even for the same amount: a lost answer
+ *   to opening a checkout cannot be had again by asking again.
+ * - A refund sent again under its reference is refused (C15, as the provider interface needs), answered with the first
+ *   (`faults.resentRefund = "answered_first"`), or made a second time (`"made_again"`), the worst case while C15 is
+ *   unconfirmed; never for more than is left of the payment.
+ * - A payout or refund it has no answer for is never "not found", only unknown (C7), and one just made may not show
+ *   for a while (`faults.visibleAfterMs`). A refund can be looked up only with the id the answer to sending it gave
+ *   (C8), so one whose answer was lost stays unknown; one made again whose answer arrived is found instead.
+ * - Payouts are made only Monday to Saturday, 08:30-16:30 in Addis Ababa (C6); outside them the request is refused,
+ *   as the adapter reports it (unknown, try later). A bank is named by Chapa's numeric code, as the adapter requires.
+ * - A checkout does not expire at the provider: the adapter sends no expiry and never reads one (`chapa.ts`).
+ * - A refund is told by a callback about its payment (`charge.refunded`), not about the refund (C4).
  */
 
 export const SIGNATURE_HEADER = "x-sim-signature";
@@ -43,6 +59,10 @@ export interface Faults {
   outages: number;
   /** True: during an outage the request is still carried out and only the answer is lost. False: nothing happens. */
   outageAfterEffect: boolean;
+  /** Like Chapa only: a refund sent again under its reference is refused, answered with the first, or made again (C15). */
+  resentRefund: "refused" | "answered_first" | "made_again";
+  /** Like Chapa only: how long a payout or refund just made answers "unknown" when asked about (claim C7). */
+  visibleAfterMs: number;
 }
 
 export interface SimulatedCallback {
@@ -62,6 +82,8 @@ export interface SimulatorOptions {
   readonly transferCharge?: Money;
   /** Account number to the name the bank holds for it, for the name check. */
   readonly accountNames?: Readonly<Record<string, string>>;
+  /** "kind" (the default) or as strict as the Chapa adapter (see above). */
+  readonly behaves?: "kind" | "like_chapa";
 }
 
 /** Why the simulated customer could not do something at the provider. */
@@ -86,6 +108,9 @@ interface Outgoing {
   readonly collection: Collection | null;
   state: TransferState;
   failureReason: string | null;
+  /** Whether the answer to sending it reached us. Like Chapa, a refund is looked up only with the id that answer gave. */
+  answered: boolean;
+  readonly madeAt: number;
 }
 
 const encoder = new TextEncoder();
@@ -95,7 +120,16 @@ const sameMoney = (a: Money, b: Money): boolean => a.amount === b.amount && a.cu
 export class Simulator implements PaymentProvider {
   readonly code: string;
   /** Change these at any time to make the simulator misbehave. */
-  readonly faults: Faults = { callback: "normal", lateByMs: 60_000, transfers: "succeed", outages: 0, outageAfterEffect: false };
+  readonly faults: Faults = {
+    callback: "normal",
+    lateByMs: 60_000,
+    transfers: "succeed",
+    outages: 0,
+    outageAfterEffect: false,
+    resentRefund: "refused",
+    visibleAfterMs: 0,
+  };
+  readonly behaves: "kind" | "like_chapa";
 
   readonly #secret: string;
   readonly #now: () => number;
@@ -104,9 +138,15 @@ export class Simulator implements PaymentProvider {
   readonly #accountNames: Readonly<Record<string, string>>;
   readonly #collections = new Map<string, Collection>();
   readonly #outgoing = new Map<string, Outgoing>();
+  /** Refunds made again under a reference already used (`resentRefund: "made_again"`). */
+  readonly #again: Outgoing[] = [];
+  /** False while a call runs whose answer will be lost. */
+  #answering = true;
   readonly #report: ReportLine[] = [];
   #callbacks: SimulatedCallback[] = [];
   #balance: Money = zero();
+  /** What was taken back from us beyond our balance (a reversal): paid off first by money coming in. */
+  #owed: Money = zero();
   #serial = 0;
 
   constructor(options: SimulatorOptions) {
@@ -116,6 +156,11 @@ export class Simulator implements PaymentProvider {
     this.#collectionChargeBps = options.collectionChargeBps ?? 150n;
     this.#transferCharge = options.transferCharge ?? zero();
     this.#accountNames = options.accountNames ?? {};
+    this.behaves = options.behaves ?? "kind";
+  }
+
+  get #strict(): boolean {
+    return this.behaves === "like_chapa";
   }
 
   /* ---- The provider's API ---- */
@@ -123,7 +168,7 @@ export class Simulator implements PaymentProvider {
   createCollection(input: CollectionInput): Promise<Result<CollectionSession, ProviderError>> {
     return this.#call(() => {
       const existing = this.#collections.get(input.reference);
-      if (existing !== undefined && !sameMoney(existing.input.amount, input.amount)) return err({ code: "REFERENCE_REUSED" });
+      if (existing !== undefined && (this.#strict || !sameMoney(existing.input.amount, input.amount))) return err({ code: "REFERENCE_REUSED" });
       const collection = existing ?? this.#openCollection(input);
       return ok({
         reference: input.reference,
@@ -164,18 +209,26 @@ export class Simulator implements PaymentProvider {
   }
 
   createTransfer(input: TransferInput): Promise<Result<TransferStatus, ProviderError>> {
-    return this.#call(() => this.#send("transfer", input.reference, input.amount, this.#transferCharge, null));
+    return this.#call(() => {
+      if (this.#strict) {
+        // As the adapter: Chapa's own numeric bank code, and only in its transfer hours (claims C5, C6).
+        if (!/^[1-9]\d{0,5}$/.test(input.destination.institution)) return err({ code: "REJECTED", reason: "BANK_CODE_UNKNOWN" });
+        if (!inTransferHours(this.#now())) return err({ code: "UNAVAILABLE" });
+      }
+      return this.#send("transfer", input.reference, input.amount, this.#transferCharge, null);
+    });
   }
 
   verifyTransfer(reference: string): Promise<Result<TransferStatus, ProviderError>> {
-    return this.#call(() => this.#statusOf("transfer", reference));
+    return this.#call(() => this.#shown(this.#outgoing.get(reference), "transfer"));
   }
 
   createRefund(input: RefundInput): Promise<Result<TransferStatus, ProviderError>> {
     return this.#call(() => {
       const collection = this.#collections.get(input.collectionReference);
-      if (collection === undefined) return err({ code: "NOT_FOUND" });
-      if (!this.#outgoing.has(input.reference)) {
+      if (collection === undefined) return err(this.#strict ? { code: "REJECTED", reason: "CHAPA_404" } : { code: "NOT_FOUND" });
+      // A new refund, or one made again: never for more than is left of the payment.
+      if (!this.#outgoing.has(input.reference) || (this.#strict && this.faults.resentRefund === "made_again")) {
         if (collection.state !== "succeeded") return err({ code: "REJECTED", reason: "the payment was not completed" });
         const refundable = unwrap(subtract(collection.paid, collection.refunded));
         if (input.amount.currency !== refundable.currency || input.amount.amount > refundable.amount) {
@@ -188,7 +241,13 @@ export class Simulator implements PaymentProvider {
   }
 
   verifyRefund(reference: string): Promise<Result<TransferStatus, ProviderError>> {
-    return this.#call(() => this.#statusOf("refund", reference));
+    return this.#call(() => {
+      if (!this.#strict) return this.#shown(this.#outgoing.get(reference), "refund");
+      // Like Chapa: only by the id the answer to sending it gave, the first or one made again. Never given: unknown.
+      const first = this.#outgoing.get(reference);
+      const answered = [first, ...this.#again.filter((item) => item.reference === reference)].find((item) => item?.answered === true);
+      return this.#shown(answered, "refund");
+    });
   }
 
   getBalance(): Promise<Result<ProviderBalance, ProviderError>> {
@@ -219,8 +278,7 @@ export class Simulator implements PaymentProvider {
     collection.paid = amount ?? collection.input.amount;
     collection.charge = unwrap(takeBasisPoints(collection.paid, this.#collectionChargeBps));
     collection.state = "succeeded";
-    const arrived = unwrap(subtract(collection.paid, collection.charge));
-    this.#balance = unwrap(add(this.#balance, arrived));
+    this.#credit(unwrap(subtract(collection.paid, collection.charge)));
     this.#record("collection", reference, collection.providerReference, collection.paid, collection.charge);
     this.#notify("collection", reference);
     return ok(collection.state);
@@ -240,7 +298,7 @@ export class Simulator implements PaymentProvider {
   processOutgoing(): number {
     if (this.faults.transfers === "stay_pending") return 0;
     let finished = 0;
-    for (const item of this.#outgoing.values()) {
+    for (const item of [...this.#outgoing.values(), ...this.#again]) {
       if (item.state !== "pending") continue;
       if (this.faults.transfers === "succeed") {
         item.state = "succeeded";
@@ -249,18 +307,66 @@ export class Simulator implements PaymentProvider {
         item.state = "failed";
         item.failureReason = "the receiving bank refused it";
         // The money comes back to our balance, and for a refund the payment can be refunded again.
-        this.#balance = unwrap(add(this.#balance, unwrap(add(item.amount, item.charge))));
+        this.#credit(unwrap(add(item.amount, item.charge)));
         this.#giveBack(item, "undo");
       }
-      this.#notify(item.kind, item.reference);
+      this.#notifyOutgoing(item);
       finished += 1;
     }
     return finished;
   }
 
+  /**
+   * A payment that succeeded is reversed (a chargeback, or the customer's bank taking it back): the money leaves our
+   * balance and the payment reads as failed, as Chapa's `reversed` does (claims C3, C4).
+   */
+  reverseCollection(reference: string): Result<CollectionStatus["state"], CustomerRefusal> {
+    const collection = this.#collections.get(reference);
+    if (collection === undefined) return err({ code: "NOT_FOUND" });
+    if (collection.state !== "succeeded") return err({ code: "REJECTED", reason: `the payment is ${collection.state}` });
+    collection.state = "failed";
+    // All the customer paid and was not refunded leaves; the provider's charge is kept (claim C9). Beyond our balance,
+    // we owe it. A settlement report has no line for money going back: the reconciliation (M5) finds it as a break.
+    this.#take(unwrap(subtract(collection.paid, collection.refunded)));
+    this.#notify("collection", reference);
+    return ok(collection.state);
+  }
+
+  /**
+   * A payout or refund that succeeded comes back (the receiving bank returns it): its amount is in our balance again;
+   * the provider's charge for sending it is not (claim C9), unlike a send that failed before it was made.
+   */
+  bounceOutgoing(reference: string): Result<TransferState, CustomerRefusal> {
+    const item = this.#outgoing.get(reference);
+    if (item === undefined) return err({ code: "NOT_FOUND" });
+    if (item.state !== "succeeded") return err({ code: "REJECTED", reason: `it is ${item.state}` });
+    item.state = "failed";
+    item.failureReason = "returned by the receiving bank";
+    this.#credit(item.amount);
+    this.#giveBack(item, "undo");
+    this.#notifyOutgoing(item);
+    return ok(item.state);
+  }
+
+  /** How many refunds were made a second time under a reference already used (`resentRefund: "made_again"`). */
+  get refundsMadeAgain(): number {
+    return this.#again.length;
+  }
+
   /** We move our own money to the provider. */
   topUp(amount: Money): void {
-    this.#balance = unwrap(add(this.#balance, amount));
+    this.#credit(amount);
+  }
+
+  /** What was taken back from us beyond our balance, still to be paid off. */
+  get owed(): Money {
+    return this.#owed;
+  }
+
+  /** The customer pays on the page a checkout address leads to, as they would with only the address. */
+  customerPaysAt(checkoutUrl: string, amount?: Money): Result<CollectionStatus["state"], CustomerRefusal> {
+    const found = [...this.#collections.values()].find((c) => checkoutUrl === `https://pay.simulator.invalid/${c.providerReference}`);
+    return found === undefined ? err({ code: "NOT_FOUND" }) : this.customerPays(found.input.reference, amount);
   }
 
   /** Hands over the callbacks that are due by now, oldest first, and forgets them. */
@@ -288,7 +394,14 @@ export class Simulator implements PaymentProvider {
   #call<T>(work: () => Result<T, ProviderError>): Promise<Result<T, ProviderError>> {
     if (this.faults.outages > 0) {
       this.faults.outages -= 1;
-      if (this.faults.outageAfterEffect) work();
+      if (this.faults.outageAfterEffect) {
+        this.#answering = false;
+        try {
+          work();
+        } finally {
+          this.#answering = true;
+        }
+      }
       return Promise.resolve(err({ code: "UNAVAILABLE", noAnswer: true }));
     }
     return Promise.resolve(work());
@@ -307,7 +420,23 @@ export class Simulator implements PaymentProvider {
   }
 
   #expireIfDue(collection: Collection): void {
+    // Like Chapa, a checkout never expires at the provider: it can be paid after we stopped waiting for it.
+    if (this.#strict) return;
     if (collection.state === "pending" && this.#now() >= collection.input.expiresAt) collection.state = "expired";
+  }
+
+  /** Money coming in pays off what we owe first. */
+  #credit(amount: Money): void {
+    const paysOff = amount.amount < this.#owed.amount ? amount : this.#owed;
+    this.#owed = unwrap(subtract(this.#owed, paysOff));
+    this.#balance = unwrap(add(this.#balance, unwrap(subtract(amount, paysOff))));
+  }
+
+  /** Money taken back: from the balance, and beyond it owed. */
+  #take(amount: Money): void {
+    const fromBalance = amount.amount < this.#balance.amount ? amount : this.#balance;
+    this.#balance = unwrap(subtract(this.#balance, fromBalance));
+    this.#owed = unwrap(add(this.#owed, unwrap(subtract(amount, fromBalance))));
   }
 
   /** Starts a payout or refund, or returns the one already started under this reference. */
@@ -315,8 +444,22 @@ export class Simulator implements PaymentProvider {
     const existing = this.#outgoing.get(reference);
     if (existing !== undefined) {
       if (existing.kind !== kind || !sameMoney(existing.amount, amount)) return err({ code: "REFERENCE_REUSED" });
-      return ok(this.#status(existing));
+      if (!this.#strict || (kind === "refund" && this.faults.resentRefund === "answered_first")) return ok(this.#status(existing));
+      if (kind === "transfer" || this.faults.resentRefund === "refused") return err({ code: "REFERENCE_REUSED" });
+      // The worst case while claim C15 is unconfirmed: the same refund, made again, under the same reference.
+      return this.#start(kind, reference, amount, charge, collection, (item) => this.#again.push(item));
     }
+    return this.#start(kind, reference, amount, charge, collection, (item) => this.#outgoing.set(reference, item));
+  }
+
+  #start(
+    kind: Outgoing["kind"],
+    reference: string,
+    amount: Money,
+    charge: Money,
+    collection: Collection | null,
+    keep: (item: Outgoing) => void,
+  ): Result<TransferStatus, ProviderError> {
     const total = add(amount, charge);
     if (!total.ok) return err({ code: "REJECTED", reason: "the amount is not valid" });
     const left = subtract(this.#balance, total.value);
@@ -332,8 +475,10 @@ export class Simulator implements PaymentProvider {
       collection,
       state: "pending",
       failureReason: null,
+      answered: this.#answering,
+      madeAt: this.#now(),
     };
-    this.#outgoing.set(reference, item);
+    keep(item);
     this.#giveBack(item, "apply");
     return ok(this.#status(item));
   }
@@ -345,9 +490,12 @@ export class Simulator implements PaymentProvider {
     collection.refunded = direction === "apply" ? unwrap(add(collection.refunded, item.amount)) : unwrap(subtract(collection.refunded, item.amount));
   }
 
-  #statusOf(kind: Outgoing["kind"], reference: string): Result<TransferStatus, ProviderError> {
-    const item = this.#outgoing.get(reference);
-    return item === undefined || item.kind !== kind ? err({ code: "NOT_FOUND" }) : ok(this.#status(item));
+  /** What the provider shows of a payout or refund when asked. */
+  #shown(item: Outgoing | undefined, kind: Outgoing["kind"]): Result<TransferStatus, ProviderError> {
+    // Like Chapa, one it has no answer for is unknown, never "not found", and one just made may not show yet (claim C7).
+    if (item === undefined || item.kind !== kind) return err({ code: this.#strict ? "UNAVAILABLE" : "NOT_FOUND" });
+    if (this.#strict && this.#now() < item.madeAt + this.faults.visibleAfterMs) return err({ code: "UNAVAILABLE" });
+    return ok(this.#status(item));
   }
 
   #status(item: Outgoing): TransferStatus {
@@ -369,6 +517,12 @@ export class Simulator implements PaymentProvider {
     return encoder.encode(JSON.stringify({ event_id: this.#next("simevt"), kind, reference }));
   }
 
+  /** Like Chapa, a refund is told as an event of its payment (`charge.refunded`, claim C4). */
+  #notifyOutgoing(item: Outgoing): void {
+    if (this.#strict && item.kind === "refund" && item.collection !== null) this.#notify("collection", item.collection.input.reference);
+    else this.#notify(item.kind, item.reference);
+  }
+
   /** Queues the callback for an event, as `faults.callback` says. */
   #notify(kind: VerifiedCallback["kind"], reference: string): void {
     const fault = this.faults.callback;
@@ -382,4 +536,11 @@ export class Simulator implements PaymentProvider {
     const copies = fault === "duplicate" ? 3 : 1;
     for (let n = 0; n < copies; n += 1) this.#callbacks.push(callback);
   }
+}
+
+/** Chapa's transfer hours (claim C6): Monday to Saturday, 08:30 to 16:30 in Addis Ababa (UTC+3, no summer time). */
+export function inTransferHours(at: number): boolean {
+  const local = new Date(at + 3 * 3_600_000);
+  const minutes = local.getUTCHours() * 60 + local.getUTCMinutes();
+  return local.getUTCDay() !== 0 && minutes >= 8 * 60 + 30 && minutes < 16 * 60 + 30;
 }
