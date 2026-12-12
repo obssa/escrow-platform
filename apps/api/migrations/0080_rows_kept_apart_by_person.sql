@@ -4,7 +4,7 @@
 -- saw every deal, and every account, session, device and passkey; only each query's own party check kept them to
 -- theirs. A transaction can now act for one person (`app.person`, set by `transactAsPerson`). It then sees, and may
 -- write, only the deals it is a party to and what hangs off them, and only that person's account, sessions, devices,
--- passkeys, passkey challenges, sign-in events and Telegram link. A query that forgets its party check finds nothing.
+-- passkeys, passkey challenges, sign-in events, Telegram link and link codes. A query that forgets its party check finds nothing.
 --
 -- With neither set (sign-in, before anyone is known, and system work) or `app.tenant` = '*', every row, as before.
 -- An organisation's transaction never sets a person. Totals across people (limits, the payout wait) come from
@@ -154,6 +154,9 @@ CREATE POLICY own_rows ON app.passkey_challenges USING (app.person() IS NULL OR 
 
 ALTER TABLE app.auth_events ENABLE ROW LEVEL SECURITY;
 CREATE POLICY own_rows ON app.auth_events USING (app.person() IS NULL OR account_id::text = app.person()) WITH CHECK (app.person() IS NULL OR account_id::text = app.person());
+
+ALTER TABLE app.telegram_link_codes ENABLE ROW LEVEL SECURITY;
+CREATE POLICY own_rows ON app.telegram_link_codes USING (app.person() IS NULL OR person_id = app.person()) WITH CHECK (app.person() IS NULL OR person_id = app.person());
 
 ALTER TABLE app.telegram_links ENABLE ROW LEVEL SECURITY;
 CREATE POLICY own_rows ON app.telegram_links USING (app.person() IS NULL OR person_id = app.person()) WITH CHECK (app.person() IS NULL OR person_id = app.person());

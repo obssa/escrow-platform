@@ -47,8 +47,14 @@ export async function passkeyRegistrationOptions(
   ctx: AccountContext,
   session: SessionInfo,
 ): Promise<{ readonly challengeId: string; readonly options: PublicKeyCredentialCreationOptionsJSON }> {
-  const account = await ctx.pool.query("SELECT phone FROM app.accounts WHERE id = $1", [session.accountId]);
-  const existing = await ctx.pool.query("SELECT credential_id, transports FROM app.passkeys WHERE account_id = $1 AND removed_at IS NULL", [session.accountId]);
+  const { account, existing } = unwrap(
+    await transactAsPerson(ctx.pool, session.accountId, async (tx) =>
+      ok({
+        account: await tx.query("SELECT phone FROM app.accounts WHERE id = $1", [session.accountId]),
+        existing: await tx.query("SELECT credential_id, transports FROM app.passkeys WHERE account_id = $1 AND removed_at IS NULL", [session.accountId]),
+      }),
+    ),
+  );
   const options = await generateRegistrationOptions({
     rpName: ctx.passkeys.rpName,
     rpID: ctx.passkeys.rpID,

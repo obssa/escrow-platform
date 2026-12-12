@@ -132,8 +132,8 @@ export function transactFor<T, E>(pool: Pool, tenant: string, work: (tx: Queryab
   return transact(pool, work, attempts, IDLE_IN_TRANSACTION_MS, { kind: "tenant", id: tenant });
 }
 
-/** A party id as deals keep it (1 to 100 characters): an account's id, or in test mode a sandbox person's name. */
-const PERSON = /^\P{Cc}{1,100}$/u;
+/** A party id as deals keep it: an account's id (a UUID), or in test mode a sandbox person's name (http/auth.ts). */
+const PERSON = /^[A-Za-z0-9_-]{1,100}$/;
 
 /**
  * Runs `work` in one transaction that acts for one person (security audit, Dec 2026, S5): deals show only those they are

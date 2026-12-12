@@ -152,9 +152,15 @@ export async function linkOf(
   ctx: TelegramContext,
   person: { readonly userId: string },
 ): Promise<{ readonly linked: boolean; readonly linkedAt: number | null }> {
-  const found = await ctx.pool.query(
-    `SELECT ${MS("linked_at")} AS linked_at FROM app.telegram_links WHERE mode = $1 AND person_id = $2 AND unlinked_at IS NULL`,
-    [ctx.mode, person.userId],
+  const found = unwrap(
+    await transactAsPerson(ctx.pool, person.userId, async (tx) =>
+      ok(
+        await tx.query(`SELECT ${MS("linked_at")} AS linked_at FROM app.telegram_links WHERE mode = $1 AND person_id = $2 AND unlinked_at IS NULL`, [
+          ctx.mode,
+          person.userId,
+        ]),
+      ),
+    ),
   );
   const row = found.rows[0] as { linked_at: string } | undefined;
   return { linked: row !== undefined, linkedAt: row === undefined ? null : Number(row.linked_at) };

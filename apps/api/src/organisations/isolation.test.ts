@@ -192,6 +192,8 @@ describe("every table that holds an organisation's rows, or hangs off a deal", (
       const parents = PARENTS[policy.relname] ?? ["deals"];
       expect({ table: policy.relname, all: policy.polcmd, same: policy.seen === policy.written }).toEqual({ table: policy.relname, all: "*", same: true });
       for (const part of ["sees_every_deal()", "EXISTS"]) expect(policy.seen, `${policy.relname}: ${part}`).toContain(part);
+      // A person reaches these rows only through the deal: no clause of its own that could let more through (review of #202).
+      expect(policy.seen, policy.relname).not.toMatch(/person\(\)|IS NOT NULL|\btrue\b/);
       // The parent by name, schema-qualified or not ("FROM app.deals d").
       for (const parent of parents) expect(policy.seen, `${policy.relname}: ${parent}`).toMatch(new RegExp(`FROM (app\\.)?${parent} `));
     }
@@ -391,6 +393,39 @@ describe("a person's own rows (security audit, Dec 2026, S5)", () => {
     expect(state).toBe("42501");
   });
 
+  it("keeps apart by person every table that names an account or a person, but those left out on purpose", async () => {
+    // Sign-in codes come before anyone is known; the rest are named in docs/02 ("Person isolation").
+    const LEFT_OUT: readonly string[] = [];
+    const tables = (
+      await db.owner.query(
+        `SELECT c.relname, c.relrowsecurity,
+                (SELECT string_agg(coalesce(pg_get_expr(p.polqual, p.polrelid), ''), ' ') FROM pg_policy p WHERE p.polrelid = c.oid) AS rules
+           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'app' AND c.relkind = 'r'
+            AND (c.relname = 'accounts' OR EXISTS (
+              SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND NOT a.attisdropped AND a.attname IN ('account_id', 'person_id')))
+          ORDER BY c.relname`,
+      )
+    ).rows as { relname: string; relrowsecurity: boolean; rules: string | null }[];
+    const kept = tables.filter((t) => !LEFT_OUT.includes(t.relname));
+    expect(kept.map((t) => t.relname)).toEqual([
+      "accounts",
+      "auth_events",
+      "devices",
+      "passkey_challenges",
+      "passkeys",
+      "sessions",
+      "telegram_link_codes",
+      "telegram_links",
+    ]);
+    for (const table of kept)
+      expect({ table: table.relname, on: table.relrowsecurity, person: /person\(\)/.test(table.rules ?? "") }).toEqual({
+        table: table.relname,
+        on: true,
+        person: true,
+      });
+  });
+
   it("shows a transaction acting for a person only their own account, sessions, devices, passkeys, sign-in events and Telegram link", async () => {
     const made: string[] = [];
     for (const n of [1, 2]) {
@@ -420,6 +455,10 @@ describe("a person's own rows (security audit, Dec 2026, S5)", () => {
         account.id,
         1000 + n,
       ]);
+      await db.owner.query(
+        "INSERT INTO app.telegram_link_codes (code_hash, person_id, mode, made_at, expires_at) VALUES ($1, $2, 'test', now(), now() + interval '10 minutes')",
+        [String(n).repeat(64), account.id],
+      );
       made.push(account.id);
     }
     const [a, b] = made as [string, string];
@@ -431,6 +470,7 @@ describe("a person's own rows (security audit, Dec 2026, S5)", () => {
       passkeys: "last_used_at",
       passkey_challenges: "used_at",
       telegram_links: "unlinked_at",
+      telegram_link_codes: "used_at",
     };
     const tables: Readonly<Record<string, string>> = {
       accounts: "id",
@@ -440,6 +480,7 @@ describe("a person's own rows (security audit, Dec 2026, S5)", () => {
       passkey_challenges: "account_id",
       auth_events: "account_id",
       telegram_links: "person_id",
+      telegram_link_codes: "person_id",
     };
     for (const [table, column] of Object.entries(tables)) {
       const owners = (who: string) =>
