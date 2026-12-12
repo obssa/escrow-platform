@@ -6,7 +6,7 @@ import { createKit, DAY, HOUR, START, value } from "../../test/kit.js";
 import { allMigrations } from "../platform/migrations.js";
 import { answerCancelRequest, askToCancel } from "./cancel-agreement-flow.js";
 import { expireIfOverdue } from "./expiry-flow.js";
-import { pollOpenPayments, receiveProviderCallback, startPayment } from "./funding-flow.js";
+import { pollOpenPayments, receiveProviderCallback, settlePayment, startPayment } from "./funding-flow.js";
 import { sendRefund, settleRefund } from "./refund-flow.js";
 import { acceptDelivery, markDelivered, sendPayout, setPayoutsPaused, settlePayout } from "./release-flow.js";
 import { processInbox } from "./worker.js";
@@ -28,6 +28,8 @@ const pass = { limit: 50, leaseSeconds: 60, retrySeconds: 0 };
 const ETB = (amount: bigint) => ({ amount, currency: "ETB" as const });
 /** Monday 30 Nov 2026, 12:00 in Addis Ababa: inside Chapa's transfer hours (claim C6). The kit's START is a Sunday. */
 const MONDAY_NOON = START + DAY;
+/** Longer than a request to open a checkout can still be running (`OPENING_MS` in the funding flow). */
+const OPENING_OVER = 5 * 60_000;
 
 beforeAll(async () => {
   db = await freshDatabase({ migrations: allMigrations() });
@@ -159,6 +161,85 @@ describe("what already works with a provider as strict as Chapa", () => {
     expect(await told("refund.attention", "refundId", refundId)).toBe(true);
   });
 
+  it("M4: the checkout whose answer was lost is closed and watched: money paid into it after all is found and owed back", async () => {
+    const deal = await agreed();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
+    expect((await startPayment(context(), { userId: deal.buyer }, deal.deal.id)).ok).toBe(false);
+    // The request that opened it is long over: its answer is lost for good.
+    clock.now += OPENING_OVER;
+    const lost = await one("SELECT id FROM app.payments WHERE deal_id = $1", [deal.deal.id]);
+    const again = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    expect(again.paymentId).not.toBe(lost.id);
+    expect(await one("SELECT state, reason, watch_until IS NOT NULL AS watched FROM app.payments WHERE id = $1", [lost.id])).toEqual({
+      state: "EXPIRED",
+      reason: "CHECKOUT_LOST",
+      watched: true,
+    });
+    // Asking again gives the same new payment, not a third.
+    expect(value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id)).paymentId).toBe(again.paymentId);
+    // The buyer pays both: the new one funds the deal, the lost one is found by the poll and owed back.
+    sim.faults.callback = "lost";
+    expect(sim.customerPaysAt(again.checkoutUrl as string).ok).toBe(true);
+    expect(sim.customerPays(lost.id as string).ok).toBe(true);
+    await pollOpenPayments(context(), 50);
+    expect(await one("SELECT state FROM app.deals WHERE id = $1", [deal.deal.id])).toEqual({ state: "ACTIVE" });
+    expect(await balanceOf(db.app, accounts.owedBack(lost.id as string))).toBeGreaterThan(0n);
+    expect((await checkLedger(db.app)).ok).toBe(true);
+  });
+
+  it("M4: a reference refused again is not chased further: one payment is closed, and the buyer is told to try later", async () => {
+    const deal = await agreed();
+    const refusing = context({ provider: kit.providerLike({ createCollection: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })) }) });
+    await startPayment(refusing, { userId: deal.buyer }, deal.deal.id);
+    clock.now += OPENING_OVER;
+    expect(await startPayment(refusing, { userId: deal.buyer }, deal.deal.id)).toEqual({ ok: false, error: { code: "PROVIDER_UNAVAILABLE" } });
+    const rows = (await db.app.query("SELECT state FROM app.payments WHERE deal_id = $1", [deal.deal.id])).rows;
+    expect(rows.map((row) => row.state).sort()).toEqual(["CREATED", "EXPIRED"]);
+  });
+
+  it("M4: a checkout whose own request may still be opening it (a double click) is never closed", async () => {
+    const deal = await agreed();
+    const refusing = context({ provider: kit.providerLike({ createCollection: () => Promise.resolve(err({ code: "REFERENCE_REUSED" })) }) });
+    // Refused at once: the other copy's request, with the same reference, is still under way.
+    expect(await startPayment(refusing, { userId: deal.buyer }, deal.deal.id)).toEqual({ ok: false, error: { code: "PROVIDER_UNAVAILABLE" } });
+    expect((await db.app.query("SELECT state FROM app.payments WHERE deal_id = $1", [deal.deal.id])).rows).toEqual([{ state: "CREATED" }]);
+    // That request's answer arrives, and the buyer pays where it says.
+    const opened = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    expect(sim.customerPaysAt(opened.checkoutUrl as string).ok).toBe(true);
+  });
+
+  it("a failure told about a payment closed on our side since it was read changes nothing more", async () => {
+    const deal = await agreed();
+    const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
+    const closing = context({
+      provider: kit.providerLike({
+        verifyCollection: async (reference) => {
+          await db.app.query("UPDATE app.payments SET state = 'EXPIRED', reason = 'CHECKOUT_LOST' WHERE id = $1", [reference]);
+          const found = await sim.verifyCollection(reference);
+          return found.ok ? { ok: true, value: { ...found.value, state: "failed" } } : found;
+        },
+      }),
+    });
+    expect(await settlePayment(closing, payment.paymentId)).toBe("already_settled");
+    expect(await one("SELECT state, watch_until FROM app.payments WHERE id = $1", [payment.paymentId])).toEqual({ state: "EXPIRED", watch_until: null });
+  });
+
+  it("M4: a checkout another request opened meanwhile is kept, not closed", async () => {
+    const deal = await agreed();
+    // The provider refuses this copy because the other copy's request, with the same reference, got there first.
+    const late = context({
+      provider: kit.providerLike({
+        createCollection: async (input) => {
+          await db.app.query("UPDATE app.payments SET state = 'PENDING', checkout_url = 'https://pay.example/other' WHERE id = $1", [input.reference]);
+          return err({ code: "REFERENCE_REUSED" });
+        },
+      }),
+    });
+    const answer = value(await startPayment(late, { userId: deal.buyer }, deal.deal.id));
+    expect(answer.checkoutUrl).toBe("https://pay.example/other");
+    expect((await db.app.query("SELECT 1 FROM app.payments WHERE deal_id = $1", [deal.deal.id])).rows).toHaveLength(1);
+  });
+
   it("a payment reversed before it was settled funds nothing", async () => {
     const deal = await agreed();
     const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
@@ -172,11 +253,13 @@ describe("what already works with a provider as strict as Chapa", () => {
 });
 
 describe("what the audit found, shown by the strict provider (fixed by the item named)", () => {
-  it.fails("M4: a lost answer to opening the checkout leaves the deal payable", async () => {
+  it("M4: a lost answer to opening the checkout leaves the deal payable", async () => {
     const deal = await agreed();
     Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
     // The checkout was opened at the provider, but its answer was lost.
     expect((await startPayment(context(), { userId: deal.buyer }, deal.deal.id)).ok).toBe(false);
+    // The request that opened it is long over: its answer is lost for good.
+    clock.now += OPENING_OVER;
     // Asking again must give the buyer somewhere to pay, though Chapa refuses the same tx_ref again.
     const again = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
     expect(sim.customerPaysAt(again.checkoutUrl as string).ok).toBe(true);
