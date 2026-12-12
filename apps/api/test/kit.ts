@@ -53,7 +53,12 @@ export const terms = (change: Partial<Terms> = {}): Terms => ({
   ...change,
 });
 
-export function createKit(db: () => TestDatabase) {
+/** How the kit is made: `behaves: "like_chapa"` gives a simulator as strict as the Chapa adapter (security audit M0). */
+export interface KitOptions {
+  readonly behaves?: "kind" | "like_chapa";
+}
+
+export function createKit(db: () => TestDatabase, options: KitOptions = {}) {
   const clock = { now: START };
   let serial = 0;
   const levels = new Map<string, Level>();
@@ -70,7 +75,7 @@ export function createKit(db: () => TestDatabase) {
     sent: [],
     answer: () => ({ status: 200, excerpt: "ok", retryAfterMs: null }),
   };
-  const sim = new Simulator({ secret: "kit-secret", now: () => clock.now });
+  const sim = new Simulator({ secret: "kit-secret", now: () => clock.now, behaves: options.behaves ?? "kind" });
   const sms = new SimulatedSms();
 
   const person = (level: Level = "L2"): string => {

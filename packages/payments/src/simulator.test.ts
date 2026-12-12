@@ -372,3 +372,112 @@ describe("outages, reports and the name check", () => {
     expect(await sim.resolveAccountName({ ...seller, accountNumber: "999" })).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
   });
 });
+
+describe("as strict as Chapa (security audit, Dec 2026, M0)", () => {
+  let strict: Simulator;
+  beforeEach(() => {
+    strict = new Simulator({ secret: SECRET, now: () => now, behaves: "like_chapa" });
+  });
+  const paid = async (reference = "pay_1", amount = birr(10_000n)) => {
+    unwrap(await strict.createCollection({ reference, amount, description: "Phone", expiresAt: DAY_1 + 3_600_000 }));
+    strict.customerPays(reference);
+    strict.takeDueCallbacks();
+  };
+  const kinds = () =>
+    strict.takeDueCallbacks().map((c) => {
+      const body = JSON.parse(new TextDecoder().decode(c.rawBody)) as { kind: string; reference: string };
+      return `${body.kind}:${body.reference}`;
+    });
+
+  it("refuses a payment's reference used before, even for the same amount (claim C2), where the kind one answers again", async () => {
+    expect(strict.behaves).toBe("like_chapa");
+    const input = { reference: "pay_1", amount: birr(10n), description: "Phone", expiresAt: DAY_1 + 3_600_000 };
+    expect((await strict.createCollection(input)).ok).toBe(true);
+    expect(await strict.createCollection(input)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
+    expect((await sim.createCollection(input)).ok).toBe(true);
+    expect((await sim.createCollection(input)).ok).toBe(true);
+    // A lost answer to opening it cannot be had again by asking again.
+    Object.assign(strict.faults, { outages: 1, outageAfterEffect: true });
+    const lost = { ...input, reference: "pay_2" };
+    expect(await strict.createCollection(lost)).toEqual({ ok: false, error: { code: "UNAVAILABLE", noAnswer: true } });
+    expect(await strict.createCollection(lost)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
+  });
+
+  it("refuses a payout's reference used before (claim C5), and never says a payout or refund is not found (claim C7)", async () => {
+    await paid();
+    const payout = { reference: "out_1", amount: birr(100n), destination: seller };
+    expect(unwrap(await strict.createTransfer(payout)).state).toBe("pending");
+    expect(await strict.createTransfer(payout)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
+    expect(await strict.verifyTransfer("never-sent")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await strict.verifyRefund("never-sent")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(await sim.verifyTransfer("never-sent")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
+  it("finds a refund only when the answer to sending it arrived (claim C8); one whose answer was lost stays unknown", async () => {
+    await paid();
+    const refund = { reference: "ref_1", collectionReference: "pay_1", amount: birr(1_000n) };
+    expect(unwrap(await strict.createRefund(refund)).state).toBe("pending");
+    expect(unwrap(await strict.verifyRefund("ref_1")).state).toBe("pending");
+    Object.assign(strict.faults, { outages: 1, outageAfterEffect: true });
+    expect((await strict.createRefund({ ...refund, reference: "ref_2" })).ok).toBe(false);
+    strict.processOutgoing();
+    // Made and paid, but never to be looked up.
+    expect(await strict.verifyRefund("ref_2")).toEqual({ ok: false, error: { code: "UNAVAILABLE" } });
+    expect(unwrap(await strict.verifyRefund("ref_1")).state).toBe("succeeded");
+    // A refund is told as an event of its payment (charge.refunded, claim C4).
+    expect(kinds()).toEqual(["collection:pay_1", "collection:pay_1"]);
+  });
+
+  it("refuses a refund sent again (claim C15), or in the worst case makes it again", async () => {
+    await paid();
+    const start = await balanceOf(strict);
+    const refund = { reference: "ref_1", collectionReference: "pay_1", amount: birr(1_000n) };
+    unwrap(await strict.createRefund(refund));
+    expect(await strict.createRefund(refund)).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
+    expect(strict.refundsMadeAgain).toBe(0);
+    strict.faults.resentRefund = "made_again";
+    expect(unwrap(await strict.createRefund(refund)).reference).toBe("ref_1#2");
+    expect(strict.refundsMadeAgain).toBe(1);
+    expect(await balanceOf(strict)).toBe(start - 2n * birr(1_000n).amount);
+    // A different amount under the same reference is still a reused reference.
+    expect(await strict.createRefund({ ...refund, amount: birr(5n) })).toEqual({ ok: false, error: { code: "REFERENCE_REUSED" } });
+  });
+});
+
+describe("money that comes back after it succeeded (security audit, Dec 2026, M0)", () => {
+  it("reverses a payment that succeeded: the money leaves the balance and the payment reads as failed", async () => {
+    await open();
+    expect(sim.reverseCollection("pay_1")).toEqual({ ok: false, error: { code: "REJECTED", reason: "the payment is pending" } });
+    sim.customerPays("pay_1");
+    sim.takeDueCallbacks();
+    expect(await balance()).toBe(birr(10_000n).amount - birr(150n).amount);
+    expect(sim.reverseCollection("pay_1")).toEqual({ ok: true, value: "failed" });
+    expect(await balance()).toBe(0n);
+    expect(unwrap(await sim.verifyCollection("pay_1")).state).toBe("failed");
+    expect(sim.takeDueCallbacks()).toHaveLength(1);
+    expect(sim.reverseCollection("nope")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+
+  it("bounces a payout or refund that succeeded back into the balance", async () => {
+    await open();
+    sim.customerPays("pay_1");
+    unwrap(await sim.createTransfer({ reference: "out_1", amount: birr(100n), destination: seller }));
+    unwrap(await sim.createRefund({ reference: "ref_1", collectionReference: "pay_1", amount: birr(100n) }));
+    expect(sim.bounceOutgoing("out_1")).toEqual({ ok: false, error: { code: "REJECTED", reason: "it is pending" } });
+    sim.processOutgoing();
+    sim.takeDueCallbacks();
+    const before = await balance();
+    expect(sim.bounceOutgoing("out_1")).toEqual({ ok: true, value: "failed" });
+    expect(unwrap(await sim.verifyTransfer("out_1"))).toMatchObject({ state: "failed", failureReason: "returned by the receiving bank" });
+    expect(sim.bounceOutgoing("ref_1")).toEqual({ ok: true, value: "failed" });
+    expect(await balance()).toBe(before + 2n * birr(100n).amount);
+    // The refunded part of the payment can be refunded again.
+    expect((await sim.createRefund({ reference: "ref_2", collectionReference: "pay_1", amount: birr(9_850n) })).ok).toBe(true);
+    expect(sim.takeDueCallbacks()).toHaveLength(2);
+    expect(sim.bounceOutgoing("nope")).toEqual({ ok: false, error: { code: "NOT_FOUND" } });
+  });
+});
+
+async function balanceOf(provider: Simulator): Promise<bigint> {
+  return unwrap(await provider.getBalance()).available.amount;
+}

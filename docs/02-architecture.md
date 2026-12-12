@@ -180,8 +180,12 @@ The code is in `packages/payments`. Every call returns either a result or a name
 | Outage                        | Calls get no answer                         | The outcome is "try again"                              |
 | Outage after the work is done | The payout was made but the answer was lost | Asking again with the same reference does not pay twice |
 | Failed payout or refund       | The provider reports failure                | The money returns to the balance                        |
-| Stuck payout                  | The payout stays pending                    | It is never treated as confirmed                        |
-| Wrong amount paid             | The customer pays less or more than asked   | Mismatch, not funded                                    |
+| Payment reversed              | A payment that succeeded is taken back      | (M1, in the audit's plan)                               |
+| Payout or refund bounced      | One that succeeded comes back               | (M1, in the audit's plan)                               |
+
+**As strict as Chapa** (security audit M0, #N): `behaves: "like_chapa"` makes the simulator answer as the Chapa adapter does (`docs/claims-register.md`): a reference used before is refused, for a payment and a payout, even for the same amount (C2, C5); a payout or refund it has no answer for is unknown, never "not found" (C7); a refund is found only with the id the answer to sending it gave, so one whose answer was lost stays unknown (C8); a refund sent again is refused (C15), or with `resentRefund: "made_again"` made again, the worst case while C15 is unconfirmed; a refund is told as an event of its payment (C4). `apps/api/src/deals/strict-provider.test.ts` runs the deal flows against it. Paying, paying out and refunding work; the problems the audit found (M1-M4) show as tests expected to fail, each made an ordinary test by the change that fixes it.
+| Stuck payout | The payout stays pending | It is never treated as confirmed |
+| Wrong amount paid | The customer pays less or more than asked | Mismatch, not funded |
 
 - First real adapter: the provider you sign. A **simulator** adapter implements the same interface for tests, test mode and load tests, including faults (late callback, duplicate callback, lost callback, failed transfer).
 - A payment counts as received only after a successful `verifyCollection` that matches the reference, currency and amount we asked for. The check is started by a signature-valid callback, or by the scheduled poll when the callback never arrives.
