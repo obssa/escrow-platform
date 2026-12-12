@@ -154,7 +154,7 @@ before it.
 | M0    | A strict simulator that answers as the Chapa adapter does, run under the funding, release and refund flows                                                           | Done (#203)             |
 | M1    | A reversal after a payment succeeded, or after a payout was confirmed, freezes the deal for a person                                                                 | Not started             |
 | M2-M3 | A payout or refund whose outcome is unknown waits for a person, never sent again; a refusal is booked as failed; a staff tool books "not made" with a second person  | Not started             |
-| M4    | A checkout whose answer was lost opens again with a new reference                                                                                                    | Not started             |
+| M4    | A checkout whose answer was lost opens again with a new reference                                                                                                    | Done (#204)             |
 | M6    | The delivery deadline acts: the buyer may cancel a late delivery, and staff are told                                                                                 | Not started             |
 | M8    | Deadlines on the database's clock; an idempotency key to start a payment; payout and refund amounts written once; a refund of nothing                                | Not started             |
 | M5    | Reconciliation against the provider's settlement report (check 6)                                                                                                    | Not started             |
