@@ -47,7 +47,10 @@ import {
   ownerOfGivenUp,
   providerHadIt,
   providerHasIt,
+  providerRefusedIt,
   recordAttempt,
+  refusedOutright,
+  statedRefusal,
   unknownTooLong,
   watchedAttempts,
 } from "./attempts.js";
@@ -474,7 +477,7 @@ async function needsAttention(tx: Queryable, mode: ReleaseContext["mode"], payou
  * booked whoever is sending, because sending again under the same reference returns that same failure.
  * Either way it is booked only if the payout is still on the attempt the answer was about (`payout.reference`).
  */
-async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, sender: string | null, onlyIfQuiet = false): Promise<boolean> {
+async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, sender: string | null, onlyIfQuiet = false, refused = false): Promise<boolean> {
   return unwrap(
     await transact(ctx.pool, async (tx): Promise<Result<boolean, never>> => {
       const current = await lockPayout(tx, ctx, payout);
@@ -487,6 +490,8 @@ async function failPayout(ctx: ReleaseContext, payout: PayoutRow, code: string, 
       await movePayout(tx, ctx, current, "system", "", "fail", "give_up");
       // Given up and watched: if the provider later says it was made after all, the payout is held.
       await giveUpAttempt(tx, "payout", current.reference, ctx.now());
+      // Refused outright: a person may send it again without the provider having to say it never made it.
+      if (refused) await providerRefusedIt(tx, current.reference, ctx.now());
       unwrap(
         await post(
           tx,
@@ -603,12 +608,14 @@ export async function requeuePayout(
   const sentBefore = payout.state === "NEEDS_ATTENTION" && payout.attempt > 0 && !payout.unanswered_recent;
   // A provider that held this attempt cannot truly never have heard of it (review of #123).
   const old = sentBefore
-    ? await oldReferenceIsDead(
-        ctx.provider,
-        "transfer",
-        { reference: payout.reference, amount: birrAmount(payout.amount) },
-        await providerHadIt(ctx.pool, payout.reference),
-      )
+    ? (await refusedOutright(ctx.pool, payout.reference))
+      ? "dead"
+      : await oldReferenceIsDead(
+          ctx.provider,
+          "transfer",
+          { reference: payout.reference, amount: birrAmount(payout.amount) },
+          await providerHadIt(ctx.pool, payout.reference),
+        )
     : null;
 
   const id = { scope: `staff:${operatorId} payouts.requeue`, key: input.idempotencyKey, request: { payoutId: payout.id, reason: input.reason } };
@@ -904,11 +911,19 @@ export async function sendPayout(ctx: ReleaseContext, payoutId: string): Promise
           unwrap(await post(tx, unwrap(payoutSubmitted({ holdingId: current.holding_id, payoutId: current.id, attempt, amount: birrAmount(current.amount) }))));
         }
         // From here until the provider answers, the outcome of this request is unknown.
-        await recordAttempt(tx, "payout", current.id, current.reference, current.state === "SUBMITTED" ? current.attempt : current.attempt + 1, ctx.now(), {
-          hash: destinationFingerprint(ctx.secrets.payoutFingerprint, current.reference, destination),
-          key: keyFingerprint(ctx.secrets.payoutFingerprint, "payout"),
-        });
-        return ok(await requestStarts(tx, "payouts", current.id));
+        const first = await recordAttempt(
+          tx,
+          "payout",
+          current.id,
+          current.reference,
+          current.state === "SUBMITTED" ? current.attempt : current.attempt + 1,
+          ctx.now(),
+          {
+            hash: destinationFingerprint(ctx.secrets.payoutFingerprint, current.reference, destination),
+            key: keyFingerprint(ctx.secrets.payoutFingerprint, "payout"),
+          },
+        );
+        return ok(await requestStarts(tx, "payouts", current.id, first));
       },
     ),
   );
@@ -933,8 +948,18 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
     await tellIfSilent(ctx, payout);
     return "retry";
   }
+  // Accepted: that the provider holds it is recorded before the request counts as answered, so no later step can see an
+  // answered request without it (review of #205).
+  if (transfer.ok) await providerHasIt(ctx.pool, payout.reference, ctx.now());
   await requestAnswered(ctx.pool, "payouts", payout.id, sender, started);
   if (!transfer.ok) {
+    // Refused outright, and the first request ever sent under this reference: nothing was made under it, so the money is
+    // owed to the seller again now. Chapa never says it has no record of a transfer, so asking would only ever give
+    // "unknown" (security audit M3). A later request's refusal may be about an earlier one, made or still to be made,
+    // whatever was recorded of it: that one is asked about, as before (review of #205).
+    if (statedRefusal(transfer.error) && started.first) {
+      return (await failPayout(ctx, payout, `PROVIDER_${transfer.error.code}`, sender, false, true)) ? "refused" : "nothing_to_do";
+    }
     // A refusal can mean the provider already has a transfer under this reference (an earlier send whose
     // answer was lost). Only when the provider confirms it has none is the money owed to the seller again.
     const known = await bounded(confirmTransfer(ctx.provider, "transfer", expected), PROVIDER_CALL_MS, { outcome: "retry", error: NO_ANSWER.error });
@@ -957,7 +982,6 @@ async function handOver(ctx: ReleaseContext, payout: PayoutRow, destination: Des
     // Nothing is booked when another worker has taken the payout over since: its send counts.
     return (await failPayout(ctx, payout, `PROVIDER_${transfer.error.code}`, sender)) ? "refused" : "nothing_to_do";
   }
-  await providerHasIt(ctx.pool, payout.reference, ctx.now());
   // The provider's own id for the transfer. Kept whichever worker learns it first.
   await ctx.pool.query("UPDATE app.payouts SET provider_reference = $2 WHERE id = $1 AND provider_reference IS NULL", [
     payout.id,
@@ -1096,9 +1120,11 @@ export async function resolvePayoutHoldAsMade(
   const made = payout.hold_reference === null ? null : await askAboutGivenUp(ctx.provider, "payout", { reference: payout.hold_reference, amount });
   // The later attempt, if one was ever sent, must be one the provider will never make.
   const laterSent = payout.reference !== payout.hold_reference && (payout.state === "SUBMITTED" || payout.attempt > 1);
-  const later = laterSent
-    ? await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }, await providerHadIt(ctx.pool, payout.reference))
-    : "dead";
+  // One refused outright needs no answer from the provider, which Chapa never gives (security audit M3).
+  const later =
+    !laterSent || (await refusedOutright(ctx.pool, payout.reference))
+      ? "dead"
+      : await oldReferenceIsDead(ctx.provider, "transfer", { reference: payout.reference, amount }, await providerHadIt(ctx.pool, payout.reference));
 
   const id = { scope: `staff:${operatorId} payouts.resolve_hold`, key: input.idempotencyKey, request: { payoutId: payout.id } };
   return transact(ctx.pool, (tx) =>

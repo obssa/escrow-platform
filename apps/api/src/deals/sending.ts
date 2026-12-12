@@ -44,10 +44,15 @@ export interface Started {
   readonly unansweredBefore: string | null;
   /** True when that request is recent enough that the provider may still make it. */
   readonly earlierMayStillHappen: boolean;
+  /**
+   * True when this is the first request ever sent under its reference. Only then can a refusal not be about an earlier
+   * one: whatever an earlier request's answer was, and whether or not it was recorded (security audit M3, review of #205).
+   */
+  readonly first: boolean;
 }
 
 /** Called under the row's lock, just before a request goes to the provider: until an answer comes back, its outcome is unknown. */
-export async function requestStarts(tx: Queryable, table: Sendable, id: string): Promise<Started> {
+export async function requestStarts(tx: Queryable, table: Sendable, id: string, first: boolean): Promise<Started> {
   const result = await tx.query(
     `WITH before AS (SELECT unanswered_at FROM app.${table} WHERE id = $1)
      UPDATE app.${table} SET unanswered_at = clock_timestamp(), requests = requests + 1 WHERE id = $1
@@ -56,7 +61,7 @@ export async function requestStarts(tx: Queryable, table: Sendable, id: string):
     [id, SEND_CLAIM_MS / 1000],
   );
   const row = result.rows[0] as { before: string | null; recent: boolean };
-  return { unansweredBefore: row.before, earlierMayStillHappen: row.recent };
+  return { unansweredBefore: row.before, earlierMayStillHappen: row.recent, first };
 }
 
 /** The provider gave a definite answer to this request, so its outcome is known: only earlier unknowns remain. */

@@ -1,6 +1,6 @@
 import type { Mode, Money } from "@escrow/domain";
 import type { Queryable } from "@escrow/ledger";
-import { confirmTransfer, type PaymentProvider, type TransferOutcome } from "@escrow/payments";
+import { confirmTransfer, type PaymentProvider, type ProviderError, type TransferOutcome } from "@escrow/payments";
 import { TS } from "./agreement-flow.js";
 import { bounded, PROVIDER_CALL_MS } from "./sending.js";
 
@@ -26,6 +26,32 @@ export const GIVEN_UP_WATCH_MS = 3 * 24 * 3_600_000;
  */
 export async function providerHasIt(db: Pick<Queryable, "query">, reference: string, now: number): Promise<void> {
   await db.query(`UPDATE app.transfer_attempts SET provider_has_it_at = ${TS(2)} WHERE reference = $1 AND provider_has_it_at IS NULL`, [reference, now]);
+}
+
+/** A refusal the provider stated: it answered, and said no. Not a reused reference, which says it has something. */
+export function statedRefusal(error: ProviderError): boolean {
+  return error.code === "REJECTED" || error.code === "INSUFFICIENT_BALANCE";
+}
+
+/**
+ * Records that the provider refused the request under this reference outright, while no earlier request under it was
+ * left without an answer and the provider never held it: nothing was made under it (security audit M3). Set once,
+ * inside the transaction that books the failure.
+ */
+export async function providerRefusedIt(db: Pick<Queryable, "query">, reference: string, now: number): Promise<void> {
+  await db.query(`UPDATE app.transfer_attempts SET refused_at = ${TS(2)} WHERE reference = $1 AND refused_at IS NULL AND provider_has_it_at IS NULL`, [
+    reference,
+    now,
+  ]);
+}
+
+/** Whether nothing can have been made under this reference: refused outright, and never held or booked as made. */
+export async function refusedOutright(db: Pick<Queryable, "query">, reference: string): Promise<boolean> {
+  const found = await db.query(
+    `SELECT 1 FROM app.transfer_attempts WHERE reference::text = $1 AND refused_at IS NOT NULL AND provider_has_it_at IS NULL AND booked_as_made_at IS NULL`,
+    [reference],
+  );
+  return found.rows.length === 1;
 }
 
 /** How long a payout's or refund's outcome may stay unknown before a person is told. */
@@ -69,13 +95,15 @@ export async function recordAttempt(
   attempt: number,
   now: number,
   destination: { readonly hash: string; readonly key: string } | null = null,
-): Promise<void> {
-  await tx.query(
+): Promise<boolean> {
+  const inserted = await tx.query(
     `INSERT INTO app.transfer_attempts (reference, kind, owner_id, attempt, created_at, destination_hash, destination_key)
      VALUES ($1, $2, $3, $4, ${TS(5)}, $6, $7)
-     ON CONFLICT (reference) DO NOTHING`,
+     ON CONFLICT (reference) DO NOTHING RETURNING 1`,
     [reference, kind, ownerId, attempt, now, destination?.hash ?? null, destination?.key ?? null],
   );
+  // True for the first request ever sent under this reference.
+  return inserted.rows.length === 1;
 }
 
 /**
