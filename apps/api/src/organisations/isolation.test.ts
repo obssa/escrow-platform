@@ -423,6 +423,15 @@ describe("a person's own rows (security audit, Dec 2026, S5)", () => {
       made.push(account.id);
     }
     const [a, b] = made as [string, string];
+    /** A column the application may change in each, to try changing another's row. */
+    const UPDATABLE: Readonly<Record<string, string>> = {
+      accounts: "pin_failures",
+      sessions: "last_used_at",
+      devices: "last_used_at",
+      passkeys: "last_used_at",
+      passkey_challenges: "used_at",
+      telegram_links: "unlinked_at",
+    };
     const tables: Readonly<Record<string, string>> = {
       accounts: "id",
       sessions: "account_id",
@@ -437,12 +446,21 @@ describe("a person's own rows (security audit, Dec 2026, S5)", () => {
         asPerson(who, async (tx) => [...new Set(((await tx.query(`SELECT ${column}::text AS o FROM app.${table}`)).rows as { o: string }[]).map((r) => r.o))]);
       expect(await owners(a), table).toEqual([a]);
       expect(await owners(b), table).toEqual([b]);
-      // Changing another's: not there to change.
-      const changed = await asPerson(
-        a,
-        async (tx) => (await tx.query(`UPDATE app.${table} SET ${column} = ${column} WHERE ${column}::text = $1 RETURNING 1`, [b])).rows.length,
-      );
-      expect(changed, table).toBe(0);
+      // Changing another's: not there to change (sign-in events are only ever added).
+      const settable = UPDATABLE[table];
+      if (settable !== undefined) {
+        const changed = await asPerson(
+          a,
+          async (tx) => (await tx.query(`UPDATE app.${table} SET ${settable} = ${settable} WHERE ${column}::text = $1 RETURNING 1`, [b])).rows.length,
+        );
+        expect(changed, table).toBe(0);
+        // The same statement does change the person's own, so the test above is not empty for another reason.
+        const own = await asPerson(
+          a,
+          async (tx) => (await tx.query(`UPDATE app.${table} SET ${settable} = ${settable} WHERE ${column}::text = $1 RETURNING 1`, [a])).rows.length,
+        );
+        expect(own, table).toBeGreaterThan(0);
+      }
       // Sign-in, system work and an organisation's transactions set no person: every row, as before.
       const everyone = await as(null, async (tx) =>
         ((await tx.query(`SELECT DISTINCT ${column}::text AS o FROM app.${table}`)).rows as { o: string }[]).map((r) => r.o),
