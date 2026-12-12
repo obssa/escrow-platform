@@ -79,6 +79,8 @@ interface RefundRow {
   readonly reference: string;
   /** True when a request whose outcome is unknown went out so recently that the provider may still make it. */
   readonly unanswered_recent: boolean;
+  /** True when a request under its reference went out and no answer to it ever came. */
+  readonly unanswered: boolean;
   /** Why a person needs to look at it, if they do. */
   readonly attention: string | null;
   /** True while another worker's send claim has not run out. */
@@ -94,7 +96,7 @@ interface RefundRow {
 const LIVE_COLUMNS = `r.state, r.attempt, r.sender, coalesce(r.sender_until > clock_timestamp(), false) AS sender_live,
   coalesce(r.retry_reference, r.id)::text AS reference,
   coalesce(r.unanswered_at > clock_timestamp() - make_interval(secs => ${SEND_CLAIM_MS / 1000}), false) AS unanswered_recent,
-  r.attention, r.hold, r.hold_reference::text AS hold_reference, r.requests`;
+  r.unanswered_at IS NOT NULL AS unanswered, r.attention, r.hold, r.hold_reference::text AS hold_reference, r.requests`;
 
 const amountOf = (refund: RefundRow): Money => unwrap(money(BigInt(refund.amount)));
 
@@ -262,6 +264,11 @@ export type RefundSent =
   | "retry"
   /** The provider refused, and confirmed it has no refund under this reference. A person takes over. */
   | "refused"
+  /**
+   * An earlier request's answer never came and the provider does not say it has never heard of it: not sent again
+   * (security audit M2). The poll asks about it; after a day a person is told.
+   */
+  | "awaiting_answer"
   | "nothing_to_do"
   | "unknown";
 
@@ -275,6 +282,27 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
   if (refund.state !== "QUEUED" && refund.state !== "SUBMITTED") return "nothing_to_do";
   // Held: the provider said an earlier attempt was made. Nothing is done with it until a person lifts the hold.
   if (refund.hold !== null) return "held";
+
+  // 0. A refund whose earlier request got no answer is not sent again unless the provider says it has never heard of
+  //    it (security audit M2). Chapa never says that, and finds a refund only by the id the lost answer held (claims
+  //    C8, C15): a refund sent again could be made twice, or be refused for good. So it is asked about instead; the
+  //    poll keeps asking, and after a day a person is told, who can book it as not made with a second person.
+  let neverHeardOf = false;
+  if (refund.state === "SUBMITTED" && refund.unanswered) {
+    const known = await bounded(confirmTransfer(ctx.provider, "refund", { reference: refund.reference, amount: amountOf(refund) }), PROVIDER_CALL_MS, {
+      outcome: "retry",
+      error: NO_ANSWER.error,
+    });
+    if (known.outcome === "confirmed" || known.outcome === "not_yet") {
+      await providerHasIt(ctx.pool, refund.reference, ctx.now());
+      return "submitted";
+    }
+    if (!(known.outcome === "retry" && known.error.code === "NOT_FOUND")) {
+      if (known.outcome === "retry") await tellIfSilent(ctx, refund);
+      return "awaiting_answer";
+    }
+    neverHeardOf = true;
+  }
 
   // 1. Under the refund's lock, and holding the pause switch so it cannot be turned on halfway:
   //    stop if paused, otherwise record that it is being sent. A retry changes nothing here.
@@ -293,6 +321,8 @@ export async function sendRefund(ctx: FundingContext, refundId: string): Promise
       if (current.hold !== null) return ok("held");
       // Requeued since it was read: try again with what is true now.
       if (current.attempt !== refund.attempt || current.reference !== refund.reference) return ok("changed");
+      // A request went out and lost its answer since it was read: the provider was not asked about that one.
+      if (current.state === "SUBMITTED" && current.unanswered && !neverHeardOf) return ok("changed");
       if (!(await claimSend(tx, "refunds", current.id, sender))) return ok("busy");
       if (current.state !== "SUBMITTED") {
         const attempt = current.attempt + 1;

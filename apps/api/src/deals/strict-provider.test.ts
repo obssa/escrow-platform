@@ -340,6 +340,34 @@ describe("what already works with a provider as strict as Chapa", () => {
     expect(await settlePayout(context(), payoutId)).toBe("confirmed");
   });
 
+  it("M2: a refund whose answer was lost is never sent again; the poll asks, and a person is told after a day", async () => {
+    const { refundId, paymentId } = await cancelled();
+    // The worst case while claim C15 is unconfirmed: a refund sent again is made again.
+    sim.faults.resentRefund = "made_again";
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    sim.processOutgoing();
+    let sends = 0;
+    const counting = context({
+      provider: kit.providerLike({
+        createRefund: (input) => {
+          sends += 1;
+          return sim.createRefund(input);
+        },
+      }),
+    });
+    for (let hours = 0; hours <= 26; hours += 2) {
+      expect(await sendRefund(counting, refundId)).toBe("awaiting_answer");
+      await settleRefund(counting, refundId);
+      clock.now += 2 * HOUR;
+    }
+    expect(sends).toBe(0);
+    expect(sim.refundsMadeAgain).toBe(0);
+    expect(await one("SELECT state FROM app.refunds WHERE id = $1", [refundId])).toEqual({ state: "SUBMITTED" });
+    expect(await balanceOf(db.app, accounts.owedBack(paymentId))).toBe(0n);
+    expect(await told("refund.attention", "refundId", refundId)).toBe(true);
+  });
+
   it("a payment reversed before it was settled funds nothing", async () => {
     const deal = await agreed();
     const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
