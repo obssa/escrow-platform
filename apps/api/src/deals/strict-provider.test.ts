@@ -368,6 +368,38 @@ describe("what already works with a provider as strict as Chapa", () => {
     expect(await told("refund.attention", "refundId", refundId)).toBe(true);
   });
 
+  it("M2: a refund whose request never reached Chapa looks the same as one whose answer was lost: it waits for a person", async () => {
+    const { refundId, paymentId } = await cancelled();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    for (let hours = 0; hours <= 26; hours += 2) {
+      expect(await sendRefund(context(), refundId)).toBe("awaiting_answer");
+      await settleRefund(context(), refundId);
+      clock.now += 2 * HOUR;
+    }
+    expect(await one("SELECT state FROM app.refunds WHERE id = $1", [refundId])).toEqual({ state: "SUBMITTED" });
+    expect(await balanceOf(db.app, accounts.owedBack(paymentId))).toBe(0n);
+    expect(await told("refund.attention", "refundId", refundId)).toBe(true);
+  });
+
+  it("M2: when the question about a lost answer gets no answer at all, the send is tried again later (review of #206)", async () => {
+    const { refundId } = await cancelled();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: true });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    const silent = context({ provider: kit.providerLike({ verifyRefund: () => Promise.resolve(err({ code: "UNAVAILABLE", noAnswer: true })) }) });
+    expect(await sendRefund(silent, refundId)).toBe("retry");
+  });
+
+  it("M2: a provider that says it never heard of the refund gets it again, once (review of #206)", async () => {
+    const { refundId } = await cancelled();
+    Object.assign(sim.faults, { outages: 1, outageAfterEffect: false });
+    expect(await sendRefund(context(), refundId)).toBe("retry");
+    const neverHeard = context({ provider: kit.providerLike({ verifyRefund: () => Promise.resolve(err({ code: "NOT_FOUND" })) }) });
+    expect(await sendRefund(neverHeard, refundId)).toBe("submitted");
+    sim.processOutgoing();
+    expect(await settleRefund(context(), refundId)).toBe("confirmed");
+  });
+
   it("a payment reversed before it was settled funds nothing", async () => {
     const deal = await agreed();
     const payment = value(await startPayment(context(), { userId: deal.buyer }, deal.deal.id));
