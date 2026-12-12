@@ -123,7 +123,7 @@ Governing law: Personal Data Protection Proclamation No. 1321/2024, enforced by 
 | Rights                   | Export and correction requests handled from the back-office                                                              | —         |
 | Impact assessment        | A written assessment before launch                                                                                       | [Counsel] |
 
-Technical measures: TLS 1.3 everywhere (database connections included: live mode will require `sslmode=verify-full`, not built yet); encryption at rest for database, backups and object storage; per-field encryption for ID numbers, account numbers and documents with keys in OpenBao and scheduled rotation; keyed hashes for lookup; separate keys per environment.
+Technical measures: TLS 1.3 everywhere (database connections included: live mode will require `sslmode=verify-full`, not built yet); encryption at rest for database, backups and object storage; per-field encryption for ID numbers, account numbers and documents with keys in OpenBao and scheduled rotation; keyed hashes for lookup; separate keys per environment. As built: a provider's callback is kept as the bytes that arrived only until it is handled and 30 days after (audit S6, #200; the period is [Counsel]); the handover key, like the accounts and payout fingerprint keys, can be rotated with a `_PREVIOUS` setting.
 
 ## 5. API and web security
 

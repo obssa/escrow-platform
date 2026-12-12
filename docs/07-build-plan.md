@@ -143,26 +143,26 @@ A read-only audit of security, the money paths, and the features found the items
 owner). Nothing in it is exploitable against real money, since live mode cannot be started, but each must be closed
 before it.
 
-| Step  | What                                                                                                                                                                 | Status             |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| S1    | Test mode's ways in that trust whoever calls (test headers, the sign-in code route, staff invitations, name sign-in) only in a local sandbox on this computer        | Done (#195)        |
-| S2    | Limits count only deals both sides agreed to, so unpaid proposals cannot fill the platform's or a person's limits                                                    | Done (#196)        |
-| S3    | Rate limits per session, account and organisation on deal creation, payments, exports, live streams and link reads                                                   | Done (#197)        |
-| S4    | SMS sign-in harder to shut off: IPv6 counted by /48, a lockout an outsider cannot extend                                                                             | Done (#198)        |
-| S6    | Request and statement timeouts; cheap checks before Argon2; provider callback bodies purged; handover key rotation; one refusal for webhook hosts; slimmer API image | In progress (#199) |
-| S5    | Row-level security for a person's own rows, not only organisations                                                                                                   | Not started        |
-| M0    | A strict simulator that answers as the Chapa adapter does, run under the funding, release and refund flows                                                           | Not started        |
-| M1    | A reversal after a payment succeeded, or after a payout was confirmed, freezes the deal for a person                                                                 | Not started        |
-| M2-M3 | A payout or refund whose outcome is unknown waits for a person, never sent again; a refusal is booked as failed; a staff tool books "not made" with a second person  | Not started        |
-| M4    | A checkout whose answer was lost opens again with a new reference                                                                                                    | Not started        |
-| M6    | The delivery deadline acts: the buyer may cancel a late delivery, and staff are told                                                                                 | Not started        |
-| M8    | Deadlines on the database's clock; an idempotency key to start a payment; payout and refund amounts written once; a refund of nothing                                | Not started        |
-| M5    | Reconciliation against the provider's settlement report (check 6)                                                                                                    | Not started        |
-| F1    | Invite the other side by phone number or a share link                                                                                                                | Not started        |
-| F3    | A person's list of deals, and notices in the app                                                                                                                     | Not started        |
-| F2    | Payout accounts, with an account-name check and a wait after a change                                                                                                | Not started        |
-| F5    | Screens for changing terms, a person's sessions, and the staff agreement view                                                                                        | Not started        |
-| F4    | The return flow the terms already offer                                                                                                                              | Not started        |
+| Step  | What                                                                                                                                                                 | Status                   |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| S1    | Test mode's ways in that trust whoever calls (test headers, the sign-in code route, staff invitations, name sign-in) only in a local sandbox on this computer        | Done (#195)              |
+| S2    | Limits count only deals both sides agreed to, so unpaid proposals cannot fill the platform's or a person's limits                                                    | Done (#196)              |
+| S3    | Rate limits per session, account and organisation on deal creation, payments, exports, live streams and link reads                                                   | Done (#197)              |
+| S4    | SMS sign-in harder to shut off: IPv6 counted by /48, a lockout an outsider cannot extend                                                                             | Done (#198)              |
+| S6    | Request and statement timeouts; cheap checks before Argon2; provider callback bodies purged; handover key rotation; one refusal for webhook hosts; slimmer API image | In progress (#199, #200) |
+| S5    | Row-level security for a person's own rows, not only organisations                                                                                                   | Not started              |
+| M0    | A strict simulator that answers as the Chapa adapter does, run under the funding, release and refund flows                                                           | Not started              |
+| M1    | A reversal after a payment succeeded, or after a payout was confirmed, freezes the deal for a person                                                                 | Not started              |
+| M2-M3 | A payout or refund whose outcome is unknown waits for a person, never sent again; a refusal is booked as failed; a staff tool books "not made" with a second person  | Not started              |
+| M4    | A checkout whose answer was lost opens again with a new reference                                                                                                    | Not started              |
+| M6    | The delivery deadline acts: the buyer may cancel a late delivery, and staff are told                                                                                 | Not started              |
+| M8    | Deadlines on the database's clock; an idempotency key to start a payment; payout and refund amounts written once; a refund of nothing                                | Not started              |
+| M5    | Reconciliation against the provider's settlement report (check 6)                                                                                                    | Not started              |
+| F1    | Invite the other side by phone number or a share link                                                                                                                | Not started              |
+| F3    | A person's list of deals, and notices in the app                                                                                                                     | Not started              |
+| F2    | Payout accounts, with an account-name check and a wait after a change                                                                                                | Not started              |
+| F5    | Screens for changing terms, a person's sessions, and the staff agreement view                                                                                        | Not started              |
+| F4    | The return flow the terms already offer                                                                                                                              | Not started              |
 
 ## Technical tests that gate later features
 

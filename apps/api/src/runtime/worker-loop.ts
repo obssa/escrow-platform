@@ -11,6 +11,7 @@ import { type PassOptions, processInbox, processOutbox } from "../deals/worker.j
 import { deliverWebhooks, forgetOldExcerpts } from "../organisations/webhook-delivery.js";
 import type { WebhookContext } from "../organisations/webhooks.js";
 import { type AuditHead, type AuditWatch, newAuditWatch, watchAudit } from "../platform/audit.js";
+import { forgetCallbackBodies } from "../platform/queue.js";
 import { forgetRateCounts } from "../platform/rate-limits.js";
 import { forgetOldStaffChallenges } from "../staff/staff-flow.js";
 import { lapseOldChanges } from "../staff/team-flow.js";
@@ -126,6 +127,8 @@ export async function round(
             await lapseOldChanges(ctx, 1_000),
             // Counts of the shared limits too old to matter (R6).
             await forgetRateCounts(ctx.pool, ctx.now()),
+            // Providers' callbacks' bytes, 30 days after they were handled (S6).
+            await forgetCallbackBodies(ctx.pool, ctx.now(), 1_000),
             ...("webhooks" in ctx ? [await forgetOldExcerpts(ctx as ReleaseContext & Pick<WebhookContext, "webhooks">, 1_000)] : []),
           ]
         : undefined,

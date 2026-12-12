@@ -68,6 +68,8 @@ const schema = z.object({
   DATABASE_POOL_SIZE: z.coerce.number().int().min(1).max(100).default(10),
   /** The key for the keyed hash of handover codes. A long random value, kept outside the database and the code. */
   HANDOVER_CODE_SECRET: z.string().min(32, "must be at least 32 characters"),
+  /** Set to the old HANDOVER_CODE_SECRET while rotating it: codes buyers already hold can still be entered. A day is enough. */
+  HANDOVER_CODE_SECRET_PREVIOUS: z.string().min(32, "must be at least 32 characters").optional(),
   /** The accounts' own key: sign-in codes and the PIN's secret. Never the handover key, so neither rotation touches the other. */
   ACCOUNTS_SECRET: z.string().min(32, "must be at least 32 characters"),
   /**
@@ -181,6 +183,7 @@ export interface Config {
   readonly workerIntervalMs: number;
   readonly poolSize: number;
   readonly handoverCodeSecret: string;
+  readonly handoverCodeSecretPrevious: string | null;
   readonly accountsSecret: string;
   readonly accountsSecretPrevious: string | null;
   readonly payoutFingerprintSecret: string;
@@ -222,6 +225,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
   // another, and a rotation that changes nothing is a mistake (review of #97).
   const keys = [
     ["HANDOVER_CODE_SECRET", value.HANDOVER_CODE_SECRET],
+    ["HANDOVER_CODE_SECRET_PREVIOUS", value.HANDOVER_CODE_SECRET_PREVIOUS],
     ["ACCOUNTS_SECRET", value.ACCOUNTS_SECRET],
     ["ACCOUNTS_SECRET_PREVIOUS", value.ACCOUNTS_SECRET_PREVIOUS],
     ["PAYOUT_FINGERPRINT_SECRET", value.PAYOUT_FINGERPRINT_SECRET],
@@ -283,6 +287,7 @@ export function readConfig(env: Readonly<Record<string, string | undefined>>): R
     workerIntervalMs: value.WORKER_INTERVAL_MS,
     poolSize: value.DATABASE_POOL_SIZE,
     handoverCodeSecret: value.HANDOVER_CODE_SECRET,
+    handoverCodeSecretPrevious: value.HANDOVER_CODE_SECRET_PREVIOUS ?? null,
     accountsSecret: value.ACCOUNTS_SECRET,
     accountsSecretPrevious: value.ACCOUNTS_SECRET_PREVIOUS ?? null,
     payoutFingerprintSecret: value.PAYOUT_FINGERPRINT_SECRET,
