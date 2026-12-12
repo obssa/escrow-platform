@@ -6,6 +6,7 @@ import pg from "pg";
 import { pinsOnOtherKeys } from "../accounts/account-flow.js";
 import { either, sessionAuthenticator } from "../accounts/authenticator.js";
 import { BOOKS_CHECK_MS } from "../deals/books.js";
+import { handoverCodesOpenBefore } from "../deals/handover-flow.js";
 import { payoutsOnOtherKeys } from "../deals/release-flow.js";
 import { testAuthenticator } from "../http/auth.js";
 import { buildServer, type ServerContext } from "../http/server.js";
@@ -23,7 +24,7 @@ import { httpsTransport } from "../platform/webhook-transport.js";
 import { linksOnOtherKeys } from "../staff/staff-flow.js";
 import { databasePacer } from "../telegram/pace.js";
 import type { Config } from "./config.js";
-import { checkLogins, loginProblems } from "./logins.js";
+import { checkLogins, loginProblems, statementsUnbounded } from "./logins.js";
 import { type MetricsServer, scrape, serveMetrics } from "./metrics-server.js";
 import { chapaReport, chapaSandbox, createSandbox } from "./sandbox.js";
 import { runWorker, WORKER_STEPS } from "./worker-loop.js";
@@ -174,6 +175,13 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     await auditPool?.end();
     throw error;
   }
+  // A query outside a transaction is bounded only by the login's own statement_timeout (S6). Told of, not refused, so a
+  // local database made before init.sql set it still starts.
+  if (await statementsUnbounded(pool))
+    report.error(
+      "statement_timeout",
+      new LoggableError("the DATABASE_URL login has no statement_timeout: set one with ALTER ROLE <login> SET statement_timeout = '30s'"),
+    );
   // The measurements, and their own port when one is set (docs/02, section 11). A port that cannot be had stops the start.
   const now = (): number => Date.now();
   const metrics = new Metrics();
@@ -228,6 +236,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     sms: sandbox.sms,
     secrets: {
       handoverCode: config.handoverCodeSecret,
+      handoverCodePrevious: config.handoverCodeSecretPrevious,
       accounts: config.accountsSecret,
       ...(config.accountsSecretPrevious === null ? {} : { accountsPrevious: config.accountsSecretPrevious }),
       payoutFingerprint: config.payoutFingerprintSecret,
@@ -308,6 +317,7 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
     beforeRound: () => sandbox.pump(ctx),
     ...(auditPool === null ? {} : { auditChecker: auditPool }),
   });
+  const startedAt = Date.now();
   report.info("listening", { url, mode: config.mode });
   if (metricsServer !== null) report.info("metrics", { port: metricsServer.port });
   // Say how many PINs and staff links were made with another accounts key, while a previous key is kept or whenever
@@ -322,6 +332,14 @@ export async function start(config: Config, report: Reporter): Promise<Running> 
       if (n > 0 || config.accountsSecretPrevious !== null) report.info(name, { count: n });
     } catch (error) {
       report.error(name, error);
+    }
+  // While the previous handover key is kept, say how many open codes were given out before this start: once a start-up
+  // after the change reports 0, the previous key may go (review of #200).
+  if (config.handoverCodeSecretPrevious !== null)
+    try {
+      report.info("handover_codes_open_from_before", { count: await handoverCodesOpenBefore(ctx, startedAt) });
+    } catch (error) {
+      report.error("handover_codes_open_from_before", error);
     }
   // Say how many payouts not yet paid were first sent under another payout fingerprint key, while a previous key is
   // kept or whenever there are any: the previous key may be dropped only at zero, and without it they go to a person.

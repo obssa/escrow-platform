@@ -65,6 +65,16 @@ export async function loginProblems(db: Queryable, part: "app" | "audit"): Promi
   return problems;
 }
 
+/**
+ * Whether a statement outside a transaction may run for ever on this login: `statement_timeout` is 0. Inside a
+ * transaction the API sets its own limit (platform/db.ts); outside one only the login's setting bounds a query (security
+ * audit, Dec 2026, S6). Set it with `ALTER ROLE <login> SET statement_timeout = '30s'`.
+ */
+export async function statementsUnbounded(db: Queryable): Promise<boolean> {
+  const found = await db.query("SELECT current_setting('statement_timeout') = '0' AS unbounded");
+  return (found.rows[0] as { unbounded: boolean }).unbounded;
+}
+
 /** Refuses to start with a login that has too much power or the wrong part. */
 export async function checkLogins(
   app: Queryable,

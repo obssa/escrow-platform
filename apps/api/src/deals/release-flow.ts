@@ -85,6 +85,8 @@ export interface ReleaseContext extends FundingContext {
   readonly secrets: {
     /** The key for the keyed hash of handover codes. Kept outside the database. */
     readonly handoverCode: string;
+    /** The key before the last rotation, kept while codes given out under it may still be entered (security audit, S6). */
+    readonly handoverCodePrevious?: string | null;
     /** The key for the fingerprint of where each payout attempt was sent. Its own key, named beside each fingerprint. */
     readonly payoutFingerprint: string;
     /** The key before the last rotation, kept while a payout first sent under it may be sent again. */

@@ -5,7 +5,7 @@ import { HANDOVER_CODES } from "../deals/handover-flow.js";
 import { acceptDelivery, approvePayout, markDelivered } from "../deals/release-flow.js";
 import type { Staff } from "../http/auth.js";
 import { allMigrations } from "../platform/migrations.js";
-import { publish } from "../platform/queue.js";
+import { forgetCallbackBodies, publish, storeCallback } from "../platform/queue.js";
 import { HANDOVER_CODE_LIMIT, handleWork, listWork, retrySetAside, topicsFor, WORK_TOPICS } from "./work.js";
 
 /** The back office's work queue (R2 step 8): messages for people, by role, each handled once with a note. */
@@ -88,6 +88,23 @@ describe("review of #50: the queue never loses a live signal", () => {
     expect((await db.app.query("SELECT staff_id, staff_role, note FROM app.work_handled WHERE outbox_id = $1", [item?.id])).rows).toEqual([
       { staff_id: "finance_2", staff_role: "by_action", note: "Approved the payout." },
     ]);
+  });
+
+  it("a callback set aside for a person keeps its bytes past 30 days, so a retry still works (review of #200)", async () => {
+    await storeCallback(db.app, "kept", { eventId: "evt_kept", kind: "collection", reference: "pay_kept" }, new TextEncoder().encode("{}"));
+    const row = (await db.app.query("SELECT id FROM app.inbox WHERE provider = 'kept'")).rows[0].id as string;
+    // Set aside as setAside() does it, long ago.
+    await db.owner.query("UPDATE app.inbox SET done_at = now() - interval '40 days', dead_at = now() - interval '40 days', last_error = 'BOOM' WHERE id = $1", [
+      row,
+    ]);
+    expect(await forgetCallbackBodies(db.app, Date.now(), 1_000)).toBe(0);
+    const alert = await queue("test", "worker.set_aside", { queue: "inbox", rowId: row, code: "BOOM" });
+    value(await retrySetAside(context(), finance, { idempotencyKey: key(), workId: alert }));
+    expect((await db.app.query("SELECT done_at, dead_at, raw_body IS NOT NULL AS kept FROM app.inbox WHERE id = $1", [row])).rows[0]).toEqual({
+      done_at: null,
+      dead_at: null,
+      kept: true,
+    });
   });
 
   it("work the worker set aside is seen, cannot be dismissed, and is put back for the worker by a retry", async () => {

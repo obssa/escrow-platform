@@ -1,4 +1,4 @@
-import type { Socket } from "node:net";
+import { type AddressInfo, connect as connectTcp, type Socket } from "node:net";
 import { KEY_POINTS, TERMS_CHECK_CODES } from "@escrow/domain";
 import { freshDatabase, type TestDatabase } from "@escrow/ledger/testing";
 import { SIGNATURE_HEADER } from "@escrow/payments";
@@ -22,7 +22,7 @@ import { inviteStaff } from "../staff/staff-flow.js";
 import { VIEW_REASONS } from "../staff/views.js";
 import { allowed, STAFF_PERMISSIONS, testAuthenticator } from "./auth.js";
 import { problem } from "./problem.js";
-import { buildServer, FORWARDED_IGNORED, isLocalHost, type LiveLimits, openApi, type Route, routes } from "./server.js";
+import { buildServer, FORWARDED_IGNORED, HTTP_TIMEOUTS, isLocalHost, LIVE_LIMITS, type LiveLimits, openApi, type Route, routes } from "./server.js";
 
 let db: TestDatabase;
 let app: FastifyInstance;
@@ -1882,5 +1882,28 @@ describe("audit S6: a proxy in front that TRUST_PROXY does not name", () => {
     expect(named.render()).not.toMatch(new RegExp(`^${FORWARDED_IGNORED} [1-9]`, "m"));
     await ask(partly, "10.0.0.6");
     expect(named.render()).toMatch(new RegExp(`^${FORWARDED_IGNORED} 1$`, "m"));
+  });
+});
+
+describe("audit S6: slow clients cannot hold connections", () => {
+  it("closes a connection that goes quiet, and sets a deadline for every request to arrive", async () => {
+    const slow = buildServer({ ctx: context(), auth: testAuthenticator(), timeouts: { idleMs: 200 } });
+    await slow.listen({ port: 0, host: "127.0.0.1" });
+    try {
+      expect([slow.server.requestTimeout, HTTP_TIMEOUTS.requestMs]).toEqual([30_000, 30_000]);
+      // Longer than the live stream's heartbeat, so a quiet stream is never cut.
+      expect(HTTP_TIMEOUTS.idleMs).toBeGreaterThan(LIVE_LIMITS.heartbeatMs);
+      const socket = connectTcp((slow.server.address() as AddressInfo).port, "127.0.0.1");
+      socket.on("error", () => undefined);
+      const started = Date.now();
+      const closed = new Promise<number>((resolve) => socket.on("close", () => resolve(Date.now() - started)));
+      // Half a request, then nothing.
+      socket.write("POST /v1/auth/codes HTTP/1.1\r\nHost: 127.0.0.1\r\n");
+      const after = await closed;
+      expect(after).toBeGreaterThanOrEqual(150);
+      expect(after).toBeLessThan(5_000);
+    } finally {
+      await slow.close();
+    }
   });
 });
