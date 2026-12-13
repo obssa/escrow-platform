@@ -25,7 +25,7 @@ catalog:
   "@react-router/node": 8.5.2
   "@react-router/serve": 8.5.2
   "@testcontainers/postgresql": 12.2.2
-  "@types/node": 24.19.2
+  "@types/node": 24.19.4
   "@types/pg": 8.23.1
   "@types/react-dom": 19.3.0
   "@types/react": 19.3.0
