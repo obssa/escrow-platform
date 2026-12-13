@@ -22,7 +22,7 @@ catalog:
   "@simplewebauthn/browser": 14.0.0
   "@simplewebauthn/server": 14.1.0
   "@react-router/dev": 8.5.2
-  "@react-router/node": 8.5.2
+  "@react-router/node": 8.5.3
   "@react-router/serve": 8.5.2
   "@testcontainers/postgresql": 12.2.2
   "@types/node": 24.19.2
